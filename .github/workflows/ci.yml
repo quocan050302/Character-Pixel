@@ -57,6 +57,7 @@ jobs:
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $false
           $py = ".\.venv\Scripts\python.exe"
           $evDir = "outputs\ci_evidence"
           New-Item -ItemType Directory -Force -Path $evDir | Out-Null
@@ -86,55 +87,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           Write-Host "=== [7/7] headless UI smoke ==="
-          @'
-          import json, threading, urllib.error, urllib.request
-          from pathlib import Path
-          from character_pixel.preview.server import create_server
-
-          bundle_dir = Path("outputs/ci_demo").resolve()
-          httpd = create_server(bundle_dir=bundle_dir, host="127.0.0.1", port=0)
-          host, port = httpd.server_address[:2]
-          base = f"http://{host}:{port}"
-          t = threading.Thread(target=httpd.serve_forever, daemon=True)
-          t.start()
-          try:
-              with urllib.request.urlopen(f"{base}/", timeout=10) as r:
-                  assert r.status == 200
-              with urllib.request.urlopen(f"{base}/api/health", timeout=10) as r:
-                  health = json.loads(r.read().decode("utf-8"))
-                  assert health["status"] == "ok"
-              with urllib.request.urlopen(f"{base}/api/manifest", timeout=10) as r:
-                  man = json.loads(r.read().decode("utf-8"))
-                  assert len(man["states"]) == 9
-                  assert man["qc"]["ok"] is True
-                  assert man["qc"]["checks"]["total_frames"] == 63
-                  page_url = man["pages"][0]["file_url"]
-              with urllib.request.urlopen(f"{base}{page_url}", timeout=10) as r:
-                  assert r.status == 200 and len(r.read()) > 1000
-              req = urllib.request.Request(
-                  f"{base}/api/validate",
-                  data=b"{}",
-                  headers={"Content-Type": "application/json"},
-                  method="POST",
-              )
-              with urllib.request.urlopen(req, timeout=10) as r:
-                  val = json.loads(r.read().decode("utf-8"))
-                  assert val["qc"]["ok"] is True
-              blocked = False
-              try:
-                  urllib.request.urlopen(f"{base}/api/file?path=../../etc/passwd", timeout=10)
-              except urllib.error.HTTPError as e:
-                  blocked = e.code == 403
-              assert blocked, "Expected 403 on path traversal"
-              Path("outputs/ci_evidence/ui_smoke.json").write_text(
-                  json.dumps({"ok": True, "states": len(man["states"]), "frames": 63, "traversal_403": True}, indent=2) + "\n",
-                  encoding="utf-8",
-              )
-          finally:
-              httpd.shutdown()
-              httpd.server_close()
-              t.join(timeout=5)
-          '@ | & $py -
+          & $py scripts\ui_smoke.py outputs\ci_demo "$evDir\ui_smoke.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           Copy-Item -Force outputs\ci_demo\manifest.json "$evDir\demo_manifest.json"
@@ -170,55 +123,7 @@ jobs:
           "$PY" -m character_pixel export outputs/ci_demo/manifest.json --target roblox --output-dir outputs/ci_export_roblox --json | tee "$EV_DIR/export_roblox.json"
 
           echo "=== [7/7] headless UI smoke ==="
-          "$PY" - <<'PYEOF'
-          import json, threading, urllib.error, urllib.request
-          from pathlib import Path
-          from character_pixel.preview.server import create_server
-
-          bundle_dir = Path("outputs/ci_demo").resolve()
-          httpd = create_server(bundle_dir=bundle_dir, host="127.0.0.1", port=0)
-          host, port = httpd.server_address[:2]
-          base = f"http://{host}:{port}"
-          t = threading.Thread(target=httpd.serve_forever, daemon=True)
-          t.start()
-          try:
-              with urllib.request.urlopen(f"{base}/", timeout=10) as r:
-                  assert r.status == 200
-              with urllib.request.urlopen(f"{base}/api/health", timeout=10) as r:
-                  health = json.loads(r.read().decode("utf-8"))
-                  assert health["status"] == "ok"
-              with urllib.request.urlopen(f"{base}/api/manifest", timeout=10) as r:
-                  man = json.loads(r.read().decode("utf-8"))
-                  assert len(man["states"]) == 9
-                  assert man["qc"]["ok"] is True
-                  assert man["qc"]["checks"]["total_frames"] == 63
-                  page_url = man["pages"][0]["file_url"]
-              with urllib.request.urlopen(f"{base}{page_url}", timeout=10) as r:
-                  assert r.status == 200 and len(r.read()) > 1000
-              req = urllib.request.Request(
-                  f"{base}/api/validate",
-                  data=b"{}",
-                  headers={"Content-Type": "application/json"},
-                  method="POST",
-              )
-              with urllib.request.urlopen(req, timeout=10) as r:
-                  val = json.loads(r.read().decode("utf-8"))
-                  assert val["qc"]["ok"] is True
-              blocked = False
-              try:
-                  urllib.request.urlopen(f"{base}/api/file?path=../../etc/passwd", timeout=10)
-              except urllib.error.HTTPError as e:
-                  blocked = e.code == 403
-              assert blocked, "Expected 403 on path traversal"
-              Path("outputs/ci_evidence/ui_smoke.json").write_text(
-                  json.dumps({"ok": True, "states": len(man["states"]), "frames": 63, "traversal_403": True}, indent=2) + "\n",
-                  encoding="utf-8",
-              )
-          finally:
-              httpd.shutdown()
-              httpd.server_close()
-              t.join(timeout=5)
-          PYEOF
+          "$PY" scripts/ui_smoke.py outputs/ci_demo "$EV_DIR/ui_smoke.json"
 
           cp outputs/ci_demo/manifest.json "$EV_DIR/demo_manifest.json"
           cp outputs/ci_demo/build_report.json "$EV_DIR/demo_build_report.json"
