@@ -1,0 +1,91 @@
+# CLI Reference
+
+Invoke via `python -m character_pixel` (or `.venv/bin/python -m character_pixel` on macOS,
+`.\.venv\Scripts\python.exe -m character_pixel` on Windows).
+
+## Global Flags
+
+- `--version` — show version and exit
+- `-v`, `--verbose` — enable debug logging
+- `-q`, `--quiet` — only print warnings and errors
+
+## Subcommands
+
+### `doctor`
+Inspect Python version (`>=3.11,<3.14`), Pillow, NumPy, pytest, schema presence, output
+writability, and demo config readiness.
+- `--output-dir DIR` (default: `outputs`)
+- `--json`
+
+### `init CHARACTER_ID`
+Scaffold a new character workspace and 9-state config.
+- `--tier {standard,elite,boss}` (default: `standard`)
+- `--output-dir DIR` (default: `.`)
+- `--cell WxH` (default: `192x192`)
+- `--pivot X,Y` (default: `96,184`)
+- `--key-color HEX` (default: `#00FF00`)
+- `--force` — overwrite existing config
+- `--json`
+
+### `import-reference CONFIG IMAGE`
+Import and SHA-256 register a character reference PNG.
+- `--canonical` — register as canonical pixel sprite
+- `--json`
+
+### `import-sheet CONFIG --state STATE IMAGE`
+Import a raw sprite sheet PNG for a character state.
+- `--state STATE` (required, ASCII snake_case)
+- `--grid ROWSxCOLS` (e.g. `2x3`, `1x3`, `2x4`, `2x5`, `3x4`)
+- `--frames N`
+- `--fps FLOAT`
+- `--loop` / `--no-loop`
+- `--hold` / `--no-hold`
+- `--json`
+
+### `build CONFIG`
+Run full offline sprite pipeline and pack atlas pages.
+- `-o`, `--output-dir DIR` (default: `outputs/<config-stem>`)
+- `--poc03-golden` — build only the 4 POC-03 golden states (`idle`, `attack`, `hit`, `defeat`)
+- `--cell WxH`
+- `--pivot X,Y`
+- `--key-color HEX`
+- `--target-body-width INT`
+- `--no-previews`
+- `--skip-validate`
+- `--json`
+
+### `validate TARGET`
+Validate manifest schema, checksums, geometry, and pixel QC (`manifest.json` or bundle directory).
+- `--schema PATH`
+- `--key-color HEX` (default: `#00FF00`)
+- `--no-strict-pixel` — allow semi-transparent alpha pixels
+- `--json`
+
+### `preview [BUNDLE]`
+Launch local preview server or export static preview artifacts.
+- `--host HOST` (default: `127.0.0.1`)
+- `--port PORT` (default: `8765`)
+- `--open` — open browser automatically
+- `--artifacts-only` — only write GIFs and contact sheets (requires `BUNDLE`)
+- `--json`
+
+### `export SOURCE --target {generic,roblox} -o OUTPUT_DIR`
+Export a built bundle to a target engine layout.
+- `--target {generic,roblox}` (required)
+- `-o`, `--output-dir DIR` (required)
+- `--allow-aliases` — allow explicit aliased missing states
+- `--json`
+
+### `demo`
+Run offline end-to-end Gate Warden sample build (9 states, 63 frames, 3 atlas pages).
+- `-o`, `--output-dir DIR` (default: `outputs/demo`)
+- `--poc03-golden` — build only the 4 POC-03 golden states
+- `--no-previews`
+- `--json`
+
+## Exit Codes
+
+- `0` — success
+- `1` — build/runtime/validation failure
+- `2` — config, extraction, normalization, or packing error
+- `130` — interrupted (`Ctrl+C`)

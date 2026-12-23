@@ -1,4 +1,6 @@
 # Runtime dependencies for Character-Pixel (cross-platform, CPU-only).
 # Zero CUDA, Homebrew, or native compiler prerequisites.
-pillow==13.0.0
-numpy==2.5.5
+pillow==11.3.0; python_version < "3.12"
+pillow==13.0.0; python_version >= "3.12"
+numpy==2.2.6; python_version < "3.12"
+numpy==2.5.5; python_version >= "3.12"

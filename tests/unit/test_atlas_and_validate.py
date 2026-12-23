@@ -1,0 +1,242 @@
+"""Unit tests for row-major multi-page atlas packing and strict bundle validation."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from character_pixel import CANONICAL_STATE_ORDER
+from character_pixel.config import CANONICAL_STATE_DEFAULTS, ConfigError, sha256_bytes, sha256_file
+from character_pixel.pipeline.atlas_pack import PackError, pack_atlas
+from character_pixel.pipeline.validate import validate_bundle
+from tests.conftest import make_sprite_cell
+
+
+def _make_normalized_frame(seed: int, cell: tuple[int, int] = (192, 192)) -> Image.Image:
+    """Create a valid 192x192 normalized frame (0 semi-alpha, 0 edge-touch, 0 green)."""
+    return make_sprite_cell(
+        cell_w=cell[0],
+        cell_h=cell[1],
+        body_w=100,
+        body_h=120,
+        vfx_color=None,
+        bg_color=None,
+        true_alpha=True,
+        foot_margin=8,
+        tag_seed=seed,
+    )
+
+
+def _canonical_9_state_inputs() -> tuple[dict[str, list[Image.Image]], dict[str, dict]]:
+    state_frames: dict[str, list[Image.Image]] = {}
+    state_meta: dict[str, dict] = {}
+    seed = 1
+    for st_name in CANONICAL_STATE_ORDER:
+        defaults = CANONICAL_STATE_DEFAULTS[st_name]
+        frames = [_make_normalized_frame(seed + i) for i in range(defaults["frames"])]
+        seed += defaults["frames"]
+        state_frames[st_name] = frames
+        state_meta[st_name] = {
+            "fps": defaults["fps"],
+            "loop": defaults["loop"],
+            "hold": defaults["hold"],
+            "events": list(defaults["events"]),
+        }
+    return state_frames, state_meta
+
+
+def test_pack_atlas_row_major_63_frames_3_pages_and_hashes(tmp_path: Path) -> None:
+    """63 frames across 9 canonical states pack row-major into 3 1024x1024 pages with valid hashes."""
+    state_frames, state_meta = _canonical_9_state_inputs()
+    res = pack_atlas(
+        character_id="gate_warden",
+        state_frames=state_frames,
+        state_meta=state_meta,
+        tier="elite",
+        cell=(192, 192),
+        pivot=(96, 184),
+        source_lineage={"origin": "local_import", "inputs": []},
+        license_info={"code": "MIT", "assets": "OWNER-RIGHTS-RESERVED"},
+        output_dir=tmp_path,
+        max_page_size=(1024, 1024),
+        gutter=2,
+        margin=2,
+    )
+
+    assert res.total_frames == 63
+    assert len(res.page_reports) == 3
+    assert [p["path"] for p in res.manifest["pages"]] == [
+        "gate_warden.png",
+        "gate_warden_1.png",
+        "gate_warden_2.png",
+    ]
+    assert [p["cells_used"] for p in res.page_reports] == [25, 25, 13]
+
+    # Verify page SHA-256, pixel SHA-256, 1024x1024 bounds, row-major order, no overlap, and pixel equality
+    loaded_pages: dict[int, np.ndarray] = {}
+    for p_rep, p_man in zip(res.page_reports, res.manifest["pages"]):
+        png_path = tmp_path / p_man["path"]
+        assert png_path.is_file()
+        assert sha256_file(png_path) == p_man["sha256"] == p_rep["sha256"]
+        with Image.open(png_path) as im:
+            assert im.size == (1024, 1024)
+            rgba = im.convert("RGBA")
+            assert sha256_bytes(rgba.tobytes()) == p_rep["pixel_sha256"]
+            loaded_pages[p_man["index"]] = np.array(rgba, dtype=np.uint8)
+
+    # Row-major coordinate verification across all 63 frames and 3 page switches
+    global_idx = 0
+    seen_rects_by_page: dict[int, list[tuple[int, int, int, int]]] = {}
+    pages_used_set: set[int] = set()
+    for st_name in CANONICAL_STATE_ORDER:
+        rects = res.manifest["states"][st_name]["frames"]
+        assert len(rects) == len(state_frames[st_name])
+        for f_idx, (rect, src_img) in enumerate(zip(rects, state_frames[st_name])):
+            x, y, w, h, p_idx = rect
+            exp_page = global_idx // 25
+            slot = global_idx % 25
+            exp_row, exp_col = divmod(slot, 5)
+            assert p_idx == exp_page
+            assert (x, y, w, h) == (2 + exp_col * 194, 2 + exp_row * 194, 192, 192)
+            assert x + w <= 1024 and y + h <= 1024
+
+            # Exact pixel equality against source frame
+            crop = loaded_pages[p_idx][y : y + h, x : x + w]
+            assert np.array_equal(crop, np.array(src_img.convert("RGBA"), dtype=np.uint8))
+
+            # Pairwise no-overlap check
+            for ox, oy, ow, oh in seen_rects_by_page.setdefault(p_idx, []):
+                assert not (x < ox + ow and x + w > ox and y < oy + oh and y + h > oy)
+            seen_rects_by_page[p_idx].append((x, y, w, h))
+            pages_used_set.add(p_idx)
+            global_idx += 1
+
+    assert pages_used_set == {0, 1, 2}
+
+    # Full bundle validator passes cleanly
+    val = validate_bundle(tmp_path)
+    assert val.ok is True, val.errors
+    assert val.summary["pages_count"] == 3
+    assert val.summary["total_frames"] == 63
+    assert val.summary["total_semi_alpha_pixels"] == 0
+    assert val.summary["total_residual_chroma_pixels"] == 0
+
+
+def test_pack_atlas_rejects_oversized_page_and_bad_ids(tmp_path: Path) -> None:
+    """pack_atlas rejects page sizes > 1024x1024 and non-snake_case character IDs."""
+    frames = {"idle": [_make_normalized_frame(1)]}
+    meta = {"idle": {"fps": 8, "loop": True, "hold": False, "events": []}}
+
+    for bad_id in ("GateWarden", "gate-warden", "1warden", "gate warden", "gàte_warden", ""):
+        with pytest.raises(ConfigError):
+            pack_atlas(
+                character_id=bad_id,
+                state_frames=frames,
+                state_meta=meta,
+                tier="standard",
+                cell=(192, 192),
+                pivot=(96, 184),
+                source_lineage={"origin": "local_import", "inputs": []},
+                license_info="MIT",
+                output_dir=tmp_path / "bad_id",
+            )
+
+    with pytest.raises(PackError, match="Invalid atlas page size"):
+        pack_atlas(
+            character_id="ok_id",
+            state_frames=frames,
+            state_meta=meta,
+            tier="standard",
+            cell=(192, 192),
+            pivot=(96, 184),
+            source_lineage={"origin": "local_import", "inputs": []},
+            license_info="MIT",
+            output_dir=tmp_path / "oversize",
+            max_page_size=(2048, 2048),
+        )
+
+
+def test_validate_catches_sha_mismatch_overlap_duplicates_timestamps_and_abs_paths(
+    tmp_path: Path,
+) -> None:
+    """validate_bundle fails closed on tampered SHA-256, duplicate keys/paths, timestamps, and abs paths."""
+    frames = {"idle": [_make_normalized_frame(1), _make_normalized_frame(2)]}
+    meta = {"idle": {"fps": 8, "loop": True, "hold": False, "events": []}}
+    pack_atlas(
+        character_id="test_unit",
+        state_frames=frames,
+        state_meta=meta,
+        tier="standard",
+        cell=(192, 192),
+        pivot=(96, 184),
+        source_lineage={"origin": "local_import", "inputs": []},
+        license_info={"code": "MIT", "assets": "OWNER-RIGHTS-RESERVED"},
+        output_dir=tmp_path,
+    )
+    assert validate_bundle(tmp_path).ok is True
+
+    manifest_path = tmp_path / "manifest.json"
+    clean_text = manifest_path.read_text(encoding="utf-8")
+    clean_manifest = json.loads(clean_text)
+
+    # Verify clean manifest has zero timestamp keys or absolute path markers
+    for forbidden_key in ("created_at", "updated_at", "timestamp", "built_at"):
+        assert forbidden_key not in clean_text
+
+    # 1. Tampered page SHA-256
+    tampered = json.loads(clean_text)
+    tampered["pages"][0]["sha256"] = "0" * 64
+    manifest_path.write_text(json.dumps(tampered), encoding="utf-8")
+    res_sha = validate_bundle(tmp_path)
+    assert res_sha.ok is False
+    assert any(e["code"] == "SHA256_MISMATCH" for e in res_sha.errors)
+
+    # 2. Duplicate page path
+    dup_path = json.loads(clean_text)
+    dup_path["pages"].append({**dup_path["pages"][0], "index": 1})
+    manifest_path.write_text(json.dumps(dup_path), encoding="utf-8")
+    res_dup_path = validate_bundle(tmp_path)
+    assert res_dup_path.ok is False
+    assert any(e["code"] == "DUPLICATE_PAGE_PATH" for e in res_dup_path.errors)
+
+    # 3. Overlapping rects
+    overlap = json.loads(clean_text)
+    overlap["states"]["idle"]["frames"][1] = list(overlap["states"]["idle"]["frames"][0])
+    manifest_path.write_text(json.dumps(overlap), encoding="utf-8")
+    res_ov = validate_bundle(tmp_path)
+    assert res_ov.ok is False
+    assert any(e["code"] == "RECT_OVERLAP" for e in res_ov.errors)
+
+    # 4. Forbidden timestamp + absolute path inside source_lineage.notes
+    bad_meta = json.loads(clean_text)
+    bad_meta["created_at"] = "2026-01-01T00:00:00Z"
+    bad_meta["source_lineage"]["notes"] = "/" + "Users/alice/secret.png"
+    manifest_path.write_text(json.dumps(bad_meta), encoding="utf-8")
+    res_meta = validate_bundle(tmp_path)
+    assert res_meta.ok is False
+    codes = {e["code"] for e in res_meta.errors}
+    assert "FORBIDDEN_TIMESTAMP" in codes
+    assert "FORBIDDEN_CONTENT" in codes
+
+    # 5. Non-ASCII / non-snake_case ID
+    bad_id = json.loads(clean_text)
+    bad_id["id"] = "Bad-ID"
+    manifest_path.write_text(json.dumps(bad_id), encoding="utf-8")
+    res_id = validate_bundle(tmp_path)
+    assert res_id.ok is False
+    assert any(e["code"] == "INVALID_ID" for e in res_id.errors)
+
+    # 6. Duplicate JSON key in raw manifest text
+    dup_json = clean_text.rstrip()[:-1] + ',\n  "id": "test_unit"\n}\n'
+    manifest_path.write_text(dup_json, encoding="utf-8")
+    res_dup_key = validate_bundle(tmp_path)
+    assert res_dup_key.ok is False
+    assert any(e["code"] == "DUPLICATE_KEY" for e in res_dup_key.errors)
+
+    # Restore clean manifest and re-verify
+    manifest_path.write_text(json.dumps(clean_manifest, indent=2, sort_keys=True), encoding="utf-8")
+    assert validate_bundle(tmp_path).ok is True

@@ -1,0 +1,107 @@
+# Character-Pixel
+
+Deterministic, offline-first 2D pixel-art sprite pipeline for Roblox and generic 2D engines.
+Takes raw chroma-keyed sprite sheets and produces validated, nearest-neighbor normalized frames,
+packed atlas pages, SHA-256 manifests, animated GIF/contact-sheet previews, a local browser preview
+UI, and Roblox/generic export bundles.
+
+## Two Modes
+
+- **Offline Mode (default, no AI/network/Studio required):** Runs `doctor`, `demo`, `build`,
+  `validate`, `preview`, `export`, and `pytest` purely from committed raw PNGs and JSON configs.
+- **AI-Assisted Mode (optional):** Uses an external image-generation workflow or the optional
+  `generate2dsprite` skill to create new raw chroma-keyed sprite sheets (`#00FF00`) before importing
+  them with `import-sheet`. Offline CLI usage does **not** require installing any AI skill.
+
+## Sample Asset: Gate Warden
+
+The repository ships the complete **Gate Warden** (`elite`) sample fixture:
+**9 states / 63 real frames / 3 atlas pages** (`gate_warden.png`, `gate_warden_1.png`,
+`gate_warden_2.png`) at `192x192` cell size with pivot `(96, 184)`.
+
+| State | Grid | Frames | FPS | Loop | Event |
+| --- | --- | --- | --- | --- | --- |
+| `idle` | `2x3` | 6 | 8 | yes | — |
+| `run` | `2x3` | 6 | 10 | yes | — |
+| `attack` | `2x3` | 6 | 12 | no | `3:hit` |
+| `cast` | `2x4` | 8 | 12 | no | `2:charge` |
+| `ultimate` | `2x5` | 10 | 12 | no | `3:hit` |
+| `hit` | `1x3` | 3 | 12 | no | — |
+| `defeat` | `2x3` | 6 | 10 | no | — |
+| `victory` | `2x3` | 6 | 8 | yes | — |
+| `awaken` | `3x4` | 12 | 8 | no | `2:charge` |
+
+## 5-Minute Quickstart (macOS)
+
+```bash
+git clone https://github.com/quocan050302/Character-Pixel.git
+cd Character-Pixel
+./scripts/setup.sh
+```
+
+Or create the virtual environment manually:
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install --upgrade pip
+.venv/bin/python -m pip install -r requirements.lock
+.venv/bin/python -m pip install -e ".[dev]" --no-deps
+```
+
+Run the offline workflow:
+
+```bash
+.venv/bin/python -m character_pixel doctor
+.venv/bin/python -m character_pixel demo --output-dir outputs/demo
+.venv/bin/python -m character_pixel validate outputs/demo/manifest.json
+.venv/bin/python -m character_pixel preview outputs/demo --open
+.venv/bin/python -m character_pixel export outputs/demo/manifest.json --target roblox --output-dir outputs/demo/roblox
+.venv/bin/pytest
+```
+
+## 5-Minute Quickstart (Windows PowerShell)
+
+All Windows commands below are native PowerShell (no Bash syntax, no global ExecutionPolicy change):
+
+```powershell
+git clone https://github.com/quocan050302/Character-Pixel.git
+Set-Location Character-Pixel
+.\scripts\setup.ps1
+```
+
+Or create the virtual environment manually (if you prefer not to run the script):
+
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r requirements.lock
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]" --no-deps
+```
+
+Run the offline workflow:
+
+```powershell
+.\.venv\Scripts\python.exe -m character_pixel doctor
+.\.venv\Scripts\python.exe -m character_pixel demo --output-dir outputs/demo
+.\.venv\Scripts\python.exe -m character_pixel validate outputs/demo/manifest.json
+.\.venv\Scripts\python.exe -m character_pixel preview outputs/demo --open
+.\.venv\Scripts\python.exe -m character_pixel export outputs/demo/manifest.json --target roblox --output-dir outputs/demo/roblox
+.\.venv\Scripts\pytest.exe
+```
+
+## Requirements
+
+- Python `>=3.11,<3.14`
+- Pinned dependencies in `requirements.lock` (Pillow, NumPy, pytest for dev)
+- Optional: Roblox Studio (manual desktop testing only; CI marks Studio as `WINDOWS_STUDIO_NOT_RUN`)
+
+## Documentation Map
+
+- [Windows Handoff](docs/WINDOWS_HANDOFF.md) — step-by-step morning checklist for Windows
+- [macOS Setup](docs/MACOS_SETUP.md) — macOS setup and smoke verification
+- [Architecture](docs/ARCHITECTURE.md) — pipeline stages and repository layout
+- [CLI Reference](docs/CLI.md) — every subcommand and flag
+- [Authoring Workflow](docs/AUTHORING_WORKFLOW.md) — creating a new character (Offline & AI-Assisted)
+- [Quality Gates](docs/QUALITY_GATES.md) — validation checks and release gates
+- [Troubleshooting](docs/TROUBLESHOOTING.md) — common errors and fixes
+- [Current State](CURRENT_STATE.json) and [Next Agent Handoff](NEXT_AGENT.md)

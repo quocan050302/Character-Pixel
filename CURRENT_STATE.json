@@ -1,0 +1,46 @@
+{
+  "project": "Character-Pixel",
+  "branch": "master",
+  "tested_payload_commit": "9c018e7",
+  "note": "tested_payload_commit records the payload commit verified before this docs-handoff update; it does not self-hash the commit containing this file.",
+  "milestone": "R8_TWO_OS_DOCS_AND_HANDOFF",
+  "sample_asset": {
+    "id": "gate_warden",
+    "tier": "elite",
+    "canonical_reference": "assets/canonical/gate_warden.png",
+    "canonical_sha256": "6dead80cc78e5a8d11929674a12733a8054daa0630a5eb643f4ebe276969ae94",
+    "chroma_key": "#00FF00",
+    "cell": [192, 192],
+    "pivot": [96, 184],
+    "total_states": 9,
+    "total_frames": 63,
+    "atlas_pages": [
+      "gate_warden.png",
+      "gate_warden_1.png",
+      "gate_warden_2.png"
+    ],
+    "poc03_states": ["idle", "attack", "hit", "defeat"],
+    "r3_new_states": ["run", "cast", "ultimate", "victory", "awaken"],
+    "r3_new_frames_count": 42
+  },
+  "gates": {
+    "PRODUCTION_GAME_INTEGRATION_APPROVED": false,
+    "owner_visual_acceptance_42_new_frames": "PENDING",
+    "windows_studio_ci": "WINDOWS_STUDIO_NOT_RUN",
+    "offline_cli_requires_ai_skill": false
+  },
+  "verify_commands": {
+    "macos": [
+      "./scripts/smoke.sh",
+      ".venv/bin/pytest",
+      ".venv/bin/python -m character_pixel demo --output-dir outputs/demo",
+      ".venv/bin/python -m character_pixel export outputs/demo/manifest.json --target roblox --output-dir outputs/demo/roblox"
+    ],
+    "windows_powershell": [
+      ".\\scripts\\smoke.ps1",
+      ".\\.venv\\Scripts\\pytest.exe",
+      ".\\.venv\\Scripts\\python.exe -m character_pixel demo --output-dir outputs/demo",
+      ".\\.venv\\Scripts\\python.exe -m character_pixel export outputs/demo/manifest.json --target roblox --output-dir outputs/demo/roblox"
+    ]
+  }
+}

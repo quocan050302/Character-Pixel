@@ -506,14 +506,22 @@ def _run_real_qc(
 
             if hasattr(validate_mod, "validate_bundle"):
                 res = validate_mod.validate_bundle(entry.bundle_dir)
-                if isinstance(res, dict):
-                    pipeline_report = res
-                    for err in res.get("errors") or []:
+                if hasattr(res, "to_dict"):
+                    res_dict = res.to_dict()
+                elif isinstance(res, dict):
+                    res_dict = res
+                else:
+                    res_dict = None
+                if isinstance(res_dict, dict):
+                    pipeline_report = res_dict
+                    for err in res_dict.get("errors") or []:
                         if str(err) not in errors:
                             errors.append(str(err))
-                    for warn in res.get("warnings") or []:
+                    for warn in res_dict.get("warnings") or []:
                         if str(warn) not in warnings:
                             warnings.append(str(warn))
+                    if isinstance(res_dict.get("metrics"), dict):
+                        checks.update(res_dict["metrics"])
         except Exception as exc:  # pragma: no cover - defensive integration hook
             warnings.append(f"Pipeline validator unavailable: {type(exc).__name__}")
 
