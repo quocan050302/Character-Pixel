@@ -1,145 +1,193 @@
 {
-  "schema_version": 1,
-  "character_id": "gate_warden",
+  "actor_id": "gate_warden",
   "tier": "elite",
-  "canonical_reference": {
-    "path": "assets/canonical/gate_warden.png",
-    "sha256": "f8d24719ab962933b8918407378e24144992e55698fe72205af355a125fd71a6",
-    "dimensions": [1024, 1024],
-    "mode": "RGB",
-    "background_hex": "#00FF00"
-  },
-  "prompt_pack_path": "configs/prompts/gate_warden_9states.md",
-  "generation_status": "ART_GENERATION_BLOCKED",
-  "blocker_summary": "Swarm worker runtime for @art-gen does not expose invoke_subagent(TypeName='image-generator'); failed closed per antigravity-adapter.md rule #3 without fabricating or procedurally drawing sprite frames.",
+  "canonical_reference": "assets/canonical/gate_warden.png",
+  "canonical_sha256": "6dead80cc78e5a8d11929674a12733a8054daa0630a5eb643f4ebe276969ae94",
+  "chroma_key": "#00FF00",
+  "prompt_catalog": "configs/prompts/gate_warden_9states.md",
+  "total_states": 9,
+  "total_frames": 63,
+  "art_generation_status": "COMPLETE_9_STATES_63_FRAMES",
+  "note": "AI generation is nondeterministic; deterministic reproducibility applies to offline post-processing from these committed raw PNG inputs.",
   "states": {
     "idle": {
-      "status": "EXISTING_POC02",
-      "file": "assets/raw/gate_warden_idle.png",
-      "grid": "2x3",
+      "raw_file": "assets/raw/gate_warden_idle.png",
+      "sha256": "60e0b7c907b1468f335cd3fb7976267881ab5afd54b60e284acbcae771413adb",
+      "size": [
+        1248,
+        832
+      ],
+      "grid": [
+        2,
+        3
+      ],
       "frames": 6,
       "fps": 8,
       "loop": true,
       "events": {},
-      "dimensions": [1248, 832],
-      "model_id": "gemini-nano-banana-3",
-      "raw_sha256": "60e0b7c907b1468f335cd3fb7976267881ab5afd54b60e284acbcae771413adb"
+      "model": "gemini-nano-banana-3",
+      "origin": "POC-02/03",
+      "status": "GENERATED"
+    },
+    "run": {
+      "raw_file": "assets/raw/gate_warden_run.png",
+      "sha256": "8c106ea00c90c32e70ba0d6cd78d15f071567c218836961f05794b0dc971428c",
+      "size": [
+        1248,
+        832
+      ],
+      "grid": [
+        2,
+        3
+      ],
+      "frames": 6,
+      "fps": 10,
+      "loop": true,
+      "events": {},
+      "model": "gemini-nano-banana-3",
+      "origin": "R3-new",
+      "status": "GENERATED"
     },
     "attack": {
-      "status": "EXISTING_POC02",
-      "file": "assets/raw/gate_warden_attack.png",
-      "grid": "2x3",
+      "raw_file": "assets/raw/gate_warden_attack.png",
+      "sha256": "eca197bfff443b3b5f89501f157bd294173e4837129aac995f082e8cfff898f1",
+      "size": [
+        1248,
+        832
+      ],
+      "grid": [
+        2,
+        3
+      ],
       "frames": 6,
       "fps": 12,
       "loop": false,
-      "events": {"3": "hit"},
-      "dimensions": [1248, 832],
-      "model_id": "gemini-nano-banana-3",
-      "raw_sha256": "eca197bfff443b3b5f89501f157bd294173e4837129aac995f082e8cfff898f1"
+      "events": {
+        "3": "hit"
+      },
+      "model": "gemini-nano-banana-3",
+      "origin": "POC-02/03",
+      "status": "GENERATED"
+    },
+    "cast": {
+      "raw_file": "assets/raw/gate_warden_cast.png",
+      "sha256": "3f217355e7523715ced5715c59f669548173916d648846148c1ccb8b4cce3aa0",
+      "size": [
+        1344,
+        756
+      ],
+      "grid": [
+        2,
+        4
+      ],
+      "frames": 8,
+      "fps": 12,
+      "loop": false,
+      "events": {
+        "2": "charge"
+      },
+      "model": "gemini-nano-banana-3",
+      "origin": "R3-new",
+      "status": "GENERATED"
+    },
+    "ultimate": {
+      "raw_file": "assets/raw/gate_warden_ultimate.png",
+      "sha256": "c19a6b8310a7e43c43d596aa9afbf18b2f1fab8b1c3b9aa3710dbf21ec973374",
+      "size": [
+        2080,
+        832
+      ],
+      "grid": [
+        2,
+        5
+      ],
+      "frames": 10,
+      "fps": 12,
+      "loop": false,
+      "events": {
+        "3": "hit"
+      },
+      "model": "gemini-nano-banana-3",
+      "origin": "R3-new (2x3 + 2x2 stitched)",
+      "status": "GENERATED"
     },
     "hit": {
-      "status": "EXISTING_POC02",
-      "file": "assets/raw/gate_warden_hit.png",
-      "grid": "1x3",
+      "raw_file": "assets/raw/gate_warden_hit.png",
+      "sha256": "2307e8f9dc6e3606092d297f4ced0d52fb4aefe8399e8843d40412df681d301b",
+      "size": [
+        1344,
+        756
+      ],
+      "grid": [
+        1,
+        3
+      ],
       "frames": 3,
       "fps": 12,
       "loop": false,
       "events": {},
-      "dimensions": [1344, 756],
-      "model_id": "gemini-nano-banana-3",
-      "raw_sha256": "2307e8f9dc6e3606092d297f4ced0d52fb4aefe8399e8843d40412df681d301b"
+      "model": "gemini-nano-banana-3",
+      "origin": "POC-02/03",
+      "status": "GENERATED"
     },
     "defeat": {
-      "status": "EXISTING_POC02",
-      "file": "assets/raw/gate_warden_defeat.png",
-      "grid": "2x3",
+      "raw_file": "assets/raw/gate_warden_defeat.png",
+      "sha256": "a5f6252b69c476df4a4c057d757286e837e6ee38d25a229253aca96bedada086",
+      "size": [
+        1248,
+        832
+      ],
+      "grid": [
+        2,
+        3
+      ],
       "frames": 6,
       "fps": 10,
       "loop": false,
       "events": {},
-      "dimensions": [1248, 832],
-      "model_id": "gemini-nano-banana-3",
-      "raw_sha256": "a5f6252b69c476df4a4c057d757286e837e6ee38d25a229253aca96bedada086"
-    },
-    "run": {
-      "status": "ART_GENERATION_BLOCKED",
-      "file": "assets/raw/gate_warden_run.png",
-      "grid": "2x3",
-      "frames": 6,
-      "fps": 10,
-      "loop": true,
-      "events": {},
-      "dimensions": null,
-      "model_id": null,
-      "reference_sha256": "f8d24719ab962933b8918407378e24144992e55698fe72205af355a125fd71a6",
-      "raw_sha256": null,
-      "prompt_ref": "configs/prompts/gate_warden_9states.md#5-run",
-      "attempts": 0,
-      "error": "invoke_subagent tool unavailable in swarm worker runtime; cannot invoke image-generator subagent"
-    },
-    "cast": {
-      "status": "ART_GENERATION_BLOCKED",
-      "file": "assets/raw/gate_warden_cast.png",
-      "grid": "2x4",
-      "frames": 8,
-      "fps": 12,
-      "loop": false,
-      "events": {"2": "charge"},
-      "dimensions": null,
-      "model_id": null,
-      "reference_sha256": "f8d24719ab962933b8918407378e24144992e55698fe72205af355a125fd71a6",
-      "raw_sha256": null,
-      "prompt_ref": "configs/prompts/gate_warden_9states.md#6-cast",
-      "attempts": 0,
-      "error": "invoke_subagent tool unavailable in swarm worker runtime; cannot invoke image-generator subagent"
-    },
-    "ultimate": {
-      "status": "ART_GENERATION_BLOCKED",
-      "file": "assets/raw/gate_warden_ultimate.png",
-      "grid": "2x5",
-      "frames": 10,
-      "fps": 12,
-      "loop": false,
-      "events": {"3": "hit"},
-      "dimensions": null,
-      "model_id": null,
-      "reference_sha256": "f8d24719ab962933b8918407378e24144992e55698fe72205af355a125fd71a6",
-      "raw_sha256": null,
-      "prompt_ref": "configs/prompts/gate_warden_9states.md#7-ultimate",
-      "attempts": 0,
-      "error": "invoke_subagent tool unavailable in swarm worker runtime; cannot invoke image-generator subagent"
+      "model": "gemini-nano-banana-3",
+      "origin": "POC-02/03",
+      "status": "GENERATED"
     },
     "victory": {
-      "status": "ART_GENERATION_BLOCKED",
-      "file": "assets/raw/gate_warden_victory.png",
-      "grid": "2x3",
+      "raw_file": "assets/raw/gate_warden_victory.png",
+      "sha256": "408d46a4a63648258670240bb014a517f31497912bb87f674c308a8e3669cee5",
+      "size": [
+        1248,
+        832
+      ],
+      "grid": [
+        2,
+        3
+      ],
       "frames": 6,
       "fps": 8,
       "loop": true,
       "events": {},
-      "dimensions": null,
-      "model_id": null,
-      "reference_sha256": "f8d24719ab962933b8918407378e24144992e55698fe72205af355a125fd71a6",
-      "raw_sha256": null,
-      "prompt_ref": "configs/prompts/gate_warden_9states.md#8-victory",
-      "attempts": 0,
-      "error": "invoke_subagent tool unavailable in swarm worker runtime; cannot invoke image-generator subagent"
+      "model": "gemini-nano-banana-3",
+      "origin": "R3-new",
+      "status": "GENERATED"
     },
     "awaken": {
-      "status": "ART_GENERATION_BLOCKED",
-      "file": "assets/raw/gate_warden_awaken.png",
-      "grid": "3x4",
+      "raw_file": "assets/raw/gate_warden_awaken.png",
+      "sha256": "4d22fdc2e750b3b4e57fd205b72169b27e6c3f460d612cca491ec6469a8c196e",
+      "size": [
+        1664,
+        1248
+      ],
+      "grid": [
+        3,
+        4
+      ],
       "frames": 12,
       "fps": 8,
       "loop": false,
-      "events": {"2": "charge"},
-      "dimensions": null,
-      "model_id": null,
-      "reference_sha256": "f8d24719ab962933b8918407378e24144992e55698fe72205af355a125fd71a6",
-      "raw_sha256": null,
-      "prompt_ref": "configs/prompts/gate_warden_9states.md#9-awaken",
-      "attempts": 0,
-      "error": "invoke_subagent tool unavailable in swarm worker runtime; cannot invoke image-generator subagent"
+      "events": {
+        "2": "charge"
+      },
+      "model": "gemini-nano-banana-3",
+      "origin": "R3-new (two 2x3 stitched)",
+      "status": "GENERATED"
     }
   }
 }

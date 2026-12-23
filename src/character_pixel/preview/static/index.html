@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Character-Pixel — Local Sprite Authoring &amp; Preview</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <span class="brand-title">CHARACTER-PIXEL</span>
+      <span class="brand-tag">LOCAL STUDIO</span>
+    </div>
+
+    <div class="topbar-controls">
+      <label class="inline-field" for="bundleSelect">
+        <span>Bundle</span>
+        <select id="bundleSelect" aria-label="Select sprite bundle"></select>
+      </label>
+      <span id="statusPill" class="pill pill-muted">LOADING</span>
+      <button id="refreshBtn" class="btn btn-secondary" type="button" title="Reload bundles and manifest">Refresh</button>
+    </div>
+  </header>
+
+  <main class="workbench">
+    <!-- Left Sidebar: Actions & Contact Sheets -->
+    <aside class="panel panel-left">
+      <section class="panel-section">
+        <div class="section-head">
+          <h2>Actions</h2>
+          <span id="stateCountBadge" class="badge">0</span>
+        </div>
+        <div id="stateList" class="state-list" role="listbox" aria-label="Animation states"></div>
+      </section>
+
+      <section class="panel-section" id="contactSheetsSection" hidden>
+        <div class="section-head">
+          <h2>Contact Sheets</h2>
+        </div>
+        <div id="contactSheetList" class="sheet-list"></div>
+      </section>
+    </aside>
+
+    <!-- Center Stage: Viewport + Transport -->
+    <section class="stage-column">
+      <div class="stage-toolbar">
+        <div class="tool-group" role="group" aria-label="Background mode">
+          <span class="tool-label">BG</span>
+          <button class="chip active" data-bg="checker" type="button">Checker</button>
+          <button class="chip" data-bg="battle" type="button">Battle #060418</button>
+          <button class="chip" data-bg="light" type="button">Light</button>
+        </div>
+
+        <div class="tool-group" role="group" aria-label="Pixel zoom">
+          <span class="tool-label">Zoom</span>
+          <button class="chip" data-zoom="1" type="button">1x</button>
+          <button class="chip active" data-zoom="2" type="button">2x</button>
+          <button class="chip" data-zoom="4" type="button">4x</button>
+        </div>
+
+        <div class="tool-group" role="group" aria-label="Overlays">
+          <button id="toggleGridBtn" class="chip active" type="button">Grid</button>
+          <button id="togglePivotBtn" class="chip active" type="button">Pivot</button>
+          <button id="toggleCanonicalBtn" class="chip active" type="button">Canonical</button>
+        </div>
+      </div>
+
+      <div class="viewport-grid" id="viewportGrid">
+        <div class="viewport-card">
+          <div class="viewport-head">
+            <span id="activeStateTitle">No State Selected</span>
+            <span id="eventFlashBadge" class="event-flash" aria-live="polite"></span>
+          </div>
+          <div id="spriteStage" class="canvas-stage bg-checker">
+            <canvas id="spriteCanvas" width="192" height="192" aria-label="Sprite frame canvas"></canvas>
+          </div>
+        </div>
+
+        <div class="viewport-card" id="canonicalCard">
+          <div class="viewport-head">
+            <span>Canonical Reference</span>
+            <span id="canonicalMeta" class="meta-dim">—</span>
+          </div>
+          <div class="canvas-stage bg-battle" id="canonicalStage">
+            <img id="canonicalImg" class="pixel-img" alt="Canonical character reference" hidden />
+            <div id="canonicalEmpty" class="empty-note">No canonical image found</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Playback & Scrubber -->
+      <div class="transport">
+        <div class="transport-row">
+          <div class="playback-btns">
+            <button id="prevBtn" class="btn btn-secondary" type="button" title="Previous frame">&laquo; Prev</button>
+            <button id="playBtn" class="btn btn-gold" type="button">Play</button>
+            <button id="nextBtn" class="btn btn-secondary" type="button" title="Next frame">Next &raquo;</button>
+          </div>
+
+          <div class="speed-group" role="group" aria-label="Playback speed">
+            <span class="tool-label">Speed</span>
+            <button class="chip" data-speed="0.25" type="button">0.25x</button>
+            <button class="chip" data-speed="0.5" type="button">0.5x</button>
+            <button class="chip active" data-speed="1" type="button">1x</button>
+            <button class="chip" data-speed="2" type="button">2x</button>
+            <button class="chip" data-speed="4" type="button">4x</button>
+          </div>
+
+          <div class="frame-counter">
+            <span id="frameCounterText">0 / 0</span>
+          </div>
+        </div>
+
+        <div class="scrubber-wrap">
+          <input id="frameScrubber" type="range" min="0" max="0" value="0" aria-label="Frame scrubber" />
+          <div id="scrubberTicks" class="scrubber-ticks" aria-hidden="true"></div>
+        </div>
+      </div>
+
+      <!-- Event Trigger Log (proves frame-crossing never misses hit/charge) -->
+      <div class="event-log-bar">
+        <span class="tool-label">Event Log</span>
+        <div id="eventLogList" class="event-log-list"></div>
+        <button id="clearLogBtn" class="chip" type="button">Clear</button>
+      </div>
+    </section>
+
+    <!-- Right Sidebar: Live Inspector + Authoring Controls -->
+    <aside class="panel panel-right">
+      <section class="panel-section">
+        <div class="section-head">
+          <h2>Live Inspector</h2>
+          <span id="qcBadge" class="pill pill-muted">QC</span>
+        </div>
+        <dl class="kv-grid" id="inspectorKv">
+          <dt>Actor ID</dt><dd id="insActor">—</dd>
+          <dt>Action</dt><dd id="insState">—</dd>
+          <dt>Frame</dt><dd id="insFrame">—</dd>
+          <dt>Rect [x,y,w,h]</dt><dd id="insRect">—</dd>
+          <dt>Page</dt><dd id="insPage">—</dd>
+          <dt>FPS / Mode</dt><dd id="insFps">—</dd>
+          <dt>Cell</dt><dd id="insCell">—</dd>
+          <dt>Pivot [x,y]</dt><dd id="insPivot">—</dd>
+          <dt>Events</dt><dd id="insEvents">—</dd>
+          <dt>Semi-Alpha</dt><dd id="insSemiAlpha">—</dd>
+        </dl>
+      </section>
+
+      <section class="panel-section">
+        <div class="section-head">
+          <h2>QC Violations &amp; Warnings</h2>
+          <span id="qcSourceBadge" class="meta-dim">—</span>
+        </div>
+        <ul id="qcList" class="qc-list"></ul>
+      </section>
+
+      <section class="panel-section">
+        <div class="section-head">
+          <h2>Authoring Controls</h2>
+        </div>
+        <div class="form-grid">
+          <label class="field">
+            <span>Cell Width</span>
+            <input id="ctrlCellW" type="number" min="16" max="512" step="1" value="192" />
+          </label>
+          <label class="field">
+            <span>Cell Height</span>
+            <input id="ctrlCellH" type="number" min="16" max="512" step="1" value="192" />
+          </label>
+          <label class="field">
+            <span>Pivot X</span>
+            <input id="ctrlPivotX" type="number" min="0" max="512" step="1" value="96" />
+          </label>
+          <label class="field">
+            <span>Pivot Y</span>
+            <input id="ctrlPivotY" type="number" min="0" max="512" step="1" value="184" />
+          </label>
+          <label class="field">
+            <span>Chroma Key</span>
+            <div class="color-row">
+              <input id="ctrlKeyPicker" type="color" value="#00ff00" aria-label="Chroma key color picker" />
+              <input id="ctrlKeyHex" type="text" value="#00FF00" maxlength="7" aria-label="Chroma key hex" />
+            </div>
+          </label>
+          <label class="field">
+            <span>Scale</span>
+            <input id="ctrlScale" type="number" min="0.25" max="4" step="0.05" value="1.0" />
+          </label>
+        </div>
+
+        <label class="check-row">
+          <input id="ctrlAllowAliases" type="checkbox" />
+          <span>Allow explicit aliases on Roblox export</span>
+        </label>
+
+        <div class="action-buttons">
+          <button id="rebuildBtn" class="btn btn-gold" type="button">Rebuild</button>
+          <button id="validateBtn" class="btn btn-cyan" type="button">Validate</button>
+          <button id="exportGenericBtn" class="btn btn-secondary" type="button">Export Generic</button>
+          <button id="exportRobloxBtn" class="btn btn-secondary" type="button">Export Roblox</button>
+        </div>
+
+        <pre id="actionOutput" class="output-box" aria-live="polite">Ready (offline local mode).</pre>
+      </section>
+    </aside>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

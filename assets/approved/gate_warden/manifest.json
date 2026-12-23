@@ -1,0 +1,629 @@
+{
+  "cell": [
+    192,
+    192
+  ],
+  "id": "gate_warden",
+  "license": {
+    "assets": "OWNER-RIGHTS-RESERVED",
+    "code": "MIT",
+    "notice": "Engine code is MIT; owner-provided Gate Warden artwork remains owner rights reserved."
+  },
+  "pages": [
+    {
+      "height": 1024,
+      "index": 0,
+      "path": "gate_warden.png",
+      "sha256": "98ea56fbb5f48a4d9b2f2dca03cf0617770fe3771adf3d6e22439f1c375a69d3",
+      "width": 1024
+    },
+    {
+      "height": 1024,
+      "index": 1,
+      "path": "gate_warden_1.png",
+      "sha256": "95a09b782b6ab97c9ff942bb7247de3ff19f3d485ec5780febb168807811b977",
+      "width": 1024
+    },
+    {
+      "height": 1024,
+      "index": 2,
+      "path": "gate_warden_2.png",
+      "sha256": "e6c8eda41281fb090dd64862a513f177a46efa215bfdec416947467bd4b82c2a",
+      "width": 1024
+    }
+  ],
+  "pivot": [
+    96,
+    184
+  ],
+  "schema_version": "1.0.0",
+  "source_lineage": {
+    "inputs": [
+      {
+        "path": "assets/raw/gate_warden_attack.png",
+        "sha256": "eca197bfff443b3b5f89501f157bd294173e4837129aac995f082e8cfff898f1",
+        "state": "attack"
+      },
+      {
+        "path": "assets/raw/gate_warden_awaken.png",
+        "sha256": "4d22fdc2e750b3b4e57fd205b72169b27e6c3f460d612cca491ec6469a8c196e",
+        "state": "awaken"
+      },
+      {
+        "path": "assets/raw/gate_warden_cast.png",
+        "sha256": "3f217355e7523715ced5715c59f669548173916d648846148c1ccb8b4cce3aa0",
+        "state": "cast"
+      },
+      {
+        "path": "assets/raw/gate_warden_defeat.png",
+        "sha256": "a5f6252b69c476df4a4c057d757286e837e6ee38d25a229253aca96bedada086",
+        "state": "defeat"
+      },
+      {
+        "path": "assets/raw/gate_warden_hit.png",
+        "sha256": "2307e8f9dc6e3606092d297f4ced0d52fb4aefe8399e8843d40412df681d301b",
+        "state": "hit"
+      },
+      {
+        "path": "assets/raw/gate_warden_idle.png",
+        "sha256": "60e0b7c907b1468f335cd3fb7976267881ab5afd54b60e284acbcae771413adb",
+        "state": "idle"
+      },
+      {
+        "path": "assets/raw/gate_warden_run.png",
+        "sha256": "8c106ea00c90c32e70ba0d6cd78d15f071567c218836961f05794b0dc971428c",
+        "state": "run"
+      },
+      {
+        "path": "assets/raw/gate_warden_ultimate.png",
+        "sha256": "c19a6b8310a7e43c43d596aa9afbf18b2f1fab8b1c3b9aa3710dbf21ec973374",
+        "state": "ultimate"
+      },
+      {
+        "path": "assets/raw/gate_warden_victory.png",
+        "sha256": "408d46a4a63648258670240bb014a517f31497912bb87f674c308a8e3669cee5",
+        "state": "victory"
+      }
+    ],
+    "notes": "Automatically builds all available raw Gate Warden states (4 POC-03 states plus any authored 9-state sheets present under assets/raw/).",
+    "origin": "owner_poc",
+    "reference_path": "assets/references/gate_warden.png",
+    "reference_sha256": "f88ac918ea2a6f25ea7651d6a84d630e66d6c01e9de9b2b8ef91a2b82432e6bc"
+  },
+  "states": {
+    "attack": {
+      "events": [
+        {
+          "frame": 3,
+          "name": "hit"
+        }
+      ],
+      "fps": 12.0,
+      "frames": [
+        [
+          390,
+          390,
+          192,
+          192,
+          0
+        ],
+        [
+          584,
+          390,
+          192,
+          192,
+          0
+        ],
+        [
+          778,
+          390,
+          192,
+          192,
+          0
+        ],
+        [
+          2,
+          584,
+          192,
+          192,
+          0
+        ],
+        [
+          196,
+          584,
+          192,
+          192,
+          0
+        ],
+        [
+          390,
+          584,
+          192,
+          192,
+          0
+        ]
+      ],
+      "hold": false,
+      "loop": false
+    },
+    "awaken": {
+      "events": [
+        {
+          "frame": 2,
+          "name": "charge"
+        }
+      ],
+      "fps": 8.0,
+      "frames": [
+        [
+          196,
+          2,
+          192,
+          192,
+          2
+        ],
+        [
+          390,
+          2,
+          192,
+          192,
+          2
+        ],
+        [
+          584,
+          2,
+          192,
+          192,
+          2
+        ],
+        [
+          778,
+          2,
+          192,
+          192,
+          2
+        ],
+        [
+          2,
+          196,
+          192,
+          192,
+          2
+        ],
+        [
+          196,
+          196,
+          192,
+          192,
+          2
+        ],
+        [
+          390,
+          196,
+          192,
+          192,
+          2
+        ],
+        [
+          584,
+          196,
+          192,
+          192,
+          2
+        ],
+        [
+          778,
+          196,
+          192,
+          192,
+          2
+        ],
+        [
+          2,
+          390,
+          192,
+          192,
+          2
+        ],
+        [
+          196,
+          390,
+          192,
+          192,
+          2
+        ],
+        [
+          390,
+          390,
+          192,
+          192,
+          2
+        ]
+      ],
+      "hold": false,
+      "loop": false
+    },
+    "cast": {
+      "events": [
+        {
+          "frame": 2,
+          "name": "charge"
+        }
+      ],
+      "fps": 12.0,
+      "frames": [
+        [
+          584,
+          584,
+          192,
+          192,
+          0
+        ],
+        [
+          778,
+          584,
+          192,
+          192,
+          0
+        ],
+        [
+          2,
+          778,
+          192,
+          192,
+          0
+        ],
+        [
+          196,
+          778,
+          192,
+          192,
+          0
+        ],
+        [
+          390,
+          778,
+          192,
+          192,
+          0
+        ],
+        [
+          584,
+          778,
+          192,
+          192,
+          0
+        ],
+        [
+          778,
+          778,
+          192,
+          192,
+          0
+        ],
+        [
+          2,
+          2,
+          192,
+          192,
+          1
+        ]
+      ],
+      "hold": false,
+      "loop": false
+    },
+    "defeat": {
+      "events": [],
+      "fps": 10.0,
+      "frames": [
+        [
+          778,
+          390,
+          192,
+          192,
+          1
+        ],
+        [
+          2,
+          584,
+          192,
+          192,
+          1
+        ],
+        [
+          196,
+          584,
+          192,
+          192,
+          1
+        ],
+        [
+          390,
+          584,
+          192,
+          192,
+          1
+        ],
+        [
+          584,
+          584,
+          192,
+          192,
+          1
+        ],
+        [
+          778,
+          584,
+          192,
+          192,
+          1
+        ]
+      ],
+      "hold": true,
+      "loop": false
+    },
+    "hit": {
+      "events": [],
+      "fps": 12.0,
+      "frames": [
+        [
+          196,
+          390,
+          192,
+          192,
+          1
+        ],
+        [
+          390,
+          390,
+          192,
+          192,
+          1
+        ],
+        [
+          584,
+          390,
+          192,
+          192,
+          1
+        ]
+      ],
+      "hold": false,
+      "loop": false
+    },
+    "idle": {
+      "events": [],
+      "fps": 8.0,
+      "frames": [
+        [
+          2,
+          2,
+          192,
+          192,
+          0
+        ],
+        [
+          196,
+          2,
+          192,
+          192,
+          0
+        ],
+        [
+          390,
+          2,
+          192,
+          192,
+          0
+        ],
+        [
+          584,
+          2,
+          192,
+          192,
+          0
+        ],
+        [
+          778,
+          2,
+          192,
+          192,
+          0
+        ],
+        [
+          2,
+          196,
+          192,
+          192,
+          0
+        ]
+      ],
+      "hold": false,
+      "loop": true
+    },
+    "run": {
+      "events": [],
+      "fps": 10.0,
+      "frames": [
+        [
+          196,
+          196,
+          192,
+          192,
+          0
+        ],
+        [
+          390,
+          196,
+          192,
+          192,
+          0
+        ],
+        [
+          584,
+          196,
+          192,
+          192,
+          0
+        ],
+        [
+          778,
+          196,
+          192,
+          192,
+          0
+        ],
+        [
+          2,
+          390,
+          192,
+          192,
+          0
+        ],
+        [
+          196,
+          390,
+          192,
+          192,
+          0
+        ]
+      ],
+      "hold": false,
+      "loop": true
+    },
+    "ultimate": {
+      "events": [
+        {
+          "frame": 3,
+          "name": "hit"
+        }
+      ],
+      "fps": 12.0,
+      "frames": [
+        [
+          196,
+          2,
+          192,
+          192,
+          1
+        ],
+        [
+          390,
+          2,
+          192,
+          192,
+          1
+        ],
+        [
+          584,
+          2,
+          192,
+          192,
+          1
+        ],
+        [
+          778,
+          2,
+          192,
+          192,
+          1
+        ],
+        [
+          2,
+          196,
+          192,
+          192,
+          1
+        ],
+        [
+          196,
+          196,
+          192,
+          192,
+          1
+        ],
+        [
+          390,
+          196,
+          192,
+          192,
+          1
+        ],
+        [
+          584,
+          196,
+          192,
+          192,
+          1
+        ],
+        [
+          778,
+          196,
+          192,
+          192,
+          1
+        ],
+        [
+          2,
+          390,
+          192,
+          192,
+          1
+        ]
+      ],
+      "hold": false,
+      "loop": false
+    },
+    "victory": {
+      "events": [],
+      "fps": 8.0,
+      "frames": [
+        [
+          2,
+          778,
+          192,
+          192,
+          1
+        ],
+        [
+          196,
+          778,
+          192,
+          192,
+          1
+        ],
+        [
+          390,
+          778,
+          192,
+          192,
+          1
+        ],
+        [
+          584,
+          778,
+          192,
+          192,
+          1
+        ],
+        [
+          778,
+          778,
+          192,
+          192,
+          1
+        ],
+        [
+          2,
+          2,
+          192,
+          192,
+          2
+        ]
+      ],
+      "hold": false,
+      "loop": true
+    }
+  },
+  "tier": "elite"
+}

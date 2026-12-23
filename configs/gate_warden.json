@@ -1,0 +1,145 @@
+{
+  "atlas_gutter": 2,
+  "atlas_margin": 2,
+  "atlas_max_size": [
+    1024,
+    1024
+  ],
+  "canonical_path": "assets/canonical/gate_warden.png",
+  "cell": [
+    192,
+    192
+  ],
+  "component_mode": "all",
+  "id": "gate_warden",
+  "key_color": "#00FF00",
+  "license": {
+    "assets": "OWNER-RIGHTS-RESERVED",
+    "code": "MIT",
+    "notice": "Engine code is MIT; owner-provided Gate Warden artwork remains owner rights reserved."
+  },
+  "notes": "Automatically builds all available raw Gate Warden states (4 POC-03 states plus any authored 9-state sheets present under assets/raw/).",
+  "origin": "owner_poc",
+  "pivot": [
+    96,
+    184
+  ],
+  "pixel_profile": true,
+  "reference_path": "assets/references/gate_warden.png",
+  "safe_margin": 4,
+  "scale_reference_state": "idle",
+  "states": {
+    "attack": {
+      "events": [
+        {
+          "frame": 3,
+          "name": "hit"
+        }
+      ],
+      "fps": 12,
+      "frames": 6,
+      "grid": "2x3",
+      "hold": false,
+      "loop": false,
+      "optional": false,
+      "source": "assets/raw/gate_warden_attack.png"
+    },
+    "awaken": {
+      "events": [
+        {
+          "frame": 2,
+          "name": "charge"
+        }
+      ],
+      "fps": 8,
+      "frames": 12,
+      "grid": "3x4",
+      "hold": false,
+      "loop": false,
+      "optional": true,
+      "source": "assets/raw/gate_warden_awaken.png"
+    },
+    "cast": {
+      "events": [
+        {
+          "frame": 2,
+          "name": "charge"
+        }
+      ],
+      "fps": 12,
+      "frames": 8,
+      "grid": "2x4",
+      "hold": false,
+      "loop": false,
+      "optional": true,
+      "source": "assets/raw/gate_warden_cast.png"
+    },
+    "defeat": {
+      "events": [],
+      "fps": 10,
+      "frames": 6,
+      "grid": "2x3",
+      "hold": true,
+      "loop": false,
+      "optional": false,
+      "source": "assets/raw/gate_warden_defeat.png"
+    },
+    "hit": {
+      "events": [],
+      "fps": 12,
+      "frames": 3,
+      "grid": "1x3",
+      "hold": false,
+      "loop": false,
+      "optional": false,
+      "source": "assets/raw/gate_warden_hit.png"
+    },
+    "idle": {
+      "events": [],
+      "fps": 8,
+      "frames": 6,
+      "grid": "2x3",
+      "hold": false,
+      "loop": true,
+      "optional": false,
+      "source": "assets/raw/gate_warden_idle.png"
+    },
+    "run": {
+      "events": [],
+      "fps": 10,
+      "frames": 6,
+      "grid": "2x3",
+      "hold": false,
+      "loop": true,
+      "optional": true,
+      "source": "assets/raw/gate_warden_run.png"
+    },
+    "ultimate": {
+      "events": [
+        {
+          "frame": 3,
+          "name": "hit"
+        }
+      ],
+      "fps": 12,
+      "frames": 10,
+      "grid": "2x5",
+      "hold": false,
+      "loop": false,
+      "optional": true,
+      "source": "assets/raw/gate_warden_ultimate.png"
+    },
+    "victory": {
+      "events": [],
+      "fps": 8,
+      "frames": 6,
+      "grid": "2x3",
+      "hold": false,
+      "loop": true,
+      "optional": true,
+      "source": "assets/raw/gate_warden_victory.png"
+    }
+  },
+  "target_body_width": 179,
+  "tier": "elite"
+}
