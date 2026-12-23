@@ -1,0 +1,10 @@
+# Locked runtime + dev dependency set for Character-Pixel.
+# Verified against Python 3.13 on macOS; all packages ship cross-platform wheels
+# (macOS & Windows) with zero OS-specific or GPU/CUDA dependencies.
+iniconfig==2.3.1
+numpy==2.5.5
+packaging==26.4
+pillow==13.0.0
+pluggy==1.7.0
+Pygments==2.21.1
+pytest==9.2.0

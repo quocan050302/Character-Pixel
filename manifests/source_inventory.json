@@ -1,0 +1,331 @@
+{
+  "schema_version": 1,
+  "project": "Character-Pixel",
+  "source_repo_state": {
+    "apl_head": "f26a43e1879b5b817b090623c589c70b47c5189f",
+    "apl_origin_qa": "8602f14acba61121b08572429cf8337bc3515d0b",
+    "apl_qa_a8_polish": "3a35d4b5b5a86fed590d9f61f078ca4d09d985b6",
+    "apl_ui_reference_sha256": "5/5 OK",
+    "poc03_review_zip_sha256": "47/47 OK"
+  },
+  "upstream_skill": {
+    "name": "agent-sprite-forge-codex-skill",
+    "license": "MIT",
+    "author": "jay6697117",
+    "commit": "fe324af8600bb13c1855394de2e5aec2c50179c9"
+  },
+  "copied_count": 31,
+  "assets": [
+    {
+      "path": "assets/references/gate_warden.png",
+      "source_rel": "outputs/APL-SPRITE-FORGE-POC-01/references/gate-warden.png",
+      "status": "KEEP",
+      "category": "poc01_reference",
+      "sha256": "f88ac918ea2a6f25ea7651d6a84d630e66d6c01e9de9b2b8ef91a2b82432e6bc",
+      "bytes": 173338,
+      "notes": "Gate Warden reference concept from POC-01"
+    },
+    {
+      "path": "assets/canonical/gate_warden.png",
+      "source_rel": "outputs/APL-SPRITE-FORGE-POC-01/sprites/gate-warden.png",
+      "status": "KEEP",
+      "category": "poc01_canonical",
+      "sha256": "6dead80cc78e5a8d11929674a12733a8054daa0630a5eb643f4ebe276969ae94",
+      "bytes": 42945,
+      "notes": "Gate Warden approved canonical sprite from POC-01"
+    },
+    {
+      "path": "assets/canonical/shrine_guard.png",
+      "source_rel": "outputs/APL-SPRITE-FORGE-POC-01/sprites/shrine-guard.png",
+      "status": "KEEP",
+      "category": "poc01_canonical",
+      "sha256": "f9f5fff155dfd7a39b342df5ed0e2b3aab9aa042808c7b1c212b2939fea1e70b",
+      "bytes": 30778,
+      "notes": "Shrine Guard canonical sprite from POC-01"
+    },
+    {
+      "path": "assets/canonical/obsidian_regent.png",
+      "source_rel": "outputs/APL-SPRITE-FORGE-POC-01/sprites/obsidian-regent.png",
+      "status": "KEEP",
+      "category": "poc01_canonical",
+      "sha256": "b2fe06833be5a3629ac494f034dfb7c442b37ce93cebf59fe9296462e5421642",
+      "bytes": 77438,
+      "notes": "Obsidian Regent canonical sprite from POC-01"
+    },
+    {
+      "path": "assets/raw/gate_warden_idle.png",
+      "source_rel": "outputs/APL-SPRITE-FORGE-POC-03/raw/gate-warden-idle-raw.png",
+      "status": "KEEP",
+      "category": "poc03_raw",
+      "sha256": "60e0b7c907b1468f335cd3fb7976267881ab5afd54b60e284acbcae771413adb",
+      "bytes": 1349488,
+      "notes": "Gate Warden idle raw sprite sheet (POC-02/03)"
+    },
+    {
+      "path": "assets/raw/gate_warden_attack.png",
+      "source_rel": "outputs/APL-SPRITE-FORGE-POC-03/raw/gate-warden-attack-raw.png",
+      "status": "KEEP",
+      "category": "poc03_raw",
+      "sha256": "eca197bfff443b3b5f89501f157bd294173e4837129aac995f082e8cfff898f1",
+      "bytes": 1412190,
+      "notes": "Gate Warden attack raw sprite sheet (POC-02/03)"
+    },
+    {
+      "path": "assets/raw/gate_warden_hit.png",
+      "source_rel": "outputs/APL-SPRITE-FORGE-POC-03/raw/gate-warden-hit-raw.png",
+      "status": "KEEP",
+      "category": "poc03_raw",
+      "sha256": "2307e8f9dc6e3606092d297f4ced0d52fb4aefe8399e8843d40412df681d301b",
+      "bytes": 972174,
+      "notes": "Gate Warden hit raw sprite sheet (POC-02/03)"
+    },
+    {
+      "path": "assets/raw/gate_warden_defeat.png",
+      "source_rel": "outputs/APL-SPRITE-FORGE-POC-03/raw/gate-warden-defeat-raw.png",
+      "status": "KEEP",
+      "category": "poc03_raw",
+      "sha256": "a5f6252b69c476df4a4c057d757286e837e6ee38d25a229253aca96bedada086",
+      "bytes": 1208703,
+      "notes": "Gate Warden defeat raw sprite sheet (POC-02/03)"
+    },
+    {
+      "path": "assets/fixtures/gate_warden_poc03_golden/atlas/gate_warden_atlas.png",
+      "source_rel": "outputs/APL-SPRITE-FORGE-POC-03/atlas/gate-warden-atlas.png",
+      "status": "KEEP",
+      "category": "poc03_golden",
+      "sha256": "5cbe81a340df267ba2a06ad0515633beb5d65b5be8a37e9cb12904adc76b2034",
+      "bytes": 854444,
+      "notes": "POC-03 golden 1024x1024 atlas PNG"
+    },
+    {
+      "path": "assets/fixtures/gate_warden_poc03_golden/atlas/gate_warden_animation.json",
+      "source_rel": "outputs/APL-SPRITE-FORGE-POC-03/atlas/gate-warden-animation.json",
+      "status": "KEEP",
+      "category": "poc03_golden",
+      "sha256": "309135d9ed7439fd0d9d3a8e024bad3edeb6f5402b143dcdd7095991acc61921",
+      "bytes": 10856,
+      "notes": "POC-03 golden animation metadata JSON"
+    },
+    {
+      "path": "assets/fixtures/gate_warden_poc03_golden/frames/attack/attack_01.png",
+      "source_rel": "outputs/APL-SPRITE-FORGE-POC-03/frames/attack/attack-01.png",
+      "status": "KEEP",
+      "category": "poc03_golden_frame",
+      "sha256": "a1bd25138cb0f4a1cddd5ae072faff618019c540a4587985709784308133cdf8",
+      "bytes": 40320,
+      "notes": "POC-03 golden frame attack/attack_01.png"
+    },
+    {
+      "path": "assets/fixtures/gate_warden_poc03_golden/frames/attack/attack_02.png",
+      "source_rel": "outputs/APL-SPRITE-FORGE-POC-03/frames/attack/attack-02.png",
+      "status": "KEEP",
+      "category": "poc03_golden_frame",
+      "sha256": "217845b6fc434d0071ba4cbad395bb12094417615ee923628f724ad822081bd5",
+      "bytes": 38560,
+      "notes": "POC-03 golden frame attack/attack_02.png"
+    },
+    {
+      "path": "assets/fixtures/gate_warden_poc03_golden/frames/attack/attack_03.png",
+      "source_rel": "outputs/APL-SPRITE-FORGE-POC-03/frames/attack/attack-03.png",
+      "status": "KEEP",
+      "category": "poc03_golden_frame",
+      "sha256": "b4f4b5d9bba124d6030829956c06ca302ab23bdaff33e86d44d81fc1f6d6bc54",
+      "bytes": 42960,
+      "notes": "POC-03 golden frame attack/attack_03.png"
+    },
+    {
+      "path": "assets/fixtures/gate_warden_poc03_golden/frames/attack/attack_04.png",
+      "source_rel": "outputs/APL-SPRITE-FORGE-POC-03/frames/attack/attack-04.png",
+      "status": "KEEP",
+      "category": "poc03_golden_frame",
+      "sha256": "df4594a13c4ac213b881683829bc291314b1f306d66b417029540b72952739d1",
+      "bytes": 45925,
+      "notes": "POC-03 golden frame attack/attack_04.png"
+    },
+    {
+      "path": "assets/fixtures/gate_warden_poc03_golden/frames/attack/attack_05.png",
+      "source_rel": "outputs/APL-SPRITE-FORGE-POC-03/frames/attack/attack-05.png",
+      "status": "KEEP",
+      "category": "poc03_golden_frame",
+      "sha256": "34f8a68a19cb25064e4772f722f044d28a6ed59de8eb9f7b94451878cd9600df",
+      "bytes": 39467,
+      "notes": "POC-03 golden frame attack/attack_05.png"
+    },
+    {
+      "path": "assets/fixtures/gate_warden_poc03_golden/frames/attack/attack_06.png",
+      "source_rel": "outputs/APL-SPRITE-FORGE-POC-03/frames/attack/attack-06.png",
+      "status": "KEEP",
+      "category": "poc03_golden_frame",
+      "sha256": "93dfafaae9d7280c076b920b0eac3cbc9fc8a5d6d3596ea9c5e7ed2c64d49cce",
+      "bytes": 45168,
+      "notes": "POC-03 golden frame attack/attack_06.png"
+    },
+    {
+      "path": "assets/fixtures/gate_warden_poc03_golden/frames/defeat/defeat_01.png",
+      "source_rel": "outputs/APL-SPRITE-FORGE-POC-03/frames/defeat/defeat-01.png",
+      "status": "KEEP",
+      "category": "poc03_golden_frame",
+      "sha256": "b2ba9da7431dd9ee4bfdd27503b21b3e0a66110bc322be9b031784e6ca79d517",
+      "bytes": 44943,
+      "notes": "POC-03 golden frame defeat/defeat_01.png"
+    },
+    {
+      "path": "assets/fixtures/gate_warden_poc03_golden/frames/defeat/defeat_02.png",
+      "source_rel": "outputs/APL-SPRITE-FORGE-POC-03/frames/defeat/defeat-02.png",
+      "status": "KEEP",
+      "category": "poc03_golden_frame",
+      "sha256": "681b026e5d46adbc4a791eea3c1ccb34f617d744a79893dd57fed4ea22b21f86",
+      "bytes": 40909,
+      "notes": "POC-03 golden frame defeat/defeat_02.png"
+    },
+    {
+      "path": "assets/fixtures/gate_warden_poc03_golden/frames/defeat/defeat_03.png",
+      "source_rel": "outputs/APL-SPRITE-FORGE-POC-03/frames/defeat/defeat-03.png",
+      "status": "KEEP",
+      "category": "poc03_golden_frame",
+      "sha256": "d19b0d3d8b5e81520da949c637325eec584eee2eeaeff605205bd4d8bc2290ae",
+      "bytes": 34719,
+      "notes": "POC-03 golden frame defeat/defeat_03.png"
+    },
+    {
+      "path": "assets/fixtures/gate_warden_poc03_golden/frames/defeat/defeat_04.png",
+      "source_rel": "outputs/APL-SPRITE-FORGE-POC-03/frames/defeat/defeat-04.png",
+      "status": "KEEP",
+      "category": "poc03_golden_frame",
+      "sha256": "65c3d01bfd7e62fb50287f30b3438c552293613d6eed725752042f26c3c17d0c",
+      "bytes": 33294,
+      "notes": "POC-03 golden frame defeat/defeat_04.png"
+    },
+    {
+      "path": "assets/fixtures/gate_warden_poc03_golden/frames/defeat/defeat_05.png",
+      "source_rel": "outputs/APL-SPRITE-FORGE-POC-03/frames/defeat/defeat-05.png",
+      "status": "KEEP",
+      "category": "poc03_golden_frame",
+      "sha256": "d3f81cf89cd0e3e415513a3bf639c9d6ac5aa5dc931d7793ba5fe74513900320",
+      "bytes": 23498,
+      "notes": "POC-03 golden frame defeat/defeat_05.png"
+    },
+    {
+      "path": "assets/fixtures/gate_warden_poc03_golden/frames/defeat/defeat_06.png",
+      "source_rel": "outputs/APL-SPRITE-FORGE-POC-03/frames/defeat/defeat-06.png",
+      "status": "KEEP",
+      "category": "poc03_golden_frame",
+      "sha256": "5684a0fd0ea135ab75386a1310e772e14eb78bb3c0b7d29cb425ea7934647699",
+      "bytes": 22499,
+      "notes": "POC-03 golden frame defeat/defeat_06.png"
+    },
+    {
+      "path": "assets/fixtures/gate_warden_poc03_golden/frames/hit/hit_01.png",
+      "source_rel": "outputs/APL-SPRITE-FORGE-POC-03/frames/hit/hit-01.png",
+      "status": "KEEP",
+      "category": "poc03_golden_frame",
+      "sha256": "cae6ab416a0258c245200060179ec2872363b76645c9e50f55efde656b374fe0",
+      "bytes": 44562,
+      "notes": "POC-03 golden frame hit/hit_01.png"
+    },
+    {
+      "path": "assets/fixtures/gate_warden_poc03_golden/frames/hit/hit_02.png",
+      "source_rel": "outputs/APL-SPRITE-FORGE-POC-03/frames/hit/hit-02.png",
+      "status": "KEEP",
+      "category": "poc03_golden_frame",
+      "sha256": "fd5d6fa69e3486801483d7afc675e8f89408985fab1bfe4e74b42d22ad283ff2",
+      "bytes": 43672,
+      "notes": "POC-03 golden frame hit/hit_02.png"
+    },
+    {
+      "path": "assets/fixtures/gate_warden_poc03_golden/frames/hit/hit_03.png",
+      "source_rel": "outputs/APL-SPRITE-FORGE-POC-03/frames/hit/hit-03.png",
+      "status": "KEEP",
+      "category": "poc03_golden_frame",
+      "sha256": "8f78c881619e33675fef82235fd264ec78580818d4f126f2fe92d35d1dc765bf",
+      "bytes": 43244,
+      "notes": "POC-03 golden frame hit/hit_03.png"
+    },
+    {
+      "path": "assets/fixtures/gate_warden_poc03_golden/frames/idle/idle_01.png",
+      "source_rel": "outputs/APL-SPRITE-FORGE-POC-03/frames/idle/idle-01.png",
+      "status": "KEEP",
+      "category": "poc03_golden_frame",
+      "sha256": "90843327374640a731ca3c2dcf1b84c59d8e4037f18a4dccd5bb569d9ff4f312",
+      "bytes": 44705,
+      "notes": "POC-03 golden frame idle/idle_01.png"
+    },
+    {
+      "path": "assets/fixtures/gate_warden_poc03_golden/frames/idle/idle_02.png",
+      "source_rel": "outputs/APL-SPRITE-FORGE-POC-03/frames/idle/idle-02.png",
+      "status": "KEEP",
+      "category": "poc03_golden_frame",
+      "sha256": "b2dad19056d7587127890a3d7424962dd069fcb92da2b94ca111597cf63dff60",
+      "bytes": 45179,
+      "notes": "POC-03 golden frame idle/idle_02.png"
+    },
+    {
+      "path": "assets/fixtures/gate_warden_poc03_golden/frames/idle/idle_03.png",
+      "source_rel": "outputs/APL-SPRITE-FORGE-POC-03/frames/idle/idle-03.png",
+      "status": "KEEP",
+      "category": "poc03_golden_frame",
+      "sha256": "f8b535e1ec44835c47f952f5a6e40ab8e3bd31bd5cd89f2c8dca5ab936810b1b",
+      "bytes": 45094,
+      "notes": "POC-03 golden frame idle/idle_03.png"
+    },
+    {
+      "path": "assets/fixtures/gate_warden_poc03_golden/frames/idle/idle_04.png",
+      "source_rel": "outputs/APL-SPRITE-FORGE-POC-03/frames/idle/idle-04.png",
+      "status": "KEEP",
+      "category": "poc03_golden_frame",
+      "sha256": "79cbeb135fd978ebb8630e12110749842547b71f43e6ba8c62b75e8c7d7c5ae0",
+      "bytes": 44771,
+      "notes": "POC-03 golden frame idle/idle_04.png"
+    },
+    {
+      "path": "assets/fixtures/gate_warden_poc03_golden/frames/idle/idle_05.png",
+      "source_rel": "outputs/APL-SPRITE-FORGE-POC-03/frames/idle/idle-05.png",
+      "status": "KEEP",
+      "category": "poc03_golden_frame",
+      "sha256": "b13fd149076f80e696cfab1cc6742c0b6184d4cab9fec193965afe254a2b9144",
+      "bytes": 45339,
+      "notes": "POC-03 golden frame idle/idle_05.png"
+    },
+    {
+      "path": "assets/fixtures/gate_warden_poc03_golden/frames/idle/idle_06.png",
+      "source_rel": "outputs/APL-SPRITE-FORGE-POC-03/frames/idle/idle-06.png",
+      "status": "KEEP",
+      "category": "poc03_golden_frame",
+      "sha256": "8b8c3ab55f34a75a9ace5ad60aaa43a7ef1218970e0aa0ec61f459a8cee8a467",
+      "bytes": 44690,
+      "notes": "POC-03 golden frame idle/idle_06.png"
+    }
+  ],
+  "exclusions": [
+    {
+      "path": "src/**/*.luau",
+      "status": "EXCLUDE",
+      "category": "private_game_source",
+      "notes": "Private Anime-Pixel-Legend Luau runtime source"
+    },
+    {
+      "path": "assets/ui/reference/*",
+      "status": "EXCLUDE",
+      "category": "ui_lock_screenshots",
+      "notes": "Owner UI lock screenshots; verified 5/5 SHA256 OK in APL read-only repo, never copied to public repo"
+    },
+    {
+      "path": "outputs/APL-SPRITE-FORGE-POC-03/roblox_preview/poc03_preview.rbxlx",
+      "status": "EXCLUDE",
+      "category": "roblox_place_file",
+      "notes": "Local Roblox Studio preview place file (and any .rbxlx.lock)"
+    },
+    {
+      "path": ".DS_Store, __pycache__, .venv, .env",
+      "status": "EXCLUDE",
+      "category": "local_caches_secrets",
+      "notes": "Local OS/Python caches, virtual environments, and secrets"
+    },
+    {
+      "path": "assets/raw/gate_warden_{run,cast,ultimate,victory,awaken}.png",
+      "status": "RECONSTRUCT",
+      "category": "missing_states",
+      "notes": "42 remaining frames (5 of 9 contract states) not authored in POC-03"
+    }
+  ]
+}

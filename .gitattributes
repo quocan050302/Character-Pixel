@@ -1,0 +1,14 @@
+# Default line endings: LF for cross-platform consistency
+* text=auto eol=lf
+
+# Windows PowerShell scripts: CRLF
+*.ps1 text eol=crlf
+
+# Binary assets
+*.png binary
+*.gif binary
+*.jpg binary
+*.jpeg binary
+*.zip binary
+*.rbxl binary
+*.rbxlx binary

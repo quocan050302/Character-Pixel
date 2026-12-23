@@ -1,0 +1,542 @@
+{
+  "id": "gate_warden_poc03",
+  "cell": [
+    192,
+    192
+  ],
+  "gutter": 0,
+  "license": "Anime-Pixel-Legend original POC-03",
+  "pages": {
+    "gate-warden-atlas.png": "5cbe81a340df267ba2a06ad0515633beb5d65b5be8a37e9cb12904adc76b2034"
+  },
+  "pivot": [
+    96,
+    184
+  ],
+  "states": {
+    "idle": {
+      "frames": [
+        [
+          0,
+          0,
+          192,
+          192,
+          0
+        ],
+        [
+          192,
+          0,
+          192,
+          192,
+          0
+        ],
+        [
+          384,
+          0,
+          192,
+          192,
+          0
+        ],
+        [
+          576,
+          0,
+          192,
+          192,
+          0
+        ],
+        [
+          768,
+          0,
+          192,
+          192,
+          0
+        ],
+        [
+          0,
+          192,
+          192,
+          192,
+          0
+        ]
+      ],
+      "fps": 8,
+      "loop": true,
+      "events": {}
+    },
+    "attack": {
+      "frames": [
+        [
+          192,
+          192,
+          192,
+          192,
+          0
+        ],
+        [
+          384,
+          192,
+          192,
+          192,
+          0
+        ],
+        [
+          576,
+          192,
+          192,
+          192,
+          0
+        ],
+        [
+          768,
+          192,
+          192,
+          192,
+          0
+        ],
+        [
+          0,
+          384,
+          192,
+          192,
+          0
+        ],
+        [
+          192,
+          384,
+          192,
+          192,
+          0
+        ]
+      ],
+      "fps": 12,
+      "loop": false,
+      "events": {
+        "3": "hit"
+      }
+    },
+    "hit": {
+      "frames": [
+        [
+          384,
+          384,
+          192,
+          192,
+          0
+        ],
+        [
+          576,
+          384,
+          192,
+          192,
+          0
+        ],
+        [
+          768,
+          384,
+          192,
+          192,
+          0
+        ]
+      ],
+      "fps": 12,
+      "loop": false,
+      "events": {}
+    },
+    "defeat": {
+      "frames": [
+        [
+          0,
+          576,
+          192,
+          192,
+          0
+        ],
+        [
+          192,
+          576,
+          192,
+          192,
+          0
+        ],
+        [
+          384,
+          576,
+          192,
+          192,
+          0
+        ],
+        [
+          576,
+          576,
+          192,
+          192,
+          0
+        ],
+        [
+          768,
+          576,
+          192,
+          192,
+          0
+        ],
+        [
+          0,
+          768,
+          192,
+          192,
+          0
+        ]
+      ],
+      "fps": 10,
+      "loop": false,
+      "events": {}
+    }
+  },
+  "poc_meta": {
+    "poc": "APL-SPRITE-FORGE-POC-03",
+    "mode": "ISOLATED_RUNTIME_VALIDATION",
+    "defeat_scale_refinement": {
+      "poc02_scale": 0.404,
+      "poc03_scale": 0.4578,
+      "policy": "cross_sheet_body_width_lock_to_idle"
+    },
+    "total_authored_frames": 21,
+    "missing_production_states": [
+      "run",
+      "cast",
+      "ultimate",
+      "victory",
+      "awaken"
+    ],
+    "missing_production_frames_count": 42,
+    "atlas_size": [
+      1024,
+      1024
+    ],
+    "frame_qc": {
+      "idle": [
+        {
+          "frame": 0,
+          "file": "outputs/APL-SPRITE-FORGE-POC-03/frames/idle/idle-01.png",
+          "fitted_size": [
+            178,
+            141
+          ],
+          "paste_pos": [
+            7,
+            43
+          ],
+          "bottom_y": 184,
+          "semi_transparent_pixels": 0,
+          "edge_touch": false
+        },
+        {
+          "frame": 1,
+          "file": "outputs/APL-SPRITE-FORGE-POC-03/frames/idle/idle-02.png",
+          "fitted_size": [
+            181,
+            142
+          ],
+          "paste_pos": [
+            5,
+            42
+          ],
+          "bottom_y": 184,
+          "semi_transparent_pixels": 0,
+          "edge_touch": false
+        },
+        {
+          "frame": 2,
+          "file": "outputs/APL-SPRITE-FORGE-POC-03/frames/idle/idle-03.png",
+          "fitted_size": [
+            182,
+            143
+          ],
+          "paste_pos": [
+            5,
+            41
+          ],
+          "bottom_y": 184,
+          "semi_transparent_pixels": 0,
+          "edge_touch": false
+        },
+        {
+          "frame": 3,
+          "file": "outputs/APL-SPRITE-FORGE-POC-03/frames/idle/idle-04.png",
+          "fitted_size": [
+            178,
+            141
+          ],
+          "paste_pos": [
+            7,
+            43
+          ],
+          "bottom_y": 184,
+          "semi_transparent_pixels": 0,
+          "edge_touch": false
+        },
+        {
+          "frame": 4,
+          "file": "outputs/APL-SPRITE-FORGE-POC-03/frames/idle/idle-05.png",
+          "fitted_size": [
+            179,
+            140
+          ],
+          "paste_pos": [
+            6,
+            44
+          ],
+          "bottom_y": 184,
+          "semi_transparent_pixels": 0,
+          "edge_touch": false
+        },
+        {
+          "frame": 5,
+          "file": "outputs/APL-SPRITE-FORGE-POC-03/frames/idle/idle-06.png",
+          "fitted_size": [
+            178,
+            141
+          ],
+          "paste_pos": [
+            7,
+            43
+          ],
+          "bottom_y": 184,
+          "semi_transparent_pixels": 0,
+          "edge_touch": false
+        }
+      ],
+      "attack": [
+        {
+          "frame": 0,
+          "file": "outputs/APL-SPRITE-FORGE-POC-03/frames/attack/attack-01.png",
+          "fitted_size": [
+            169,
+            138
+          ],
+          "paste_pos": [
+            11,
+            46
+          ],
+          "bottom_y": 184,
+          "semi_transparent_pixels": 0,
+          "edge_touch": false
+        },
+        {
+          "frame": 1,
+          "file": "outputs/APL-SPRITE-FORGE-POC-03/frames/attack/attack-02.png",
+          "fitted_size": [
+            157,
+            164
+          ],
+          "paste_pos": [
+            17,
+            20
+          ],
+          "bottom_y": 184,
+          "semi_transparent_pixels": 0,
+          "edge_touch": false
+        },
+        {
+          "frame": 2,
+          "file": "outputs/APL-SPRITE-FORGE-POC-03/frames/attack/attack-03.png",
+          "fitted_size": [
+            178,
+            143
+          ],
+          "paste_pos": [
+            7,
+            41
+          ],
+          "bottom_y": 184,
+          "semi_transparent_pixels": 0,
+          "edge_touch": false
+        },
+        {
+          "frame": 3,
+          "file": "outputs/APL-SPRITE-FORGE-POC-03/frames/attack/attack-04.png",
+          "fitted_size": [
+            180,
+            143
+          ],
+          "paste_pos": [
+            6,
+            41
+          ],
+          "bottom_y": 184,
+          "semi_transparent_pixels": 0,
+          "edge_touch": false
+        },
+        {
+          "frame": 4,
+          "file": "outputs/APL-SPRITE-FORGE-POC-03/frames/attack/attack-05.png",
+          "fitted_size": [
+            175,
+            139
+          ],
+          "paste_pos": [
+            8,
+            45
+          ],
+          "bottom_y": 184,
+          "semi_transparent_pixels": 0,
+          "edge_touch": false
+        },
+        {
+          "frame": 5,
+          "file": "outputs/APL-SPRITE-FORGE-POC-03/frames/attack/attack-06.png",
+          "fitted_size": [
+            178,
+            141
+          ],
+          "paste_pos": [
+            7,
+            43
+          ],
+          "bottom_y": 184,
+          "semi_transparent_pixels": 0,
+          "edge_touch": false
+        }
+      ],
+      "hit": [
+        {
+          "frame": 0,
+          "file": "outputs/APL-SPRITE-FORGE-POC-03/frames/hit/hit-01.png",
+          "fitted_size": [
+            176,
+            142
+          ],
+          "paste_pos": [
+            8,
+            42
+          ],
+          "bottom_y": 184,
+          "semi_transparent_pixels": 0,
+          "edge_touch": false
+        },
+        {
+          "frame": 1,
+          "file": "outputs/APL-SPRITE-FORGE-POC-03/frames/hit/hit-02.png",
+          "fitted_size": [
+            168,
+            154
+          ],
+          "paste_pos": [
+            12,
+            30
+          ],
+          "bottom_y": 184,
+          "semi_transparent_pixels": 0,
+          "edge_touch": false
+        },
+        {
+          "frame": 2,
+          "file": "outputs/APL-SPRITE-FORGE-POC-03/frames/hit/hit-03.png",
+          "fitted_size": [
+            172,
+            141
+          ],
+          "paste_pos": [
+            10,
+            43
+          ],
+          "bottom_y": 184,
+          "semi_transparent_pixels": 0,
+          "edge_touch": false
+        }
+      ],
+      "defeat": [
+        {
+          "frame": 0,
+          "file": "outputs/APL-SPRITE-FORGE-POC-03/frames/defeat/defeat-01.png",
+          "fitted_size": [
+            174,
+            160
+          ],
+          "paste_pos": [
+            9,
+            24
+          ],
+          "bottom_y": 184,
+          "semi_transparent_pixels": 0,
+          "edge_touch": false
+        },
+        {
+          "frame": 1,
+          "file": "outputs/APL-SPRITE-FORGE-POC-03/frames/defeat/defeat-02.png",
+          "fitted_size": [
+            177,
+            133
+          ],
+          "paste_pos": [
+            7,
+            51
+          ],
+          "bottom_y": 184,
+          "semi_transparent_pixels": 0,
+          "edge_touch": false
+        },
+        {
+          "frame": 2,
+          "file": "outputs/APL-SPRITE-FORGE-POC-03/frames/defeat/defeat-03.png",
+          "fitted_size": [
+            178,
+            119
+          ],
+          "paste_pos": [
+            7,
+            65
+          ],
+          "bottom_y": 184,
+          "semi_transparent_pixels": 0,
+          "edge_touch": false
+        },
+        {
+          "frame": 3,
+          "file": "outputs/APL-SPRITE-FORGE-POC-03/frames/defeat/defeat-04.png",
+          "fitted_size": [
+            180,
+            116
+          ],
+          "paste_pos": [
+            6,
+            68
+          ],
+          "bottom_y": 184,
+          "semi_transparent_pixels": 0,
+          "edge_touch": false
+        },
+        {
+          "frame": 4,
+          "file": "outputs/APL-SPRITE-FORGE-POC-03/frames/defeat/defeat-05.png",
+          "fitted_size": [
+            181,
+            82
+          ],
+          "paste_pos": [
+            5,
+            102
+          ],
+          "bottom_y": 184,
+          "semi_transparent_pixels": 0,
+          "edge_touch": false
+        },
+        {
+          "frame": 5,
+          "file": "outputs/APL-SPRITE-FORGE-POC-03/frames/defeat/defeat-06.png",
+          "fitted_size": [
+            181,
+            98
+          ],
+          "paste_pos": [
+            5,
+            86
+          ],
+          "bottom_y": 184,
+          "semi_transparent_pixels": 0,
+          "edge_touch": false
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,256 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/quocan050302/Character-Pixel/schemas/manifest.schema.json",
+  "title": "Character-Pixel Deterministic Sprite Manifest",
+  "description": "Strict schema for deterministic multi-page sprite atlas manifests produced by Character-Pixel. Forbids timestamps and absolute paths.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "id",
+    "tier",
+    "cell",
+    "pivot",
+    "pages",
+    "states",
+    "source_lineage",
+    "license"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+(\\.[0-9]+)?$",
+      "description": "Semantic manifest schema version (e.g. '1.0.0')."
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "description": "Canonical character identifier in ASCII snake_case."
+    },
+    "tier": {
+      "type": "string",
+      "enum": ["standard", "elite", "boss"],
+      "description": "Character gameplay tier."
+    },
+    "cell": {
+      "type": "array",
+      "prefixItems": [
+        { "type": "integer", "minimum": 1 },
+        { "type": "integer", "minimum": 1 }
+      ],
+      "items": false,
+      "minItems": 2,
+      "maxItems": 2,
+      "description": "Frame cell dimensions [width, height] in pixels (standard: [192, 192])."
+    },
+    "pivot": {
+      "type": "array",
+      "prefixItems": [
+        { "type": "integer", "minimum": 0 },
+        { "type": "integer", "minimum": 0 }
+      ],
+      "items": false,
+      "minItems": 2,
+      "maxItems": 2,
+      "description": "Character anchor/ground pivot [x, y] in pixels within cell (standard: [96, 184])."
+    },
+    "pages": {
+      "oneOf": [
+        {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/pageEntry" },
+          "description": "Ordered list of atlas pages."
+        },
+        {
+          "type": "object",
+          "minProperties": 1,
+          "patternProperties": {
+            "^[0-9]+$": { "$ref": "#/$defs/pageMapEntry" }
+          },
+          "additionalProperties": false,
+          "description": "Map of stringified page index ('0', '1', ...) to atlas page metadata."
+        }
+      ]
+    },
+    "states": {
+      "type": "object",
+      "minProperties": 1,
+      "patternProperties": {
+        "^[a-z][a-z0-9_]*$": { "$ref": "#/$defs/stateEntry" }
+      },
+      "additionalProperties": false,
+      "description": "Animation states keyed by ASCII snake_case state name."
+    },
+    "is_alias": {
+      "type": "boolean",
+      "description": "Optional explicit flag indicating this manifest or character entry is an alias."
+    },
+    "alias_of": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "description": "Target canonical ID when is_alias is true."
+    },
+    "source_lineage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["origin", "inputs"],
+      "properties": {
+        "origin": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Short provenance category (e.g. 'owner_poc', 'synthetic_demo', 'local_import')."
+        },
+        "reference_path": {
+          "$ref": "#/$defs/relativePosixPath"
+        },
+        "reference_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "sha256"],
+            "properties": {
+              "state": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*$"
+              },
+              "path": {
+                "$ref": "#/$defs/relativePosixPath"
+              },
+              "sha256": {
+                "$ref": "#/$defs/sha256"
+              }
+            }
+          }
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
+    },
+    "license": {
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "description": "SPDX identifier or explicit rights label (e.g. 'MIT', 'OWNER-RIGHTS-RESERVED')."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["code", "assets"],
+          "properties": {
+            "code": { "type": "string", "minLength": 1 },
+            "assets": { "type": "string", "minLength": 1 },
+            "notice": { "type": "string" }
+          }
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$",
+      "description": "Lowercase hexadecimal SHA-256 digest."
+    },
+    "relativePosixPath": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!/)(?!.*\\\\)(?![A-Za-z]:)(?!.*\\.\\./).*$",
+      "description": "Relative POSIX path using forward slashes only; forbids absolute paths, drive letters, backslashes, and parent traversal."
+    },
+    "pageEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["index", "path", "width", "height", "sha256"],
+      "properties": {
+        "index": { "type": "integer", "minimum": 0 },
+        "path": { "$ref": "#/$defs/relativePosixPath" },
+        "width": { "type": "integer", "minimum": 1, "maximum": 1024 },
+        "height": { "type": "integer", "minimum": 1, "maximum": 1024 },
+        "sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "pageMapEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "width", "height", "sha256"],
+      "properties": {
+        "path": { "$ref": "#/$defs/relativePosixPath" },
+        "width": { "type": "integer", "minimum": 1, "maximum": 1024 },
+        "height": { "type": "integer", "minimum": 1, "maximum": 1024 },
+        "sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "frameTuple": {
+      "type": "array",
+      "prefixItems": [
+        { "type": "integer", "minimum": 0 },
+        { "type": "integer", "minimum": 0 },
+        { "type": "integer", "minimum": 1 },
+        { "type": "integer", "minimum": 1 },
+        { "type": "integer", "minimum": 0 }
+      ],
+      "items": false,
+      "minItems": 5,
+      "maxItems": 5,
+      "description": "Ordered atlas frame rectangle [x, y, w, h, page_index]."
+    },
+    "stateEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "frame"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "frame": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "0-based frame index within this state's frames array."
+        }
+      }
+    },
+    "stateEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["frames", "fps", "loop", "events"],
+      "properties": {
+        "frames": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/frameTuple" }
+        },
+        "fps": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "loop": {
+          "type": "boolean"
+        },
+        "hold": {
+          "type": "boolean",
+          "default": false
+        },
+        "events": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/stateEvent" }
+        },
+        "is_alias": {
+          "type": "boolean",
+          "description": "Explicit flag required when a state aliases another state."
+        },
+        "alias_of": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,19 @@
+# Character-Pixel Repository Governance
+
+Follow these rules on every code, asset, manifest, script, or doc change.
+
+## Canonical Contracts
+- Pipeline, CLI, 9-state animation, atlas, and manifest contract: [`docs/PROJECT_CONTRACT.md`](docs/PROJECT_CONTRACT.md)
+- Live project status (if present): `CURRENT_STATE.json`
+- Manifest validation schema: [`schemas/manifest.schema.json`](schemas/manifest.schema.json)
+- Provenance & licensing records: `docs/PROVENANCE.md`, `THIRD_PARTY_NOTICES.md`, `LICENSE`
+
+## Non-Negotiable Rules
+1. **Canonical identity lock:** Never alter a character's silhouette, armor motifs, color palette, weapon design, or distinctive accessories during processing, slicing, or export.
+2. **Pixel quality:** Preserve crisp nearest-neighbor pixel edges and clean alpha cutouts. Never apply lossy re-compression or blurred resampling to sprite frames or atlas pages.
+3. **Offline-first:** All core CLI commands (`doctor`, `init`, `import-reference`, `import-sheet`, `build`, `validate`, `preview`, `export`, `demo`) MUST run locally on CPU with zero network calls, zero API keys, zero CUDA, zero Homebrew, and zero native compiler prerequisites.
+4. **Zero game repo writes:** Never write to, commit to, push to, or modify git state in any external game repository (including Anime-Pixel-Legend). Keep outputs inside this repo's `outputs/` directory.
+5. **Cross-platform gate (macOS + Windows):** Scripts, paths, and manifests must work on both macOS (`scripts/setup.sh`, `scripts/smoke.sh`) and Windows PowerShell (`scripts/setup.ps1`, `scripts/smoke.ps1`). Use relative POSIX paths in manifests and JSON configs.
+6. **Determinism:** Output manifests and atlas packs must be byte-deterministic for identical inputs. Do not embed timestamps, machine hostnames, or absolute local paths in manifests.
+7. **Provenance & licensing:** Every asset must have recorded provenance and license status in `docs/PROVENANCE.md` / `manifests/source_inventory.json`. Never vendor private game source code, UI lock screenshots, or unlicensed assets.
+8. **No secrets or personal paths:** Never commit `.env`, API keys, tokens, `.venv/`, `__pycache__/`, `.DS_Store`, `Thumbs.db`, local file URI links, or local user home directory paths.
