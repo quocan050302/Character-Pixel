@@ -108,9 +108,10 @@ def _resolve_confined(
     if "\\" in decoded or re.match(r"^[A-Za-z]:", decoded):
         raise PathSecurityError("Absolute or backslash paths are forbidden.")
 
-    # Reject explicit absolute paths outright unless they resolve safely inside root.
+    # Reject explicit absolute paths (including POSIX leading '/' on Windows)
+    # unless they resolve safely inside an allowed root.
     raw_obj = Path(decoded)
-    if raw_obj.is_absolute():
+    if raw_obj.is_absolute() or decoded.startswith("/"):
         resolved = raw_obj.resolve()
         for root in allowed_roots:
             root_res = root.resolve()
