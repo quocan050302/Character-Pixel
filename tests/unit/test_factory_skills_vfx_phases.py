@@ -153,6 +153,17 @@ def test_r1_compute_job_id_backward_compat_and_namespacing(tmp_path: Path) -> No
         skill_id=None,
     )
     assert base == same
+    core_id = compute_job_id(
+        character_id="hero",
+        state="attack",
+        canonical_rev_hash="a" * 64,
+        rendered_prompt="p",
+        grid="2x3",
+        attempt=1,
+        mode="agent_assisted",
+        entity_kind="core",
+    )
+    assert core_id == base
 
     sk_id = compute_job_id(
         character_id="hero",

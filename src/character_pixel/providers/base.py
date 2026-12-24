@@ -55,7 +55,10 @@ def compute_job_id(
         kind = str(entity_kind).strip().lower()
         if kind not in ENTITY_KINDS:
             raise ValueError(f"entity_kind must be one of {ENTITY_KINDS}, got {entity_kind!r}")
-        payload["entity_kind"] = kind
+        # Normalize "core" to the legacy (omitted) representation so existing CP-04
+        # job IDs remain identical whether entity_kind is None or "core".
+        if kind != "core":
+            payload["entity_kind"] = kind
     if skill_id is not None:
         payload["skill_id"] = str(skill_id)
     if phase_id is not None:
