@@ -37,6 +37,7 @@ from character_pixel.factory import (
     load_phase_manifest,
     load_project,
     load_skill_set,
+    normalize_component_sheet,
     propose_skill_set,
     refresh_stale_plan_from_raw,
     register_canonical_candidate,
@@ -478,10 +479,17 @@ def test_r6_vfx_components_composite_sampler_and_honest_flags(tmp_path: Path) ->
     assert "void_slash" in val_meta["missing_art_components"]
     assert "boss_ring_tg" in val_meta["debug_preview_only_components"]
 
-    # Attach real synthetic strip -> REAL_ART becomes True
+    # Attach raw strip -> NOT real-art validated until normalized!
     strip = _make_rgba_strip(tmp_path / "void_slash_strip.png", count=4, cell=32)
     upd = update_vfx_component(root, "vfx_boss", "void_slash", {"anchor_offset": [4, -6]}, sheet_image=strip)
     assert upd["revision"] == "rev_002"
+    val_unnorm = validate_vfx_components(root, "vfx_boss")
+    assert val_unnorm["BODY_VFX_ENGINE_VALIDATED"] is True
+    assert val_unnorm["BODY_VFX_REAL_ART_VALIDATED"] is False
+
+    # Normalize strip -> REAL_ART becomes True
+    norm_res = normalize_component_sheet(root, "vfx_boss", "void_slash", grid=[1, 4])
+    assert norm_res["ok"] is True
     val_real = validate_vfx_components(root, "vfx_boss")
     assert val_real["BODY_VFX_ENGINE_VALIDATED"] is True
     assert val_real["BODY_VFX_REAL_ART_VALIDATED"] is True

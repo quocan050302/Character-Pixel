@@ -52,6 +52,26 @@
           "sheet_path": { "type": ["string", "null"] },
           "sheet_sha256": { "type": ["string", "null"] },
           "atlas_path": { "type": ["string", "null"] },
+          "atlas_manifest_path": { "type": ["string", "null"] },
+          "normalized_qa_path": { "type": ["string", "null"] },
+          "normalized_frames_dir": { "type": ["string", "null"] },
+          "processing_version": { "type": ["string", "null"] },
+          "key_color": { "type": ["string", "null"] },
+          "grid": {
+            "type": ["array", "null"],
+            "minItems": 2,
+            "maxItems": 2,
+            "items": { "type": "integer", "minimum": 1 }
+          },
+          "boxes": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "array",
+              "minItems": 4,
+              "maxItems": 4,
+              "items": { "type": "integer" }
+            }
+          },
           "telegraph": {
             "type": ["object", "null"],
             "properties": {

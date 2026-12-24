@@ -45,6 +45,22 @@
           "transition_animation_ref": { "type": ["string", "null"] },
           "transition_vfx_ref": { "type": ["string", "null"] },
           "phase_appearance_ref": { "type": ["string", "null"] },
+          "normalized_appearance_path": { "type": ["string", "null"] },
+          "normalized_appearance_qa_path": { "type": ["string", "null"] },
+          "normalized_transition_path": { "type": ["string", "null"] },
+          "normalized_transition_qa_path": { "type": ["string", "null"] },
+          "appearance_grid": { "type": ["array", "null"], "minItems": 2, "maxItems": 2, "items": { "type": "integer", "minimum": 1 } },
+          "transition_grid": { "type": ["array", "null"], "minItems": 2, "maxItems": 2, "items": { "type": "integer", "minimum": 1 } },
+          "combat_clips": { "type": "object" },
+          "phase_flags": {
+            "type": "object",
+            "properties": {
+              "APPEARANCE_PRESENT": { "type": "boolean" },
+              "TRANSITION_NORMALIZED": { "type": "boolean" },
+              "PHASE_CLIPS_COMPLETE": { "type": "boolean" },
+              "PHASE_RUNTIME_VERIFIED": { "type": "boolean" }
+            }
+          },
           "next_phase_id": { "type": ["string", "null"] },
           "trigger_hint": {
             "type": "object",
