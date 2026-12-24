@@ -299,19 +299,16 @@ def _cmd_export(args: argparse.Namespace) -> int:
 
     out_dir = Path(args.output_dir).resolve()
     sig = inspect.signature(export_bundle)
+    kwargs: dict[str, Any] = {
+        "bundle_dir": bundle_dir,
+        "target": args.target,
+        "out_dir": out_dir,
+    }
     if "allow_aliases" in sig.parameters:
-        result = export_bundle(
-            bundle_dir=bundle_dir,
-            target=args.target,
-            out_dir=out_dir,
-            allow_aliases=args.allow_aliases,
-        )
-    else:
-        result = export_bundle(
-            bundle_dir=bundle_dir,
-            target=args.target,
-            out_dir=out_dir,
-        )
+        kwargs["allow_aliases"] = args.allow_aliases
+    if "allow_overwrite" in sig.parameters:
+        kwargs["allow_overwrite"] = args.allow_overwrite
+    result = export_bundle(**kwargs)
 
     lines = [f"Exported '{args.target}' bundle -> {out_dir.name}"]
     _emit(result if isinstance(result, dict) else {"ok": True, "result": result}, args.json, lines)
@@ -514,6 +511,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_exp.add_argument("--target", required=True, choices=("generic", "roblox"), help="Export target")
     p_exp.add_argument("-o", "--output-dir", required=True, help="Export output directory")
     p_exp.add_argument("--allow-aliases", action="store_true", help="Allow explicit aliased missing states")
+    p_exp.add_argument("--allow-overwrite", action="store_true", help="Allow overwriting existing export files")
     p_exp.add_argument("--json", action="store_true")
     p_exp.set_defaults(func=_cmd_export)
 
@@ -601,9 +599,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (ConfigError, ExtractionError, NormalizationError, PackError) as exc:
         logger.error("%s", exc)
         return 2
-    except (BuildError, ValueError, FileNotFoundError) as exc:
+    except (BuildError, ValueError, FileNotFoundError, FileExistsError) as exc:
+        if getattr(args, "json", False) and isinstance(exc, FileExistsError):
+            print(
+                json.dumps(
+                    {"ok": False, "code": "FILE_EXISTS", "message": str(exc)},
+                    indent=2,
+                    sort_keys=True,
+                    ensure_ascii=True,
+                )
+            )
+            return 2
         logger.error("%s", exc)
-        return 1
+        return 2 if isinstance(exc, FileExistsError) else 1
     except KeyboardInterrupt:
         return 130
 
