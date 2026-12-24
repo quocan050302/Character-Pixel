@@ -3,10 +3,10 @@
 ## Current Status
 
 - Branch: `master`
-- Tested payload commit (CP-05.1 merge: strict two-mode export, safe atomic writes, skill/phase graph hardening, minimal runtime package, UI 422 wiring, docs & CI): `2b153d3`
-- Milestone: `CP05_1_FULL_PRODUCTION_COMPLETION`
-- Test status on payload commit: **156 passed, 2 skipped** (Windows symlink privilege), **0 failed**
-- Sample & E2E verification: **4 characters / 252 core frames / 36 GIFs / 4 contact sheets / 28/28 real live AI sheets / 12/12 required canonical skills / Boss Phase 2 appearance+transition / strict production exports / minimal runtime packages / portable v2 bundles** verified under gitignored `outputs/CHARACTER-PIXEL-05.1/`
+- Tested payload commit (CP-05.2 merge: role-aware RGBA VFX/phase normalization, zero raw JPEGs in runtime, isolated `verify-runtime`, strict fail-closed gates, managed safe export, UI 403/409/422 wiring, docs & CI timeout): `50bc5e6`
+- Milestone: `CP05_2_SKILL_VFX_ART_PIPELINE_HOTFIX`
+- Test status on payload commit: **183 passed, 2 skipped** (Windows symlink privilege), **0 failed**
+- Sample & E2E verification: CP-05.2 normalized RGBA VFX atlases, 44 before/after composite checks, Boss Phase 2 combat clips, strict production/preview exports, minimal runtime-only playback, and portable v2 bundles verified in local gitignored outputs.
 - `PRODUCTION_GAME_INTEGRATION_APPROVED=false`
 - `GAME_INTEGRATION_APPROVED=false`
 - Owner visual acceptance: **PENDING** (`owner_approved=false`, `visual_reviewer_pass=false`)
@@ -114,3 +114,25 @@ character-pixel factory export-unified <id> --projects-root projects -o outputs/
 character-pixel factory export-unified <id> --projects-root projects -o outputs/<id>_unified_prod --mode production
 character-pixel factory export-runtime <id> --projects-root projects -o outputs/<id>_runtime --mode production
 ```
+
+## CP-05.2 Commands (RGBA VFX/phase normalization & runtime-only playback verify)
+
+### macOS
+
+```bash
+.venv/bin/python -m character_pixel factory vfx normalize <id> --projects-root projects --effect-id <effect_id> --grid 2x3 --json
+.venv/bin/python -m character_pixel factory phase normalize <id> --projects-root projects --phase-id phase_2 --sheet-kind all --json
+.venv/bin/python -m character_pixel factory export-runtime <id> --projects-root projects -o outputs/<id>_runtime --mode production --json
+.venv/bin/python -m character_pixel factory verify-runtime outputs/<id>_runtime --max-opaque-key-ratio 0.02 --json
+```
+
+### Windows PowerShell
+
+```powershell
+.\.venv\Scripts\python.exe -m character_pixel factory vfx normalize <id> --projects-root projects --effect-id <effect_id> --grid 2x3 --json
+.\.venv\Scripts\python.exe -m character_pixel factory phase normalize <id> --projects-root projects --phase-id phase_2 --sheet-kind all --json
+.\.venv\Scripts\python.exe -m character_pixel factory export-runtime <id> --projects-root projects -o outputs/<id>_runtime --mode production --json
+.\.venv\Scripts\python.exe -m character_pixel factory verify-runtime outputs/<id>_runtime --max-opaque-key-ratio 0.02 --json
+```
+
+See `docs/BLOCKER_CODE_REGISTRY.md` for all strict production (`422`) and safe-export (`403`/`409`) codes. Safe overwrites require `.character_pixel_managed_export.json` matching `character_id` plus `--allow-overwrite`.
