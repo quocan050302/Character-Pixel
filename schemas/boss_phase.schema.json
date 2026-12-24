@@ -29,8 +29,12 @@
         "properties": {
           "schema_version": { "type": "string" },
           "phase_id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+          "owner_phase_id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
           "version": { "type": "string", "pattern": "^rev_[0-9]{3,}$" },
           "order": { "type": "integer", "minimum": 0 },
+          "intentional_scale_factor": { "type": "number", "exclusiveMinimum": 0 },
+          "body_transform": { "type": "object" },
+          "phase_ownership_version": { "type": "string" },
           "display_name": { "type": "string", "minLength": 1 },
           "canonical_rev": { "type": ["string", "null"] },
           "canonical_rev_hash": { "type": ["string", "null"] },

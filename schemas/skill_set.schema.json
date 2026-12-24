@@ -134,6 +134,8 @@
             "type": "object",
             "properties": {
               "origin": { "type": "string" },
+              "coordinate_space": { "type": "string", "enum": ["native", "logical", "normalized"] },
+              "points": { "type": "object" },
               "offset": {
                 "type": "array",
                 "minItems": 2,
@@ -142,6 +144,10 @@
               }
             }
           },
+          "anchor_definitions": { "type": "object" },
+          "body_transform": { "type": "object" },
+          "executable_timing": { "type": "object" },
+          "design_intent_timing": { "type": "object" },
           "telegraph": {
             "type": ["object", "null"],
             "properties": {
@@ -186,6 +192,29 @@
                 "fps": { "type": "number", "exclusiveMinimum": 0 },
                 "loop": { "type": "boolean" },
                 "anchor": { "type": "string" },
+                "anchor_point": { "type": ["object", "array", "null"] },
+                "coordinate_space": { "type": "string", "enum": ["native", "logical", "normalized"] },
+                "vfx_scale": { "type": "number", "exclusiveMinimum": 0 },
+                "vfx_pivot": {
+                  "type": "array",
+                  "minItems": 2,
+                  "maxItems": 2,
+                  "items": { "type": "number" }
+                },
+                "local_offset": {
+                  "type": "array",
+                  "minItems": 2,
+                  "maxItems": 2,
+                  "items": { "type": "number" }
+                },
+                "world_offset": {
+                  "type": "array",
+                  "minItems": 2,
+                  "maxItems": 2,
+                  "items": { "type": "number" }
+                },
+                "instance_id": { "type": "string" },
+                "hold": { "type": "boolean" },
                 "role": { "type": "string" }
               }
             }

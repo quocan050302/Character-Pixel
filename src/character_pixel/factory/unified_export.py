@@ -27,6 +27,12 @@ from character_pixel.factory.phases import (
     resolve_phase_art_status,
     validate_phase_manifest,
 )
+from character_pixel.factory.playback_contract import (
+    PLAYBACK_CONTRACT_SCHEMA_VERSION,
+    TIMEBASE_UNIT,
+    is_cross_phase_or_base_ref,
+    resolve_phase_ownership,
+)
 from character_pixel.factory.project import load_project, project_dir_for
 from character_pixel.factory.security import (
     WINDOWS_RESERVED_NAMES,
@@ -1124,9 +1130,18 @@ def run_strict_export_validation(
         if tvfx is not None and tvfx not in comps:
             _add("DANGLING_VFX_REF", "phases", f"Phase '{pid}' transition_vfx_ref '{tvfx}' missing")
 
-        # CP-05.2.1: Zero silent Phase 1 fallback for non-base phase skills
-        is_base_order = int(prec.get("order", 0)) == 0 or pid == "phase_1"
-        if not is_base_order:
+        # CP-05.2.1 / CP-05.2.2: Strict boss phase ownership & zero silent Phase 1 fallback
+        own_chk = resolve_phase_ownership(
+            phases,
+            target_phase_id=pid,
+            phase_rec=prec,
+            skill_set=skill_set,
+            require_runtime_namespace=False,
+        )
+        for o_iss in own_chk["issues"]:
+            _add(o_iss["code"], o_iss["section"], o_iss["message"])
+        is_base_order = bool(own_chk["is_base_phase"])
+        if not is_base_order and own_chk["order"] is not None:
             p_clips = prec.get("combat_clips") if isinstance(prec.get("combat_clips"), dict) else {}
             phase_skills = list(dict.fromkeys([*(prec.get("active_skill_ids") or []), *(prec.get("common_skill_ids") or [])]))
             skills_map = skill_set.get("skills") or {}
@@ -1139,18 +1154,12 @@ def run_strict_export_validation(
                 pbc = raw_pbc if isinstance(raw_pbc, dict) else {}
                 explicit_ref = pbc.get(pid)
                 if isinstance(explicit_ref, str) and explicit_ref:
-                    low_ref = explicit_ref.lower()
-                    is_cross_phase_or_base = (
-                        low_ref.startswith("character/manifest.json#")
-                        or "phases/phase_1/" in low_ref
-                        or "/phase_1/" in low_ref
-                        or "/body/" in low_ref and "skills/media/" in low_ref
-                    )
-                    if is_cross_phase_or_base:
+                    is_bad, bad_code = is_cross_phase_or_base_ref(explicit_ref, target_phase_id=pid, skill_id=sid)
+                    if is_bad and bad_code:
                         _add(
-                            "PHASE_FALLBACK_TO_PHASE1",
+                            bad_code,
                             "phases",
-                            f"Phase '{pid}' skill '{sid}' explicitly falls back to phase_1/base: {explicit_ref}",
+                            f"Phase '{pid}' skill '{sid}' explicitly falls back/crosses phase: {explicit_ref}",
                         )
                     elif explicit_ref.lower().endswith(".json"):
                         chk = _verify_normalized_atlas_bundle(pdir, explicit_ref, key_color=str(proj.get("key_color") or "#00FF00"))
@@ -1392,6 +1401,8 @@ def export_unified_package(
 
         unified_manifest: dict[str, Any] = {
             "schema_version": UNIFIED_EXPORT_SCHEMA_VERSION,
+            "playback_contract_version": PLAYBACK_CONTRACT_SCHEMA_VERSION,
+            "timebase_unit": TIMEBASE_UNIT,
             "character_id": cid,
             "mode": export_mode,
             "badge": badge,

@@ -20,6 +20,7 @@ from character_pixel.config import (
     sha256_bytes,
     sha256_file,
 )
+from character_pixel.factory.playback_contract import resolve_frame_index_exact
 from character_pixel.factory.project import load_project, project_dir_for
 from character_pixel.factory.security import (
     FactoryError,
@@ -955,24 +956,30 @@ def sample_body_vfx_composite(
     if not _is_finite_nonneg(time_ms):
         raise FactoryError("INVALID_TIMESTAMP", "time_ms must be finite and >= 0")
 
-    t_sec = float(time_ms) / 1000.0
-    raw_body_idx = int(math.floor(t_sec * float(body_fps) + 1e-9))
-    if body_hold or not body_loop:
-        body_idx = min(raw_body_idx, len(body_frames) - 1)
-    else:
-        body_idx = raw_body_idx % len(body_frames)
+    body_idx_opt = resolve_frame_index_exact(
+        time_ms,
+        body_fps,
+        len(body_frames),
+        loop=body_loop,
+        hold=body_hold,
+        start_offset_ms=0,
+        clamp_when_not_loop=True,
+    )
+    body_idx = int(body_idx_opt) if body_idx_opt is not None else (len(body_frames) - 1)
 
     vfx_idx: int | None = None
     vfx_active = False
-    vfx_t_ms = float(time_ms) - float(vfx_start_ms)
-    if vfx_frames and vfx_t_ms >= -1e-9:
-        raw_vfx_idx = int(math.floor((max(0.0, vfx_t_ms) / 1000.0) * float(vfx_fps) + 1e-9))
-        if vfx_loop:
-            vfx_idx = raw_vfx_idx % len(vfx_frames)
-            vfx_active = True
-        elif raw_vfx_idx < len(vfx_frames):
-            vfx_idx = raw_vfx_idx
-            vfx_active = True
+    if vfx_frames:
+        vfx_idx = resolve_frame_index_exact(
+            time_ms,
+            vfx_fps,
+            len(vfx_frames),
+            loop=vfx_loop,
+            hold=False,
+            start_offset_ms=vfx_start_ms,
+            clamp_when_not_loop=False,
+        )
+        vfx_active = vfx_idx is not None
 
     body_im = body_frames[body_idx].convert("RGBA")
     base_w, base_h = (int(canvas_size[0]), int(canvas_size[1])) if canvas_size is not None else body_im.size

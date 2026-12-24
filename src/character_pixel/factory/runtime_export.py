@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from fractions import Fraction
 import json
 import math
 import os
@@ -13,10 +14,41 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 import numpy as np
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageSequence, UnidentifiedImageError
 
 from character_pixel.config import atomic_write_json, sha256_file
 from character_pixel.factory.phases import PHASE_REQUIRED_COMBAT_CLIPS
+from character_pixel.factory.playback_contract import (
+    PLAYBACK_CONTRACT_SCHEMA_VERSION,
+    TIMEBASE_UNIT,
+    apply_body_transform_to_frame,
+    build_exact_timeline_schedule,
+    build_executable_timing,
+    check_phase_clip_ownership,
+    compute_body_transform,
+    evaluate_source_frame_coverage,
+    extract_design_intent_timing,
+    is_cross_phase_or_base_ref,
+    precompute_stable_logical_viewport,
+    render_anchor_overlay_png,
+    render_logical_scale_strip_png,
+    resolve_frame_index_exact,
+    resolve_phase_ownership,
+    to_exact_fraction,
+    validate_executable_timing,
+    verify_event_marker_crossings_exact,
+)
+
+
+def _parse_intentional_scale(raw_value: Any) -> float:
+    if raw_value is None:
+        return 1.0
+    if isinstance(raw_value, bool) or not isinstance(raw_value, (int, float)):
+        raise FactoryError("INVALID_TRANSFORM_CONTRACT", f"intentional_scale_factor must be a positive finite number, got {raw_value!r}")
+    val = float(raw_value)
+    if not math.isfinite(val) or val <= 0.0:
+        raise FactoryError("INVALID_TRANSFORM_CONTRACT", f"intentional_scale_factor must be finite and > 0, got {raw_value!r}")
+    return val
 from character_pixel.factory.security import (
     FactoryError,
     resolve_safe_path,
@@ -66,6 +98,7 @@ def _copy_normalized_atlas_dir(
     slot_prefix: str,
     copied_media: list[str],
     page_slots: list[dict[str, Any]],
+    owner_metadata: dict[str, Any] | None = None,
 ) -> tuple[str, str, str]:
     """Copy a normalized transparent RGBA PNG atlas (manifest + QA + PNG pages) into runtime staging.
 
@@ -125,6 +158,10 @@ def _copy_normalized_atlas_dir(
     clean_am = dict(am)
     clean_am["source_path"] = f"{dst_prefix}/atlas_manifest.json"
     clean_am["pages"] = rewritten_pages
+    if isinstance(owner_metadata, dict):
+        for ok_k, ok_v in owner_metadata.items():
+            if ok_v is not None:
+                clean_am[ok_k] = ok_v
     dst_am_rel = f"{dst_prefix}/atlas_manifest.json"
     atomic_write_json(staging_dir / Path(*PurePosixPath(dst_am_rel).parts), clean_am, sort_keys=True)
 
@@ -138,21 +175,8 @@ def _copy_normalized_atlas_dir(
 
 
 def _is_phase1_or_base_ref(ref: str, *, target_phase_id: str | None = None) -> bool:
-    low = ref.strip().lower()
-    if low.startswith("character/manifest.json#"):
-        return True
-    if "/phase_1/" in low or low.startswith("phases/phase_1/"):
-        return True
-    if re.search(r"(^|/)skills/media/[^/]+/body(/|$)", low):
-        return True
-    if target_phase_id:
-        tgt = target_phase_id.strip().lower()
-        m_ph = re.search(r"(^|/)phases/([^/]+)/", low)
-        if m_ph:
-            ref_pid = m_ph.group(2)
-            if ref_pid not in (tgt, "media"):
-                return True
-    return False
+    is_bad, _ = is_cross_phase_or_base_ref(ref, target_phase_id=target_phase_id)
+    return is_bad
 
 
 def _clean_vfx_layer_entry(vl: dict[str, Any]) -> dict[str, Any]:
@@ -178,8 +202,24 @@ def _clean_vfx_layer_entry(vl: dict[str, Any]) -> dict[str, Any]:
         out["fps"] = float(vl["fps"])
     if vl.get("loop") is not None:
         out["loop"] = bool(vl["loop"])
+    if vl.get("hold") is not None:
+        out["hold"] = bool(vl["hold"])
+    if vl.get("instance_id") is not None:
+        out["instance_id"] = str(vl["instance_id"])
     if vl.get("anchor") is not None:
         out["anchor"] = str(vl["anchor"])
+    if vl.get("anchor_point") is not None:
+        out["anchor_point"] = vl["anchor_point"]
+    if vl.get("coordinate_space") is not None:
+        out["coordinate_space"] = str(vl["coordinate_space"])
+    if vl.get("vfx_scale") is not None:
+        out["vfx_scale"] = float(vl["vfx_scale"])
+    if vl.get("vfx_pivot") is not None:
+        out["vfx_pivot"] = list(vl["vfx_pivot"])
+    if vl.get("local_offset") is not None:
+        out["local_offset"] = list(vl["local_offset"])
+    if vl.get("world_offset") is not None:
+        out["world_offset"] = list(vl["world_offset"])
     if vl.get("role") is not None:
         out["role"] = str(vl["role"])
     return out
@@ -214,6 +254,7 @@ def _sanitize_runtime_skills(
         qa_ref: str | None,
         dst_prefix: str,
         slot_prefix: str,
+        owner_metadata: dict[str, Any] | None = None,
     ) -> tuple[str | None, str | None, str | None]:
         nonlocal skill_body_atlas_count, raw_jpeg_added
         if src_ref in rewrites:
@@ -236,6 +277,7 @@ def _sanitize_runtime_skills(
                 slot_prefix=slot_prefix,
                 copied_media=media_list,
                 page_slots=slots_list,
+                owner_metadata=owner_metadata,
             )
             skill_body_atlas_count += 1
             return dst_am, dst_qa, dst_png
@@ -331,11 +373,12 @@ def _sanitize_runtime_skills(
                 if not isinstance(pref, str) or not pref.strip():
                     continue
                 pref_s = pref.strip()
-                if pid_key != "phase_1" and _is_phase1_or_base_ref(pref_s, target_phase_id=pid_key):
+                is_bad, bad_code = is_cross_phase_or_base_ref(pref_s, target_phase_id=pid_key, skill_id=sid)
+                if pid_key != "phase_1" and is_bad:
                     if export_mode == "production":
                         raise FactoryError(
-                            "PHASE_FALLBACK_TO_PHASE1",
-                            f"Skill '{sid}' phase_body_clips['{pid_key}'] falls back to phase_1/base: {pref_s}",
+                            bad_code or "PHASE_FALLBACK_TO_PHASE1",
+                            f"Skill '{sid}' phase_body_clips['{pid_key}'] falls back/crosses phase: {pref_s}",
                         )
                     dst_phase_clips[pid_key] = pref_s
                     continue
@@ -347,6 +390,7 @@ def _sanitize_runtime_skills(
                     None,
                     f"skills/media/{sid}/phases/{pid_key}",
                     f"skill_{sid}_phase_{pid_key}",
+                    owner_metadata={"owner_phase_id": pid_key, "owner_clip_kind": "skill_override", "owner_clip_name": sid},
                 )
                 if dst_pm_am:
                     dst_phase_clips[pid_key] = dst_pm_am
@@ -362,7 +406,7 @@ def _sanitize_runtime_skills(
         if dst_phase_clips:
             clean_clip_refs["phase_body_clips"] = dst_phase_clips
 
-        clean_skills[sid] = {
+        s_entry: dict[str, Any] = {
             "skill_id": sid,
             "revision": rec.get("revision"),
             "display_name": rec.get("display_name"),
@@ -371,6 +415,7 @@ def _sanitize_runtime_skills(
             "phase_ids": list(rec.get("phase_ids") or []),
             "prerequisite_skill_ids": list(rec.get("prerequisite_skill_ids") or []),
             "timing": dict(rec.get("timing") or {}),
+            "design_intent_timing": extract_design_intent_timing(rec),
             "clip_refs": clean_clip_refs,
             "event_markers": list(rec.get("event_markers") or []),
             "anchors": dict(rec.get("anchors") or {}),
@@ -383,6 +428,13 @@ def _sanitize_runtime_skills(
             "gameplay_hints": dict(rec.get("gameplay_hints") or {}),
             "art_status": rec.get("art_status"),
         }
+        if isinstance(rec.get("anchor_definitions"), dict):
+            s_entry["anchor_definitions"] = dict(rec["anchor_definitions"])
+        if isinstance(rec.get("body_transform"), dict):
+            s_entry["body_transform"] = dict(rec["body_transform"])
+        if isinstance(rec.get("executable_timing"), dict):
+            s_entry["executable_timing"] = dict(rec["executable_timing"])
+        clean_skills[sid] = s_entry
     return (
         {
             "schema_version": skill_set.get("schema_version", "1.0.0"),
@@ -652,6 +704,7 @@ def export_minimal_runtime_package(
                     slot_prefix=f"phase_{pid}_appearance",
                     copied_media=copied_media,
                     page_slots=page_slots,
+                    owner_metadata={"owner_phase_id": pid, "owner_clip_kind": "appearance", "owner_clip_name": "appearance"},
                 )
                 dst_app_ref = first_app_png
                 phase_atlas_rewrites[norm_app] = dst_app_am
@@ -681,6 +734,7 @@ def export_minimal_runtime_package(
                     slot_prefix=f"phase_{pid}_transition",
                     copied_media=copied_media,
                     page_slots=page_slots,
+                    owner_metadata={"owner_phase_id": pid, "owner_clip_kind": "transition", "owner_clip_name": "transition"},
                 )
                 dst_tr_ref = first_tr_png
                 phase_atlas_rewrites[norm_tr] = dst_tr_am
@@ -714,12 +768,14 @@ def export_minimal_runtime_package(
                         slot_prefix=f"phase_{pid}_combat_{st_name}",
                         copied_media=copied_media,
                         page_slots=page_slots,
+                        owner_metadata={"owner_phase_id": pid, "owner_clip_kind": "combat_clip", "owner_clip_name": st_name},
                     )
                     phase_atlas_rewrites[c_am] = dst_c_am
                     clean_clips[st_name] = {
                         "atlas_path": first_c_png,
                         "atlas_manifest_path": dst_c_am,
                         "normalized_qa_path": dst_c_qa,
+                        "owner_phase_id": pid,
                         "fps": c_entry.get("fps", 12.0),
                         "loop": bool(c_entry.get("loop", st_name in ("idle", "run", "victory"))),
                         "hold": bool(c_entry.get("hold", st_name == "defeat")),
@@ -728,8 +784,10 @@ def export_minimal_runtime_package(
                     raise FactoryError("PHASE_CLIPS_INCOMPLETE", f"Phase '{pid}' combat clip '{st_name}' lacks normalized PNG atlas")
 
             prec_art_status = val["phase_art_status"].get(pid, prec.get("art_status"))
-            clean_phases[pid] = {
+            ph_entry: dict[str, Any] = {
                 "phase_id": pid,
+                "owner_phase_id": pid,
+                "phase_ownership_version": PLAYBACK_CONTRACT_SCHEMA_VERSION,
                 "version": prec.get("version"),
                 "order": prec.get("order"),
                 "display_name": prec.get("display_name"),
@@ -747,6 +805,11 @@ def export_minimal_runtime_package(
                 "trigger_hint": dict(prec.get("trigger_hint") or {}),
                 "art_status": prec_art_status,
             }
+            if prec.get("intentional_scale_factor") is not None:
+                ph_entry["intentional_scale_factor"] = _parse_intentional_scale(prec["intentional_scale_factor"])
+            if isinstance(prec.get("body_transform"), dict):
+                ph_entry["body_transform"] = dict(prec["body_transform"])
+            clean_phases[pid] = ph_entry
         if clean_phases:
             atomic_write_json(
                 staging_dir / "phases" / "phase_manifest.json",
@@ -764,6 +827,7 @@ def export_minimal_runtime_package(
         # 4. Sanitized runtime skills JSON (preserving dedicated body atlases & per-phase body clips!)
         skill_set = val["skill_set"]
         skill_body_atlas_count = 0
+        clean_skill_set: dict[str, Any] = {}
         if skill_set.get("skills"):
             clean_skill_set, skill_body_atlas_count, skill_raw_jpegs = _sanitize_runtime_skills(
                 skill_set,
@@ -785,6 +849,221 @@ def export_minimal_runtime_package(
         if export_mode == "production" and raw_jpeg_count > 0:
             raise FactoryError("RAW_JPEG_IN_RUNTIME", f"Production runtime package contains {raw_jpeg_count} raw JPEG asset(s)")
 
+        # 4b. Compute & persist non-destructive body_transforms, authoritative executable_timings & phase_ownership
+        computed_body_transforms: dict[str, Any] = {}
+        computed_executable_timings: dict[str, Any] = {}
+        computed_design_intent_timings: dict[str, Any] = {}
+        phase_ownership_map: dict[str, Any] = {}
+        if staging_dir.is_dir():
+            try:
+                _rt_bm = json.loads((staging_dir / "character" / "manifest.json").read_text(encoding="utf-8")) if (staging_dir / "character" / "manifest.json").is_file() else {}
+                _rt_facing = str(proj.get("facing") or "right")
+                _rt_body_states = _load_character_body_states(staging_dir, _rt_bm) if _rt_bm else {}
+                _ref_idle_frames = _rt_body_states["idle"][0] if "idle" in _rt_body_states else None
+                _ref_pivot = list(proj.get("pivot") or []) if proj.get("pivot") else None
+                _ref_cell = (int(proj["cell"][0]), int(proj["cell"][1])) if proj.get("cell") else None
+                _rt_eff: dict[str, tuple[list[Image.Image], dict[str, Any]]] = {}
+                if (staging_dir / "effects" / "component_registry.json").is_file():
+                    _rt_reg = json.loads((staging_dir / "effects" / "component_registry.json").read_text(encoding="utf-8"))
+                    for _eid, _comp in sorted((_rt_reg.get("components") or {}).items()):
+                        if _comp.get("debug_preview_only") or _comp.get("kind") == "telegraph":
+                            continue
+                        _am_rel = _comp.get("atlas_manifest_path")
+                        if isinstance(_am_rel, str) and _am_rel:
+                            try:
+                                _rt_eff[_eid] = (_load_atlas_frames_from_runtime(staging_dir, _am_rel)[0], _comp)
+                            except FactoryError:
+                                if export_mode == "production":
+                                    raise
+                _rt_atlas_cache: dict[str, tuple[list[Image.Image], dict[str, Any]]] = {}
+                if _ref_idle_frames:
+                    computed_body_transforms["character:idle"] = compute_body_transform(
+                        frames=_ref_idle_frames,
+                        source_pivot=_ref_pivot if (_ref_pivot and len(_ref_pivot) == 2) else None,
+                        reference_frames=_ref_idle_frames,
+                        reference_cell=_ref_cell,
+                        facing=_rt_facing,
+                    )
+                for _pid, _prec in sorted(clean_phases.items()):
+                    _own = resolve_phase_ownership(
+                        clean_phases,
+                        target_phase_id=_pid,
+                        phase_rec=_prec,
+                        skill_set=clean_skill_set if clean_skill_set else None,
+                        phase_order=list(phase_manifest.get("phase_order") or []) or None,
+                        require_runtime_namespace=True,
+                    )
+                    phase_ownership_map[_pid] = {"ok": _own["ok"], "order": _own["order"], "is_base_phase": _own["is_base_phase"], "owner_phase_id": _pid}
+                    if export_mode == "production" and not _own["ok"]:
+                        raise FactoryError(_own["issues"][0]["code"], _own["issues"][0]["message"])
+                    _p_intent = _parse_intentional_scale(_prec.get("intentional_scale_factor"))
+                    _p_standing_scale: float | None = None
+                    _p_clips = _prec.get("combat_clips") or {}
+                    for _st_key in ("idle", "attack", "cast", "ultimate", "hit", "defeat"):
+                        _ce = _p_clips.get(_st_key)
+                        if not isinstance(_ce, dict) or not _ce.get("atlas_manifest_path"):
+                            continue
+                        _cfr, _cam = _load_atlas_frames_from_runtime(staging_dir, str(_ce["atlas_manifest_path"]))
+                        _rt_atlas_cache[str(_ce["atlas_manifest_path"])] = (_cfr, _cam)
+                        _bt_c = compute_body_transform(
+                            frames=_cfr,
+                            source_pivot=_cam.get("pivot"),
+                            reference_frames=_ref_idle_frames,
+                            reference_cell=_ref_cell,
+                            facing=_rt_facing,
+                            intentional_scale_factor=_p_intent,
+                            uniform_scale_override=_p_standing_scale if _st_key == "defeat" else None,
+                            is_defeat=(_st_key == "defeat"),
+                        )
+                        computed_body_transforms[f"phase:{_pid}:{_st_key}"] = _bt_c
+                        if _st_key == "idle":
+                            _p_standing_scale = float(_bt_c["uniform_scale"]) / max(1e-6, _p_intent)
+                            _prec["body_transform"] = _bt_c
+                if clean_phases:
+                    atomic_write_json(
+                        staging_dir / "phases" / "phase_manifest.json",
+                        {
+                            "schema_version": phase_manifest.get("schema_version", "1.0.0"),
+                            "character_id": cid,
+                            "canonical_rev": val["canon_rev"],
+                            "canonical_rev_hash": val["canon_hash"],
+                            "phase_order": list(phase_manifest.get("phase_order") or []),
+                            "phases": clean_phases,
+                        },
+                        sort_keys=True,
+                    )
+
+                if clean_skill_set.get("skills"):
+                    _smap = clean_skill_set["skills"]
+                    _variants: list[tuple[str, str | None]] = []
+                    _seen_v: set[tuple[str, str | None]] = set()
+                    _s_in_ph: set[str] = set()
+                    for _pid in sorted(clean_phases.keys()):
+                        _pr = clean_phases[_pid]
+                        for _sid in dict.fromkeys([*(_pr.get("active_skill_ids") or []), *(_pr.get("common_skill_ids") or [])]):
+                            if _sid in _smap and (_sid, _pid) not in _seen_v:
+                                _seen_v.add((_sid, _pid))
+                                _variants.append((_sid, _pid))
+                                _s_in_ph.add(_sid)
+                    for _sid, _sr in sorted(_smap.items()):
+                        for _pid in _sr.get("phase_ids") or []:
+                            if _pid in clean_phases and (_sid, _pid) not in _seen_v:
+                                _seen_v.add((_sid, _pid))
+                                _variants.append((_sid, _pid))
+                                _s_in_ph.add(_sid)
+                    for _sid in sorted(_smap.keys()):
+                        if _sid not in _s_in_ph and (_sid, None) not in _seen_v:
+                            _seen_v.add((_sid, None))
+                            _variants.append((_sid, None))
+
+                    _declared_exec_before: dict[str, Any] = {
+                        _sk: _sv.get("executable_timing")
+                        for _sk, _sv in _smap.items()
+                        if isinstance(_sv.get("executable_timing"), dict)
+                    }
+                    _first_exec_by_skill: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+                    for _sid, _pid in _variants:
+                        _sr = _smap[_sid]
+                        _pr = clean_phases.get(_pid) if _pid else None
+                        _vlabel = f"{_sid}@{_pid}" if _pid else _sid
+                        computed_design_intent_timings[_sid] = extract_design_intent_timing(_sr)
+                        try:
+                            _bfr, _bfps, _bloop, _bhold, _bref, _bkind = _resolve_skill_phase_clip(
+                                staging_dir,
+                                sid=_sid,
+                                srec=_sr,
+                                phase_id=_pid,
+                                phase_rec=_pr,
+                                body_states=_rt_body_states,
+                                atlas_cache=_rt_atlas_cache,
+                                phases_map=clean_phases,
+                            )
+                        except FactoryError:
+                            if export_mode == "production":
+                                raise
+                            continue
+                        _l_timings: list[dict[str, Any]] = []
+                        _vfx_resolved_exp: list[dict[str, Any]] = []
+                        for _li, _vl in enumerate(_sr.get("vfx_layers") or []):
+                            _eid = str(_vl.get("effect_id") or "")
+                            if _eid not in _rt_eff:
+                                continue
+                            _vf, _comp = _rt_eff[_eid]
+                            _v_fps = float(_vl.get("fps") if _vl.get("fps") is not None else _comp.get("fps", 12.0))
+                            _v_loop = bool(_vl.get("loop") if _vl.get("loop") is not None else _comp.get("loop", False))
+                            _v_hold = bool(_vl.get("hold", False))
+                            _v_start = _vl.get("start_offset_ms") if _vl.get("start_offset_ms") is not None else _vl.get("start_ms", 0.0)
+                            _inst_id = str(_vl.get("instance_id") or f"vfx_inst_{_li:02d}:{_eid}")
+                            _l_timings.append(
+                                {
+                                    "instance_index": _li,
+                                    "instance_id": _inst_id,
+                                    "effect_id": _eid,
+                                    "frame_count": len(_vf),
+                                    "fps": _v_fps,
+                                    "loop": _v_loop,
+                                    "hold": _v_hold,
+                                    "start_offset_ms": _v_start,
+                                    "layer_order": _vl.get("layer_order", "front"),
+                                    "anchor": _vl.get("anchor"),
+                                }
+                            )
+                            _vfx_resolved_exp.append({**_vl, "instance_index": _li, "instance_id": _inst_id, "frames": _vf})
+                        if _pid is None and _sid in _declared_exec_before and export_mode == "production":
+                            _t_issues = validate_executable_timing(
+                                _declared_exec_before[_sid],
+                                actual_body_clip_ref=_bref,
+                                actual_body_frame_count=len(_bfr),
+                                actual_body_fps=_bfps,
+                                actual_body_loop=_bloop,
+                                actual_body_hold=_bhold,
+                                actual_layer_timings=_l_timings,
+                            )
+                            if _t_issues:
+                                raise FactoryError(_t_issues[0]["code"], _t_issues[0]["message"])
+                        _exec_t = build_executable_timing(
+                            body_clip_ref=_bref,
+                            body_frame_count=len(_bfr),
+                            body_fps=_bfps,
+                            body_loop=_bloop,
+                            body_hold_last_frame=_bhold,
+                            layer_timings=_l_timings,
+                            event_markers=list(_sr.get("event_markers") or []),
+                        )
+                        computed_executable_timings[_vlabel] = _exec_t
+                        _bt_v = compute_body_transform(
+                            frames=_bfr,
+                            source_pivot=_ref_pivot if (_bkind == "character_base_state" and _ref_pivot and len(_ref_pivot) == 2) else None,
+                            reference_frames=_ref_idle_frames,
+                            reference_cell=_ref_cell,
+                            facing=_rt_facing,
+                            intentional_scale_factor=_parse_intentional_scale((_pr or {}).get("intentional_scale_factor")),
+                            is_defeat=((_sr.get("clip_refs") or {}).get("body_state") == "defeat"),
+                        )
+                        computed_body_transforms[f"skill:{_vlabel}"] = _bt_v
+                        if _sid not in _first_exec_by_skill:
+                            _first_exec_by_skill[_sid] = (_exec_t, _bt_v)
+                        if export_mode == "production" and _vfx_resolved_exp:
+                            precompute_stable_logical_viewport(
+                                body_transform=_bt_v,
+                                body_frames=_bfr,
+                                resolved_vfx_layers=_vfx_resolved_exp,
+                                skill_anchors=_sr.get("anchor_definitions") or _sr.get("anchors"),
+                                facing=_rt_facing,
+                            )
+                    for _sid, (_et0, _bt0) in _first_exec_by_skill.items():
+                        if _sid not in _declared_exec_before:
+                            _smap[_sid]["executable_timing"] = _et0
+                        _smap[_sid]["body_transform"] = _bt0
+                    atomic_write_json(
+                        staging_dir / "skills" / "skill_set.json",
+                        clean_skill_set,
+                        sort_keys=True,
+                    )
+            except FactoryError:
+                if export_mode == "production":
+                    raise
+
         # 5. Asset graph
         atomic_write_json(staging_dir / "asset_graph.json", val["asset_graph"], sort_keys=True)
 
@@ -803,6 +1082,8 @@ def export_minimal_runtime_package(
 
         runtime_manifest: dict[str, Any] = {
             "schema_version": RUNTIME_EXPORT_SCHEMA_VERSION,
+            "playback_contract_version": PLAYBACK_CONTRACT_SCHEMA_VERSION,
+            "timebase_unit": TIMEBASE_UNIT,
             "package_kind": "minimal_runtime",
             "character_id": cid,
             "mode": export_mode,
@@ -811,6 +1092,10 @@ def export_minimal_runtime_package(
             "production_ok": production_ok,
             "raw_jpeg_count": raw_jpeg_count,
             "skill_body_atlas_count": skill_body_atlas_count,
+            "body_transforms": computed_body_transforms,
+            "executable_timings": computed_executable_timings,
+            "design_intent_timings": computed_design_intent_timings,
+            "phase_ownership": phase_ownership_map,
             "blocker_codes": blocker_codes,
             "blockers": blockers,
             "tier": proj.get("tier"),
@@ -930,82 +1215,163 @@ def _load_atlas_frames_from_runtime(base_dir: Path, am_rel: str) -> tuple[list[I
     return frames, am
 
 
+def _load_character_body_states(
+    rdir: Path,
+    bm: dict[str, Any],
+) -> dict[str, tuple[list[Image.Image], float, bool, bool]]:
+    pages: dict[int, Image.Image] = {}
+    for i, p_entry in enumerate(bm.get("pages") or []):
+        p_idx = int(p_entry["index"]) if isinstance(p_entry, dict) else i
+        p_rel = str(p_entry["path"]) if isinstance(p_entry, dict) else str(p_entry)
+        p_file = resolve_safe_path(rdir / "character", p_rel)
+        if not p_file.is_file() or p_file.suffix.lower() != ".png":
+            continue
+        with Image.open(p_file) as pim:
+            if pim.format != "PNG":
+                continue
+            pages[p_idx] = pim.convert("RGBA").copy()
+    body_states: dict[str, tuple[list[Image.Image], float, bool, bool]] = {}
+    for st_name, st_meta in sorted((bm.get("states") or {}).items()):
+        frames: list[Image.Image] = []
+        for fr in st_meta.get("frames") or []:
+            if isinstance(fr, (list, tuple)):
+                x, y, w, h = int(fr[0]), int(fr[1]), int(fr[2]), int(fr[3])
+                p_idx = int(fr[4]) if len(fr) >= 5 else 0
+            else:
+                rect = fr.get("rect") or [fr["x"], fr["y"], fr["w"], fr["h"]]
+                x, y, w, h = (int(v) for v in rect)
+                p_idx = int(fr.get("page", 0))
+            if p_idx not in pages:
+                break
+            pim = pages[p_idx]
+            if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > pim.width or y + h > pim.height:
+                break
+            frames.append(pim.crop((x, y, x + w, y + h)))
+        if frames:
+            hold = bool(st_meta.get("hold", False) or st_name == "defeat")
+            loop = False if hold else bool(st_meta.get("loop", True))
+            body_states[st_name] = (frames, float(st_meta.get("fps", 12.0)), loop, hold)
+    return body_states
+
+
 def _composite_multi_layer_frame(
     *,
     body_frames: list[Image.Image],
-    body_fps: float,
+    body_fps: Any,
     body_loop: bool,
     body_hold: bool,
     resolved_vfx_layers: list[dict[str, Any]],
-    time_ms: float,
+    time_ms: Fraction | float | int | str,
     canvas_size: tuple[int, int],
+    body_transform: dict[str, Any] | None = None,
+    viewport: dict[str, Any] | None = None,
+    skill_anchors: dict[str, Any] | None = None,
+    facing: str | None = None,
 ) -> dict[str, Any]:
-    """True multi-layer RGBA compositor: behind VFX layers -> body -> front VFX layers."""
-    t_sec = float(time_ms) / 1000.0
-    raw_b_idx = int(math.floor(t_sec * float(body_fps) + 1e-9))
-    body_idx = min(raw_b_idx, len(body_frames) - 1) if (body_hold or not body_loop) else (raw_b_idx % len(body_frames))
-    body_im = body_frames[body_idx].convert("RGBA")
+    """Exact-rational multi-layer RGBA compositor on a single stable logical viewport.
 
-    base_w, base_h = max(int(canvas_size[0]), body_im.width), max(int(canvas_size[1]), body_im.height)
-    bx_base = (base_w - body_im.width) // 2
-    by_base = (base_h - body_im.height) // 2
+    Layer order is strictly: behind VFX (sorted by instance_index) -> body -> front VFX (sorted by instance_index).
+    """
+    t_ms_q = to_exact_fraction(time_ms, field_name="time_ms", allow_zero=True, allow_negative=False)
+    body_idx_opt = resolve_frame_index_exact(
+        t_ms_q,
+        body_fps,
+        len(body_frames),
+        loop=body_loop,
+        hold=body_hold,
+        start_offset_ms=0,
+        clamp_when_not_loop=True,
+    )
+    body_idx = int(body_idx_opt) if body_idx_opt is not None else (len(body_frames) - 1)
 
-    min_x, min_y = min(0, bx_base), min(0, by_base)
-    max_x, max_y = max(base_w, bx_base + body_im.width), max(base_h, by_base + body_im.height)
+    eff_bt = body_transform
+    if eff_bt is None:
+        bw, bh = int(body_frames[body_idx].width), int(body_frames[body_idx].height)
+        eff_bt = compute_body_transform(
+            frames=body_frames,
+            source_pivot=(bw / 2.0, float(bh)),
+            reference_frames=body_frames,
+            facing=facing or "right",
+        )
+    eff_vp = viewport
+    if eff_vp is None:
+        eff_vp = precompute_stable_logical_viewport(
+            body_transform=eff_bt,
+            body_frames=body_frames,
+            resolved_vfx_layers=resolved_vfx_layers,
+            skill_anchors=skill_anchors,
+            facing=facing,
+            base_canvas_size=canvas_size,
+        )
 
-    behind_placements: list[tuple[Image.Image, int, int, str]] = []
-    front_placements: list[tuple[Image.Image, int, int, str]] = []
+    cw, ch = int(eff_vp["canvas_size"][0]), int(eff_vp["canvas_size"][1])
+    btx, bty = int(eff_vp["body_tl_xy"][0]), int(eff_vp["body_tl_xy"][1])
+    body_im = apply_body_transform_to_frame(body_frames[body_idx], eff_bt, render_facing=eff_vp.get("facing"))
+
+    body_layer = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    body_layer.paste(body_im, (btx, bty))
+    body_visible_pixels = int((np.array(body_layer, dtype=np.uint8)[:, :, 3] > 0).sum())
+
+    # Index precomputed anchor placements by instance_index
+    anc_by_idx: dict[int, dict[str, Any]] = {
+        int(ra["instance_index"]): ra for ra in (eff_vp.get("resolved_anchors") or [])
+    }
+
+    behind_placements: list[tuple[int, Image.Image, int, int, str]] = []
+    front_placements: list[tuple[int, Image.Image, int, int, str]] = []
     active_eids: list[str] = []
+    active_instances: list[dict[str, Any]] = []
 
-    for vl in resolved_vfx_layers:
+    for idx, vl in enumerate(resolved_vfx_layers):
         v_frames: list[Image.Image] = vl["frames"]
         if not v_frames:
             continue
-        v_t_ms = float(time_ms) - float(vl["start_ms"])
-        if v_t_ms < -1e-9:
+        inst_idx = int(vl.get("instance_index", idx))
+        inst_id = str(vl.get("instance_id") or f"vfx_inst_{inst_idx:02d}:{vl['effect_id']}")
+        start_raw = vl.get("start_offset_ms") if vl.get("start_offset_ms") is not None else vl.get("start_ms", 0)
+        v_idx = resolve_frame_index_exact(
+            t_ms_q,
+            vl["fps"],
+            len(v_frames),
+            loop=bool(vl.get("loop", False)),
+            hold=bool(vl.get("hold", False)),
+            start_offset_ms=start_raw,
+            clamp_when_not_loop=False,
+        )
+        if v_idx is None:
             continue
-        v_fps = float(vl["fps"])
-        raw_v_idx = int(math.floor((max(0.0, v_t_ms) / 1000.0) * v_fps + 1e-9))
-        if vl["loop"]:
-            v_idx = raw_v_idx % len(v_frames)
-        elif raw_v_idx < len(v_frames):
-            v_idx = raw_v_idx
-        else:
-            continue
+        ra = anc_by_idx.get(inst_idx)
+        if ra is None:
+            raise FactoryError("VFX_ANCHOR_UNRESOLVED", f"Missing precomputed anchor for VFX instance '{inst_id}'")
         v_im = v_frames[v_idx].convert("RGBA")
-        ox, oy = int(round(vl["offset"][0])), int(round(vl["offset"][1]))
-        vx_base = (base_w - v_im.width) // 2 + ox
-        vy_base = (base_h - v_im.height) // 2 + oy
-        v_arr = np.array(v_im, dtype=np.uint8)
-        v_fg = v_arr[:, :, 3] > 0
-        if np.any(v_fg):
-            vys, vxs = np.where(v_fg)
-            min_x = min(min_x, vx_base + int(vxs.min()))
-            min_y = min(min_y, vy_base + int(vys.min()))
-            max_x = max(max_x, vx_base + int(vxs.max()) + 1)
-            max_y = max(max_y, vy_base + int(vys.max()) + 1)
+        vlw, vlh = int(ra["vfx_logical_size"][0]), int(ra["vfx_logical_size"][1])
+        if (v_im.width, v_im.height) != (vlw, vlh):
+            v_im = v_im.resize((vlw, vlh), resample=Image.Resampling.NEAREST)
+        vx, vy = int(ra["vfx_origin_xy_logical"][0]), int(ra["vfx_origin_xy_logical"][1])
         active_eids.append(str(vl["effect_id"]))
-        if vl["layer_order"] == "behind":
-            behind_placements.append((v_im, vx_base, vy_base, str(vl["effect_id"])))
+        active_instances.append(
+            {
+                "instance_index": inst_idx,
+                "instance_id": inst_id,
+                "effect_id": str(vl["effect_id"]),
+                "vfx_frame_index": int(v_idx),
+            }
+        )
+        if str(ra.get("layer_order") or vl.get("layer_order", "front")) == "behind":
+            behind_placements.append((inst_idx, v_im, vx, vy, inst_id))
         else:
-            front_placements.append((v_im, vx_base, vy_base, str(vl["effect_id"])))
+            front_placements.append((inst_idx, v_im, vx, vy, inst_id))
 
-    cw = max(1, max_x - min_x)
-    ch = max(1, max_y - min_y)
-    shift_x, shift_y = -min_x, -min_y
-
-    body_layer = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
-    body_layer.paste(body_im, (bx_base + shift_x, by_base + shift_y))
-    body_visible_pixels = int((np.array(body_layer, dtype=np.uint8)[:, :, 3] > 0).sum())
+    behind_placements.sort(key=lambda t: t[0])
+    front_placements.sort(key=lambda t: t[0])
 
     effect_only = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
     composite = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
     clipped_vfx_pixels = 0
 
-    def _paste_and_composite(placements: list[tuple[Image.Image, int, int, str]]) -> None:
+    def _paste_and_composite(placements: list[tuple[int, Image.Image, int, int, str]]) -> None:
         nonlocal effect_only, composite, clipped_vfx_pixels
-        for v_im, vx_b, vy_b, _eid in placements:
-            vx, vy = vx_b + shift_x, vy_b + shift_y
+        for _ii, v_im, vx, vy, _iid in placements:
             v_arr = np.array(v_im, dtype=np.uint8)
             v_fg = v_arr[:, :, 3] > 0
             if np.any(v_fg):
@@ -1024,7 +1390,9 @@ def _composite_multi_layer_frame(
     return {
         "body_frame_index": body_idx,
         "active_vfx_layers": active_eids,
+        "active_vfx_instances": active_instances,
         "canvas_size": [cw, ch],
+        "body_root_xy": list(eff_vp["body_root_xy"]),
         "body_visible_pixels": body_visible_pixels,
         "clipped_vfx_pixels": clipped_vfx_pixels,
         "body_image": body_layer,
@@ -1036,110 +1404,48 @@ def _composite_multi_layer_frame(
 def _verify_timeline_events_at_speeds(
     event_markers: list[dict[str, Any]],
     *,
-    duration_ms: float,
+    duration_ms: Fraction | float | int | str,
+    fps: Any = None,
+    frame_count: int | None = None,
     speeds: tuple[float, ...] = _VERIFY_SPEEDS,
 ) -> dict[str, Any]:
-    """Verify event crossings at 0.5x/1x/2x (visual cues only; no duplicate one-shot triggers; replay reset)."""
-    valid_markers: list[tuple[str, int, float]] = []
-    errors: list[str] = []
-    clip_ms = max(0.0, float(duration_ms))
-    for ev in event_markers:
-        if not isinstance(ev, dict):
-            errors.append("Non-object event marker")
-            continue
-        name = str(ev.get("name") or "").strip()
-        frame = int(ev.get("frame", 0))
-        t_ms = float(ev.get("time_ms", 0.0))
-        if not name or not math.isfinite(t_ms) or t_ms < 0.0 or t_ms > clip_ms + 1e-6:
-            errors.append(f"Invalid event marker '{name}' time_ms={t_ms} (duration={clip_ms:.2f})")
-            continue
-        valid_markers.append((name, frame, t_ms))
-
-    expected = sorted((n, f) for n, f, _ in valid_markers)
-    tick_ms = 1000.0 / 60.0
-    events_checked = 0
-    speed_report: dict[str, Any] = {}
-
-    for spd in speeds:
-        step = tick_ms * float(spd)
-        # Pass 1: one-shot crossing + overshoot hold check (must NOT re-trigger after clip_ms)
-        def _simulate_once() -> list[tuple[str, int]]:
-            crossed: list[tuple[str, int]] = []
-            t_prev = -1e-6
-            t_curr = 0.0
-            max_t = clip_ms + 200.0
-            while t_prev < max_t + 1e-6:
-                t_eff = min(t_curr, clip_ms)
-                for n, f, tm in valid_markers:
-                    if (t_prev + 1e-9) < tm <= (t_eff + 1e-9):
-                        crossed.append((n, f))
-                if t_curr >= max_t:
-                    break
-                t_prev = t_curr
-                t_curr = min(max_t + 1e-6, t_curr + step)
-            return crossed
-
-        pass1 = _simulate_once()
-        # Pass 2: replay reset
-        pass2 = _simulate_once()
-        ok_spd = (sorted(pass1) == expected and len(pass1) == len(valid_markers)) and (
-            sorted(pass2) == expected and len(pass2) == len(valid_markers)
-        )
-        speed_report[f"{spd:g}x"] = {
-            "ok": ok_spd,
-            "pass1_count": len(pass1),
-            "pass2_count": len(pass2),
-            "expected_count": len(valid_markers),
-        }
-        events_checked += len(valid_markers)
-        if not ok_spd:
-            errors.append(
-                f"Event crossing mismatch at {spd:g}x: pass1={len(pass1)} pass2={len(pass2)} expected={len(valid_markers)}"
-            )
-
-    return {"ok": not errors, "events_checked": events_checked, "speeds": speed_report, "errors": errors}
+    """Exact rational visual marker crossing verifier (0.5x/1x/2x + irregular dt + long dt + replay reset)."""
+    return verify_event_marker_crossings_exact(
+        event_markers,
+        duration_ms=duration_ms,
+        fps=fps,
+        frame_count=frame_count,
+        speeds=tuple(to_exact_fraction(s, field_name="speed", allow_zero=False) for s in speeds),
+    )
 
 
 def _build_full_timeline_timestamps(
     *,
     body_frame_count: int,
-    body_fps: float,
+    body_fps: Any,
     body_hold: bool,
     body_loop: bool,
     resolved_vfx_layers: list[dict[str, Any]],
     event_markers: list[dict[str, Any]],
     declared_duration_ms: float | None = None,
 ) -> tuple[list[float], float]:
-    """Build sorted unique timestamps covering ALL body/VFX frame boundaries, events, and hold end."""
-    step_ms = 1000.0 / max(1e-6, float(body_fps))
-    body_dur_ms = body_frame_count * step_ms
-    dur_ms = max(body_dur_ms, float(declared_duration_ms)) if (declared_duration_ms and declared_duration_ms > 0) else body_dur_ms
-    for vl in resolved_vfx_layers:
-        if not vl["loop"] and vl["frames"]:
-            v_end = float(vl["start_ms"]) + len(vl["frames"]) * (1000.0 / max(1e-6, float(vl["fps"])))
-            dur_ms = max(dur_ms, v_end)
-
-    ts_set: set[float] = {0.0}
-    for k in range(body_frame_count):
-        ts_set.add(round(k * step_ms, 3))
-    for ev in event_markers:
-        if isinstance(ev, dict) and isinstance(ev.get("time_ms"), (int, float)) and math.isfinite(float(ev["time_ms"])):
-            t_ev = float(ev["time_ms"])
-            if 0.0 <= t_ev <= dur_ms + 1e-6:
-                ts_set.add(round(t_ev, 3))
-    for vl in resolved_vfx_layers:
-        v_step = 1000.0 / max(1e-6, float(vl["fps"]))
-        v_start = float(vl["start_ms"])
-        if 0.0 <= v_start <= dur_ms:
-            ts_set.add(round(v_start, 3))
-        for k in range(len(vl["frames"])):
-            vt = v_start + k * v_step
-            if 0.0 <= vt <= dur_ms + 1e-6:
-                ts_set.add(round(vt, 3))
-    if body_hold or not body_loop:
-        ts_set.add(round(max(0.0, dur_ms - 1.0), 3))
-        ts_set.add(round(dur_ms + 150.0, 3))
-    return sorted(ts_set), round(dur_ms, 3)
+    """Compatibility wrapper returning display float timestamps from the exact rational schedule."""
+    sched = build_exact_timeline_schedule(
+        body_frame_count=body_frame_count,
+        body_fps=body_fps,
+        body_loop=body_loop,
+        body_hold=body_hold,
+        vfx_layers=[
+            {
+                **vl,
+                "frame_count": len(vl.get("frames") or []),
+            }
+            for vl in resolved_vfx_layers
+        ],
+        event_markers=event_markers,
+        horizon_ms=declared_duration_ms if (declared_duration_ms and declared_duration_ms > 0) else None,
+    )
+    return list(sched["timestamps_ms"]), round(float(sched["composite_duration_ms_q"]), 6)
 
 
 def _save_rgba_gif(frames: list[Image.Image], durations_ms: list[int], out_path: Path, *, loop: int = 0) -> None:
@@ -1174,16 +1480,22 @@ def _save_rgba_gif(frames: list[Image.Image], durations_ms: list[int], out_path:
     )
 
 
-def _durations_from_timestamps(timestamps_ms: list[float], fallback_ms: float = 83.0) -> list[int]:
-    if not timestamps_ms:
+def _durations_from_timestamps_exact(timestamps_q: list[Fraction], fallback_ms: int = 83) -> list[int]:
+    if not timestamps_q:
         return []
-    if len(timestamps_ms) == 1:
-        return [max(20, int(round(fallback_ms)))]
+    if len(timestamps_q) == 1:
+        return [max(20, int(fallback_ms))]
     durs: list[int] = []
-    for i in range(len(timestamps_ms) - 1):
-        durs.append(max(20, int(round(timestamps_ms[i + 1] - timestamps_ms[i]))))
-    durs.append(max(20, int(round(durs[-1]))))
+    for i in range(len(timestamps_q) - 1):
+        delta_q = timestamps_q[i + 1] - timestamps_q[i]
+        durs.append(max(20, int(round(float(delta_q)))))
+    durs.append(max(20, int(durs[-1])))
     return durs
+
+
+def _count_encoded_gif_frames(gif_path: Path) -> int:
+    with Image.open(gif_path) as gim:
+        return sum(1 for _ in ImageSequence.Iterator(gim))
 
 
 def _resolve_skill_phase_clip(
@@ -1195,11 +1507,9 @@ def _resolve_skill_phase_clip(
     phase_rec: dict[str, Any] | None,
     body_states: dict[str, tuple[list[Image.Image], float, bool, bool]],
     atlas_cache: dict[str, tuple[list[Image.Image], dict[str, Any]]],
+    phases_map: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[list[Image.Image], float, bool, bool, str, str]:
-    """Authoritative runtime body clip resolver with ZERO silent Phase 1 fallback for Phase 2+.
-
-    Returns (frames, fps, loop, hold, resolved_ref, source_kind).
-    """
+    """Authoritative runtime body clip resolver with ZERO silent Phase 1 fallback or implicit order=0."""
     clip_refs = srec.get("clip_refs") or {}
     body_state = clip_refs.get("body_state")
     timing = srec.get("timing") or {}
@@ -1210,10 +1520,23 @@ def _resolve_skill_phase_clip(
             atlas_cache[rel] = _load_atlas_frames_from_runtime(rdir, rel)
         return atlas_cache[rel]
 
-    def _load_atlas_clip(rel: str, src_kind: str) -> tuple[list[Image.Image], float, bool, bool, str, str]:
+    def _load_atlas_clip(rel: str, src_kind: str, *, owner_phase_id: str | None = None, is_base_owner: bool = False, clip_kind: str = "combat_clip", clip_name: str = "") -> tuple[list[Image.Image], float, bool, bool, str, str]:
         if _AUTHORING_PATH_RE.search(rel):
             raise FactoryError("AUTHORING_REF_IN_RUNTIME", f"Authoring path leak in runtime clip ref: {rel}")
         frames, am = _load_cached(rel)
+        if owner_phase_id is not None:
+            own_issues = check_phase_clip_ownership(
+                phase_id=owner_phase_id,
+                is_base_phase=is_base_owner,
+                clip_kind=clip_kind,
+                clip_name=clip_name or sid,
+                ref_path=rel,
+                atlas_manifest=am,
+                skill_id=sid if clip_kind == "skill_override" else None,
+                require_runtime_namespace=True,
+            )
+            if own_issues:
+                raise FactoryError(own_issues[0]["code"], own_issues[0]["message"])
         fps = float(am.get("fps") or default_fps)
         hold = bool(am.get("hold", False) or body_state == "defeat")
         loop = False if hold else bool(am.get("loop", False))
@@ -1222,30 +1545,46 @@ def _resolve_skill_phase_clip(
     raw_pbc_cand = clip_refs.get("phase_body_clips") or clip_refs.get("phase_clip_map") or srec.get("phase_clip_map")
     pbc = raw_pbc_cand if isinstance(raw_pbc_cand, dict) else {}
 
-    # Case A: Non-base phase (e.g. phase_2+) -> STRICT zero fallback to phase_1 or base build!
+    # Case A: Phase-scoped resolution (explicit order required; NO implicit order=0 fallback!)
     if phase_id is not None and phase_rec is not None:
-        is_base_order = int(phase_rec.get("order", 0)) == 0 or phase_id == "phase_1"
+        raw_order = phase_rec.get("order")
+        if isinstance(raw_order, bool) or not isinstance(raw_order, int) or raw_order < 0:
+            raise FactoryError(
+                "PHASE_OWNERSHIP_VIOLATION",
+                f"Phase '{phase_id}' missing or invalid explicit integer order={raw_order!r}",
+            )
+        pm_all = phases_map if isinstance(phases_map, dict) else {phase_id: phase_rec}
+        is_base_order = (int(raw_order) == 0) and (phase_id == "phase_1" or "phase_1" not in pm_all)
         if not is_base_order:
             explicit = pbc.get(phase_id)
             if isinstance(explicit, str) and explicit.strip():
                 exp_s = explicit.strip()
-                if _is_phase1_or_base_ref(exp_s, target_phase_id=phase_id):
+                is_bad, bad_code = is_cross_phase_or_base_ref(exp_s, target_phase_id=phase_id, skill_id=sid)
+                if is_bad:
                     raise FactoryError(
-                        "PHASE_FALLBACK_TO_PHASE1",
-                        f"Phase '{phase_id}' skill '{sid}' references phase_1/base clip: {exp_s}",
+                        bad_code or "PHASE_FALLBACK_TO_PHASE1",
+                        f"Phase '{phase_id}' skill '{sid}' references wrong owner clip: {exp_s}",
                     )
-                return _load_atlas_clip(exp_s, "phase_skill_override")
+                return _load_atlas_clip(exp_s, "phase_skill_override", owner_phase_id=phase_id, is_base_owner=False, clip_kind="skill_override", clip_name=sid)
             clips = phase_rec.get("combat_clips") if isinstance(phase_rec.get("combat_clips"), dict) else {}
             if body_state and isinstance(clips.get(body_state), dict):
                 ce = clips[body_state]
                 c_am = ce.get("atlas_manifest_path")
                 if isinstance(c_am, str) and c_am.strip():
-                    if _is_phase1_or_base_ref(c_am, target_phase_id=phase_id):
+                    is_bad, bad_code = is_cross_phase_or_base_ref(c_am, target_phase_id=phase_id)
+                    if is_bad:
                         raise FactoryError(
-                            "PHASE_FALLBACK_TO_PHASE1",
-                            f"Phase '{phase_id}' combat clip '{body_state}' points to phase_1/base: {c_am}",
+                            bad_code or "PHASE_FALLBACK_TO_PHASE1",
+                            f"Phase '{phase_id}' combat clip '{body_state}' points to wrong owner: {c_am}",
                         )
-                    frames, fps, loop, hold, ref, _ = _load_atlas_clip(c_am.strip(), "phase_combat_clip")
+                    frames, fps, loop, hold, ref, _ = _load_atlas_clip(
+                        c_am.strip(),
+                        "phase_combat_clip",
+                        owner_phase_id=phase_id,
+                        is_base_owner=False,
+                        clip_kind="combat_clip",
+                        clip_name=str(body_state),
+                    )
                     if ce.get("fps") is not None:
                         fps = float(ce["fps"])
                     if ce.get("hold") is not None:
@@ -1255,14 +1594,21 @@ def _resolve_skill_phase_clip(
                     return frames, fps, loop, hold, ref, "phase_combat_clip"
             if body_state == "idle" and isinstance(phase_rec.get("normalized_appearance_path"), str):
                 app_am = str(phase_rec["normalized_appearance_path"]).strip()
-                if app_am and not _is_phase1_or_base_ref(app_am, target_phase_id=phase_id):
-                    return _load_atlas_clip(app_am, "phase_appearance_idle")
+                if app_am:
+                    return _load_atlas_clip(
+                        app_am,
+                        "phase_appearance_idle",
+                        owner_phase_id=phase_id,
+                        is_base_owner=False,
+                        clip_kind="appearance",
+                        clip_name="appearance",
+                    )
             raise FactoryError(
                 "PHASE_SKILL_CLIP_MISSING",
                 f"Phase '{phase_id}' skill '{sid}' (body_state={body_state!r}) has no phase-specific clip",
             )
 
-        # Case B: Base phase (order == 0 or phase_1)
+        # Case B: Explicit base phase (order == 0)
         explicit = pbc.get(phase_id)
         if isinstance(explicit, str) and explicit.strip():
             exp_s = explicit.strip()
@@ -1272,7 +1618,7 @@ def _resolve_skill_phase_clip(
                     fr, fps, loop, hold = body_states[st_frag]
                     return fr, fps, loop, hold, exp_s, "character_base_state"
                 raise FactoryError("RUNTIME_REF_UNRESOLVED", f"Skill '{sid}' ref '{exp_s}' missing from character atlas")
-            return _load_atlas_clip(exp_s, "phase_skill_override")
+            return _load_atlas_clip(exp_s, "phase_skill_override", owner_phase_id=phase_id, is_base_owner=True, clip_kind="skill_override", clip_name=sid)
 
     # Priority: dedicated skill body clip atlas (MUST NOT be overridden by character/manifest.json#<body_state>!)
     bcr = clip_refs.get("body_clip_ref")
@@ -1288,7 +1634,14 @@ def _resolve_skill_phase_clip(
         clips = phase_rec.get("combat_clips") if isinstance(phase_rec.get("combat_clips"), dict) else {}
         if body_state and isinstance(clips.get(body_state), dict) and clips[body_state].get("atlas_manifest_path"):
             ce = clips[body_state]
-            frames, fps, loop, hold, ref, _ = _load_atlas_clip(str(ce["atlas_manifest_path"]).strip(), "phase_combat_clip")
+            frames, fps, loop, hold, ref, _ = _load_atlas_clip(
+                str(ce["atlas_manifest_path"]).strip(),
+                "phase_combat_clip",
+                owner_phase_id=phase_id,
+                is_base_owner=True,
+                clip_kind="combat_clip",
+                clip_name=str(body_state),
+            )
             if ce.get("fps") is not None:
                 fps = float(ce["fps"])
             if ce.get("hold") is not None:
@@ -1313,6 +1666,7 @@ def _evaluate_runtime_package(
     *,
     max_opaque_key_ratio: float = MAX_OPAQUE_KEY_RATIO,
     render_previews_dir: Path | None = None,
+    render_anchor_overlays: bool = False,
 ) -> dict[str, Any]:
     src = Path(runtime_zip_or_dir)
     if not src.exists():
@@ -1514,11 +1868,18 @@ def _evaluate_runtime_package(
             except (OSError, json.JSONDecodeError, ValueError):
                 pass
 
-        # 7. Boss phases integrity check
+        # 7. Boss phases integrity & STRICT ownership check (B02: NO silent Phase 1 fallback or implicit order=0!)
         phases_map: dict[str, dict[str, Any]] = {}
         phase_order: list[str] = []
         phases_checked = 0
         atlas_cache: dict[str, tuple[list[Image.Image], dict[str, Any]]] = {}
+        sk_mpath = rdir / "skills" / "skill_set.json"
+        sset: dict[str, Any] = {}
+        skills_map: dict[str, dict[str, Any]] = {}
+        if sk_mpath.is_file():
+            sset = json.loads(sk_mpath.read_text(encoding="utf-8"))
+            skills_map = dict(sset.get("skills") or {})
+
         ph_mpath = rdir / "phases" / "phase_manifest.json"
         if ph_mpath.is_file():
             pm = json.loads(ph_mpath.read_text(encoding="utf-8"))
@@ -1537,18 +1898,64 @@ def _evaluate_runtime_package(
                 clips = prec.get("combat_clips") if isinstance(prec.get("combat_clips"), dict) else {}
                 norm_app = prec.get("normalized_appearance_path")
                 norm_tr = prec.get("normalized_transition_path")
-                is_base_order = int(prec.get("order", 0)) == 0 or pid == "phase_1"
-                is_base = is_base_order and not (norm_app or norm_tr or clips)
-                if norm_app:
+                phase_am_map: dict[str, dict[str, Any]] = {}
+                if isinstance(norm_app, str) and norm_app.strip():
                     try:
-                        atlas_cache[norm_app] = _load_atlas_frames_from_runtime(rdir, norm_app)
+                        app_res = _load_atlas_frames_from_runtime(rdir, norm_app)
+                        atlas_cache[norm_app] = app_res
+                        phase_am_map[norm_app.strip()] = app_res[1]
                     except FactoryError as exc:
                         _add(exc.code, "phases", f"Phase '{pid}' appearance: {exc.message}")
-                if norm_tr:
+                if isinstance(norm_tr, str) and norm_tr.strip():
                     try:
-                        atlas_cache[norm_tr] = _load_atlas_frames_from_runtime(rdir, norm_tr)
+                        tr_res = _load_atlas_frames_from_runtime(rdir, norm_tr)
+                        atlas_cache[norm_tr] = tr_res
+                        phase_am_map[norm_tr.strip()] = tr_res[1]
                     except FactoryError as exc:
                         _add(exc.code, "phases", f"Phase '{pid}' transition: {exc.message}")
+                for st_name, ce in sorted(clips.items()):
+                    if isinstance(ce, dict) and isinstance(ce.get("atlas_manifest_path"), str) and ce["atlas_manifest_path"].strip():
+                        am_s = ce["atlas_manifest_path"].strip()
+                        try:
+                            c_res = _load_atlas_frames_from_runtime(rdir, am_s)
+                            atlas_cache[am_s] = c_res
+                            phase_am_map[am_s] = c_res[1]
+                        except FactoryError as exc:
+                            _add(exc.code, "phases", f"Phase '{pid}' clip '{st_name}': {exc.message}")
+                # Load skill override atlas manifests referenced for this phase so owner metadata is checked too
+                for sid_k, srec_k in sorted(skills_map.items()):
+                    c_refs_k = (srec_k or {}).get("clip_refs") or {}
+                    pbc_k = c_refs_k.get("phase_body_clips") or c_refs_k.get("phase_clip_map") or (srec_k or {}).get("phase_clip_map")
+                    if isinstance(pbc_k, dict) and isinstance(pbc_k.get(pid), str) and pbc_k[pid].strip().endswith(".json"):
+                        ov_s = pbc_k[pid].strip()
+                        if ov_s not in phase_am_map:
+                            try:
+                                ov_res = _load_atlas_frames_from_runtime(rdir, ov_s)
+                                atlas_cache[ov_s] = ov_res
+                                phase_am_map[ov_s] = ov_res[1]
+                            except FactoryError:
+                                pass
+
+                # Run strict shared phase ownership resolver across ALL clips (incl. defeat!)
+                own_chk = resolve_phase_ownership(
+                    phases_map,
+                    target_phase_id=pid,
+                    phase_rec=prec,
+                    atlas_manifests=phase_am_map,
+                    skill_set=sset,
+                    phase_order=list(pm.get("phase_order") or []) or None,
+                    require_runtime_namespace=True,
+                )
+                for o_iss in own_chk["issues"]:
+                    _add(o_iss["code"], o_iss["section"], o_iss["message"])
+                if prec.get("intentional_scale_factor") is not None:
+                    try:
+                        _parse_intentional_scale(prec["intentional_scale_factor"])
+                    except FactoryError as exc:
+                        _add(exc.code, "phases", f"Phase '{pid}': {exc.message}")
+
+                is_base_order = bool(own_chk["is_base_phase"])
+                is_base = is_base_order and not (norm_app or norm_tr or clips)
                 if is_base:
                     missing = [st for st in PHASE_REQUIRED_COMBAT_CLIPS if st not in body_states]
                     if missing:
@@ -1559,17 +1966,13 @@ def _evaluate_runtime_package(
                     for st in PHASE_REQUIRED_COMBAT_CLIPS:
                         ce = clips.get(st)
                         if isinstance(ce, dict) and ce.get("atlas_manifest_path"):
-                            try:
-                                am_s = str(ce["atlas_manifest_path"])
-                                atlas_cache[am_s] = _load_atlas_frames_from_runtime(rdir, am_s)
-                            except FactoryError as exc:
-                                _add(exc.code, "phases", f"Phase '{pid}' clip '{st}': {exc.message}")
+                            continue
                         elif st == "idle" and norm_app:
                             continue
                         else:
                             _add("PHASE_CLIPS_INCOMPLETE", "phases", f"Phase '{pid}' missing runtime combat clip '{st}'")
 
-        # 8. Full-timeline multi-layer skill + phase-variant verification (& optional GIF rendering)
+        # 8. Full-timeline multi-layer skill + phase-variant verification (B01/B03/B04/B05)
         skills_expected = 0
         skills_rendered_ids: set[str] = set()
         phase_variants_expected = 0
@@ -1580,16 +1983,31 @@ def _evaluate_runtime_package(
         timeline_samples_rendered = 0
         composites_checked = 0
         events_checked = 0
+        body_variants_full = 0
+        body_variants_total = 0
+        vfx_instances_full = 0
+        vfx_instances_total = 0
+        body_missing_total = 0
+        vfx_missing_total = 0
         missing_or_skipped: list[dict[str, Any]] = []
         per_skill_results: list[dict[str, Any]] = []
         rendered_gifs: list[dict[str, Any]] = []
-
-        sk_mpath = rdir / "skills" / "skill_set.json"
-        sset: dict[str, Any] = {}
-        skills_map: dict[str, dict[str, Any]] = {}
-        if sk_mpath.is_file():
-            sset = json.loads(sk_mpath.read_text(encoding="utf-8"))
-            skills_map = dict(sset.get("skills") or {})
+        anchor_overlays: list[dict[str, Any]] = []
+        scale_comparison_strips: list[dict[str, Any]] = []
+        scale_strip_entries: list[tuple[str, Image.Image, dict[str, Any]]] = []
+        rt_facing = str(rm.get("facing") or "right")
+        rt_pivot = list(rm.get("pivot") or []) if rm.get("pivot") else None
+        ref_idle_frames = body_states["idle"][0] if "idle" in body_states else None
+        if render_previews_dir is not None and render_anchor_overlays and ref_idle_frames:
+            core_bt = compute_body_transform(
+                frames=ref_idle_frames,
+                source_pivot=rt_pivot if (rt_pivot and len(rt_pivot) == 2) else None,
+                reference_frames=ref_idle_frames,
+                reference_cell=tuple(char_cell),
+                facing=rt_facing,
+            )
+            scale_strip_entries.append(("core:idle", ref_idle_frames[0], core_bt))
+        rm_exec_timings = rm.get("executable_timings") if isinstance(rm.get("executable_timings"), dict) else {}
 
         # D1: Expected skills = union(skill_order, skills keys [incl. optional], asset_graph skill nodes, phase active/common ids)
         phase_declared_skills: set[str] = set()
@@ -1717,7 +2135,7 @@ def _evaluate_runtime_package(
 
             layers_expected += 1 + len(raw_layers)
 
-            # Resolve body clip (STRICT: zero Phase 1 fallback for Phase 2+)
+            # Resolve body clip (STRICT: zero Phase 1 fallback or implicit order=0!)
             try:
                 b_frames, b_fps, b_loop, b_hold, b_ref, b_src_kind = _resolve_skill_phase_clip(
                     rdir,
@@ -1727,6 +2145,7 @@ def _evaluate_runtime_package(
                     phase_rec=prec,
                     body_states=body_states,
                     atlas_cache=atlas_cache,
+                    phases_map=phases_map,
                 )
             except FactoryError as exc:
                 _add(exc.code, "skills", f"Skill '{variant_label}': {exc.message}")
@@ -1748,10 +2167,10 @@ def _evaluate_runtime_package(
                 )
                 continue
 
-            # Resolve ALL executable VFX layers
+            # Resolve ALL executable VFX layer INSTANCES independently (never collapse by effect_id!)
             resolved_vfx: list[dict[str, Any]] = []
             missing_vfx_layer = False
-            for vl in raw_layers:
+            for li, vl in enumerate(raw_layers):
                 eid = str(vl.get("effect_id") or "")
                 if not eid or eid not in effects_frames:
                     _add("DANGLING_VFX_REF", "skills", f"Skill '{variant_label}' references missing runtime VFX '{eid}'")
@@ -1760,18 +2179,32 @@ def _evaluate_runtime_package(
                 v_frames, comp = effects_frames[eid]
                 raw_ord = vl.get("layer_order") if vl.get("layer_order") is not None else vl.get("layer", comp.get("layer", "front"))
                 layer_order = "behind" if str(raw_ord).strip().lower() in BEHIND_LAYER_NAMES else "front"
-                start_ms = float(vl.get("start_offset_ms") if vl.get("start_offset_ms") is not None else vl.get("start_ms", 0.0))
-                v_fps = float(vl.get("fps") if vl.get("fps") is not None else comp.get("fps", 12.0))
+                start_val = vl.get("start_offset_ms") if vl.get("start_offset_ms") is not None else vl.get("start_ms", 0.0)
+                v_fps = vl.get("fps") if vl.get("fps") is not None else comp.get("fps", 12.0)
                 v_loop = bool(vl.get("loop") if vl.get("loop") is not None else comp.get("loop", False))
+                v_hold = bool(vl.get("hold", False))
                 off = vl.get("offset") or [0.0, 0.0]
+                inst_id = str(vl.get("instance_id") or f"vfx_inst_{li:02d}:{eid}")
                 resolved_vfx.append(
                     {
+                        "instance_index": li,
+                        "instance_id": inst_id,
                         "effect_id": eid,
                         "frames": v_frames,
+                        "frame_count": len(v_frames),
                         "fps": v_fps,
                         "loop": v_loop,
-                        "start_ms": start_ms,
+                        "hold": v_hold,
+                        "start_ms": start_val,
+                        "start_offset_ms": start_val,
                         "offset": [float(off[0]), float(off[1])],
+                        "local_offset": list(vl["local_offset"]) if vl.get("local_offset") is not None else [float(off[0]), float(off[1])],
+                        "world_offset": list(vl["world_offset"]) if vl.get("world_offset") is not None else [0.0, 0.0],
+                        "anchor": vl.get("anchor"),
+                        "anchor_point": vl.get("anchor_point"),
+                        "coordinate_space": vl.get("coordinate_space"),
+                        "vfx_scale": vl.get("vfx_scale", 1.0),
+                        "vfx_pivot": vl.get("vfx_pivot"),
                         "layer_order": layer_order,
                         "key_color": str(comp.get("key_color") or key_color),
                     }
@@ -1798,71 +2231,204 @@ def _evaluate_runtime_package(
                 )
                 continue
 
-            # Full-timeline sample points & event verification
-            event_markers = list(srec.get("event_markers") or [])
-            declared_dur = (srec.get("timing") or {}).get("duration_ms")
-            timestamps, eff_dur_ms = _build_full_timeline_timestamps(
-                body_frame_count=len(b_frames),
-                body_fps=b_fps,
-                body_hold=b_hold,
-                body_loop=b_loop,
-                resolved_vfx_layers=resolved_vfx,
-                event_markers=event_markers,
-                declared_duration_ms=float(declared_dur) if declared_dur is not None else None,
+            # B04: Validate declared executable_timing if present (fail-closed, NO silent max() patching!)
+            declared_exec_t = rm_exec_timings.get(variant_label) if isinstance(rm_exec_timings.get(variant_label), dict) else (
+                srec.get("executable_timing") if (pid is None and isinstance(srec.get("executable_timing"), dict)) else None
             )
-            timeline_samples_expected += len(timestamps)
+            layer_timing_inputs = [
+                {
+                    "instance_index": v["instance_index"],
+                    "instance_id": v["instance_id"],
+                    "effect_id": v["effect_id"],
+                    "frame_count": v["frame_count"],
+                    "fps": v["fps"],
+                    "loop": v["loop"],
+                    "hold": v["hold"],
+                    "start_offset_ms": v["start_offset_ms"],
+                    "layer_order": v["layer_order"],
+                    "anchor": v["anchor"],
+                }
+                for v in resolved_vfx
+            ]
+            timing_ok = True
+            if declared_exec_t is not None:
+                t_issues = validate_executable_timing(
+                    declared_exec_t,
+                    actual_body_clip_ref=b_ref,
+                    actual_body_frame_count=len(b_frames),
+                    actual_body_fps=b_fps,
+                    actual_body_loop=b_loop,
+                    actual_body_hold=b_hold,
+                    actual_layer_timings=layer_timing_inputs,
+                )
+                for ti in t_issues:
+                    timing_ok = False
+                    _add(ti["code"], ti["section"], f"Skill '{variant_label}': {ti['message']}")
 
-            ev_chk = _verify_timeline_events_at_speeds(event_markers, duration_ms=eff_dur_ms)
+            # B03 & B05: Non-destructive body_transform + stable logical viewport + strict named anchor resolution
+            event_markers = list(srec.get("event_markers") or [])
+            design_intent_t = extract_design_intent_timing(srec)
+            try:
+                body_bt = compute_body_transform(
+                    frames=b_frames,
+                    source_pivot=rt_pivot if (b_src_kind == "character_base_state" and rt_pivot and len(rt_pivot) == 2) else None,
+                    reference_frames=ref_idle_frames,
+                    reference_cell=tuple(char_cell),
+                    facing=rt_facing,
+                    intentional_scale_factor=_parse_intentional_scale((prec or {}).get("intentional_scale_factor")),
+                    is_defeat=(clip_refs.get("body_state") == "defeat"),
+                )
+                viewport = precompute_stable_logical_viewport(
+                    body_transform=body_bt,
+                    body_frames=b_frames,
+                    resolved_vfx_layers=resolved_vfx,
+                    skill_anchors=srec.get("anchor_definitions") or srec.get("anchors"),
+                    facing=rt_facing,
+                )
+                sched = build_exact_timeline_schedule(
+                    body_frame_count=len(b_frames),
+                    body_fps=b_fps,
+                    body_loop=b_loop,
+                    body_hold=b_hold,
+                    vfx_layers=resolved_vfx,
+                    event_markers=event_markers,
+                )
+                exec_timing = build_executable_timing(
+                    body_clip_ref=b_ref,
+                    body_frame_count=len(b_frames),
+                    body_fps=b_fps,
+                    body_loop=b_loop,
+                    body_hold_last_frame=b_hold,
+                    layer_timings=layer_timing_inputs,
+                    event_markers=event_markers,
+                )
+            except FactoryError as exc:
+                _add(exc.code, "skills", f"Skill '{variant_label}': {exc.message}")
+                missing_or_skipped.append({"skill_id": sid, "phase_id": pid, "reason": exc.code, "message": exc.message})
+                per_skill_results.append(
+                    {
+                        "skill_id": sid,
+                        "phase_id": pid,
+                        "ok": False,
+                        "body_ref": b_ref,
+                        "body_source_kind": b_src_kind,
+                        "vfx_layers": [v["effect_id"] for v in resolved_vfx],
+                        "timeline_samples_expected": 0,
+                        "timeline_samples_rendered": 0,
+                        "events_checked": 0,
+                        "error_code": exc.code,
+                        "error": exc.message,
+                    }
+                )
+                continue
+
+            timestamps_q: list[Fraction] = sched["timestamps_q"]
+            eff_dur_q: Fraction = sched["composite_duration_ms_q"]
+            eff_dur_ms = round(float(eff_dur_q), 6)
+            timeline_samples_expected += len(timestamps_q)
+
+            ev_chk = _verify_timeline_events_at_speeds(
+                event_markers,
+                duration_ms=eff_dur_q,
+                fps=b_fps,
+                frame_count=len(b_frames),
+            )
             events_checked += int(ev_chk["events_checked"])
-            for err_msg in ev_chk["errors"]:
-                _add("EVENT_CROSSING_MISMATCH", "skills", f"Skill '{variant_label}': {err_msg}")
+            for err_obj in ev_chk["errors"]:
+                _add(err_obj["code"], "skills", f"Skill '{variant_label}': {err_obj['message']}")
 
             body_seq: list[Image.Image] = []
             effect_seq: list[Image.Image] = []
             comp_seq: list[Image.Image] = []
+            body_visited_seq: list[int] = []
+            vfx_visited_by_idx: dict[int, list[int]] = {int(v["instance_index"]): [] for v in resolved_vfx}
             variant_samples_rendered = 0
-            variant_ok = bool(ev_chk["ok"])
+            variant_ok = bool(ev_chk["ok"] and timing_ok)
             max_variant_key = 0.0
             clipped_total = 0
+            root_xy_set: set[tuple[int, int]] = set()
+            rep_sample_idx = 0
+            rep_active_count = -1
 
-            for t_ms in timestamps:
+            for s_i, t_ms_q in enumerate(timestamps_q):
                 comp_res = _composite_multi_layer_frame(
                     body_frames=b_frames,
                     body_fps=b_fps,
                     body_loop=b_loop,
                     body_hold=b_hold,
                     resolved_vfx_layers=resolved_vfx,
-                    time_ms=t_ms,
+                    time_ms=t_ms_q,
                     canvas_size=(char_cell[0], char_cell[1]),
+                    body_transform=body_bt,
+                    viewport=viewport,
+                    skill_anchors=srec.get("anchor_definitions") or srec.get("anchors"),
+                    facing=rt_facing,
                 )
+                body_visited_seq.append(int(comp_res["body_frame_index"]))
+                for ai in comp_res["active_vfx_instances"]:
+                    vfx_visited_by_idx[int(ai["instance_index"])].append(int(ai["vfx_frame_index"]))
+                root_xy_set.add((int(comp_res["body_root_xy"][0]), int(comp_res["body_root_xy"][1])))
+                if len(comp_res["active_vfx_instances"]) > rep_active_count:
+                    rep_active_count = len(comp_res["active_vfx_instances"])
+                    rep_sample_idx = s_i
+
                 variant_samples_rendered += 1
                 timeline_samples_rendered += 1
                 composites_checked += 1
                 clipped_total += int(comp_res["clipped_vfx_pixels"])
                 if comp_res["clipped_vfx_pixels"] > 0:
                     variant_ok = False
-                    _add("VFX_CLIPPED", "skills", f"Skill '{variant_label}' t={t_ms}ms clipped {comp_res['clipped_vfx_pixels']}px")
+                    _add("VFX_CLIPPED", "skills", f"Skill '{variant_label}' t={float(t_ms_q):.3f}ms clipped {comp_res['clipped_vfx_pixels']}px")
                 sample_key = resolved_vfx[0]["key_color"] if resolved_vfx else key_color
                 kr = float(compute_opaque_key_ratio(comp_res["composite_image"], sample_key)["opaque_key_ratio"])
                 opaque_key_max = max(opaque_key_max, kr)
                 max_variant_key = max(max_variant_key, kr)
                 if kr > max_opaque_key_ratio:
                     variant_ok = False
-                    _add("OPAQUE_KEY_FLOOD", "skills", f"Skill '{variant_label}' t={t_ms}ms opaque_key_ratio={kr:.4f}")
+                    _add("OPAQUE_KEY_FLOOD", "skills", f"Skill '{variant_label}' t={float(t_ms_q):.3f}ms opaque_key_ratio={kr:.4f}")
                 if render_previews_dir is not None:
                     body_seq.append(comp_res["body_image"])
                     effect_seq.append(comp_res["effect_image"])
                     comp_seq.append(comp_res["composite_image"])
+
+            # B01: Independent source-frame index coverage gate (body + every VFX instance!)
+            cov_res = evaluate_source_frame_coverage(
+                body_frame_count=len(b_frames),
+                body_expected_indices=sched["body_expected_indices"],
+                body_visited_sequence=body_visited_seq,
+                vfx_instances=[
+                    {
+                        **vm,
+                        "visited_sequence": vfx_visited_by_idx.get(int(vm["instance_index"]), []),
+                    }
+                    for vm in sched["vfx_instances"]
+                ],
+            )
+            body_variants_total += 1
+            if cov_res["body"]["ok"]:
+                body_variants_full += 1
+            else:
+                body_missing_total += len(cov_res["body"]["missing"])
+            for vc in cov_res["vfx_instances"]:
+                vfx_instances_total += 1
+                if vc["ok"]:
+                    vfx_instances_full += 1
+                else:
+                    vfx_missing_total += len(vc["missing"])
+            if not cov_res["ok"]:
+                variant_ok = False
+                for b_cov in cov_res["blockers"]:
+                    _add(b_cov["code"], b_cov["section"], f"Skill '{variant_label}': {b_cov['message']}")
 
             layers_rendered += 1 + len(resolved_vfx)
             skills_rendered_ids.add(sid)
             if pid is not None:
                 phase_variants_rendered += 1
 
-            # Optional GIF rendering from isolated runtime package
+            # Optional GIF + anchor overlay + scale comparison rendering from isolated runtime package
             variant_gifs: list[str] = []
             if render_previews_dir is not None:
-                durs = _durations_from_timestamps(timestamps)
+                durs = _durations_from_timestamps_exact(timestamps_q)
                 prefix = f"{cid}__{pid}__{sid}" if pid else f"{cid}__{sid}"
                 loop_flag = 0 if b_loop else 1
                 for kind_name, seq_imgs in (
@@ -1875,6 +2441,7 @@ def _evaluate_runtime_package(
                     fname = f"{prefix}__{kind_name}.gif"
                     gpath = render_previews_dir / fname
                     _save_rgba_gif(seq_imgs, durs, gpath, loop=loop_flag)
+                    enc_count = _count_encoded_gif_frames(gpath)
                     variant_gifs.append(fname)
                     rendered_gifs.append(
                         {
@@ -1882,12 +2449,34 @@ def _evaluate_runtime_package(
                             "kind": kind_name,
                             "skill_id": sid,
                             "phase_id": pid,
-                            "frame_count": len(seq_imgs),
+                            "frame_count": enc_count,
+                            "encoded_gif_frame_count": enc_count,
+                            "logical_sample_count": len(seq_imgs),
                             "duration_ms": int(sum(durs)),
                             "bytes": gpath.stat().st_size,
                             "sha256": sha256_file(gpath),
                         }
                     )
+                if render_anchor_overlays and comp_seq:
+                    ov_name = f"{prefix}__anchor_overlay.png"
+                    ov_path = render_anchor_overlay_png(
+                        comp_seq[rep_sample_idx],
+                        body_transform=body_bt,
+                        viewport=viewport,
+                        out_path=render_previews_dir / ov_name,
+                        label=f"{variant_label} s={body_bt['uniform_scale']:.3f}x foot={viewport['body_root_xy'][1]}",
+                    )
+                    anchor_overlays.append(
+                        {
+                            "path": ov_name,
+                            "skill_id": sid,
+                            "phase_id": pid,
+                            "sample_index": rep_sample_idx,
+                            "bytes": ov_path.stat().st_size,
+                            "sha256": sha256_file(ov_path),
+                        }
+                    )
+                    scale_strip_entries.append((variant_label, b_frames[0], body_bt))
 
             per_skill_results.append(
                 {
@@ -1899,13 +2488,25 @@ def _evaluate_runtime_package(
                     "body_frame_count": len(b_frames),
                     "vfx_layers": [v["effect_id"] for v in resolved_vfx],
                     "body_only_skill": is_body_only,
-                    "timeline_samples_expected": len(timestamps),
+                    "timeline_samples_expected": len(timestamps_q),
                     "timeline_samples_rendered": variant_samples_rendered,
                     "duration_ms": eff_dur_ms,
                     "events_checked": int(ev_chk["events_checked"]),
                     "events_speeds": ev_chk["speeds"],
+                    "events_dt_stress": ev_chk["dt_stress"],
+                    "event_markers": ev_chk["markers"],
                     "clipped_vfx_pixels": clipped_total,
                     "opaque_key_ratio_max": round(max_variant_key, 6),
+                    "source_frame_coverage": {"body": cov_res["body"], "vfx_instances": cov_res["vfx_instances"]},
+                    "body_transform": body_bt,
+                    "viewport": {
+                        "canvas_size": viewport["canvas_size"],
+                        "body_root_xy": viewport["body_root_xy"],
+                        "stable_across_timeline": len(root_xy_set) <= 1,
+                    },
+                    "executable_timing": exec_timing,
+                    "design_intent_timing": design_intent_t,
+                    "resolved_anchors": viewport["resolved_anchors"],
                     "gifs": variant_gifs,
                 }
             )
@@ -1945,13 +2546,16 @@ def _evaluate_runtime_package(
                         df_name = f"{cid}__{pid}__defeat.gif"
                         df_path = render_previews_dir / df_name
                         _save_rgba_gif(d_frames, d_durs, df_path, loop=1)
+                        d_enc = _count_encoded_gif_frames(df_path)
                         rendered_gifs.append(
                             {
                                 "path": df_name,
                                 "kind": "phase_defeat_hold",
                                 "skill_id": None,
                                 "phase_id": pid,
-                                "frame_count": len(d_frames),
+                                "frame_count": d_enc,
+                                "encoded_gif_frame_count": d_enc,
+                                "logical_sample_count": len(d_frames),
                                 "duration_ms": int(sum(d_durs)),
                                 "bytes": df_path.stat().st_size,
                                 "sha256": sha256_file(df_path),
@@ -1961,18 +2565,33 @@ def _evaluate_runtime_package(
                 ps_name = f"{cid}__phase_sequence.gif"
                 ps_path = render_previews_dir / ps_name
                 _save_rgba_gif(seq_frames, seq_durs, ps_path, loop=0)
+                ps_enc = _count_encoded_gif_frames(ps_path)
                 rendered_gifs.append(
                     {
                         "path": ps_name,
                         "kind": "phase_sequence",
                         "skill_id": None,
                         "phase_id": "->".join(phase_order),
-                        "frame_count": len(seq_frames),
+                        "frame_count": ps_enc,
+                        "encoded_gif_frame_count": ps_enc,
+                        "logical_sample_count": len(seq_frames),
                         "duration_ms": int(sum(seq_durs)),
                         "bytes": ps_path.stat().st_size,
                         "sha256": sha256_file(ps_path),
                     }
                 )
+
+        if render_previews_dir is not None and render_anchor_overlays and len(scale_strip_entries) >= 1:
+            ss_name = f"{cid}__logical_scale_strip.png"
+            ss_path = render_logical_scale_strip_png(scale_strip_entries, render_previews_dir / ss_name)
+            scale_comparison_strips.append(
+                {
+                    "path": ss_name,
+                    "entries": [e[0] for e in scale_strip_entries],
+                    "bytes": ss_path.stat().st_size,
+                    "sha256": sha256_file(ss_path),
+                }
+            )
 
         # Fail-closed coverage ledger gates (NEVER allow 12 skills / 0 composites!)
         skills_rendered = len(skills_rendered_ids)
@@ -2010,6 +2629,8 @@ def _evaluate_runtime_package(
             "ok": ok,
             "production_ok": bool(ok and rm.get("mode") == "production" and rm.get("production_ok") is True),
             "package_kind": str(rm.get("package_kind") or "minimal_runtime"),
+            "playback_contract_version": PLAYBACK_CONTRACT_SCHEMA_VERSION,
+            "timebase_unit": TIMEBASE_UNIT,
             "character_id": cid,
             "mode": rm.get("mode"),
             "badge": rm.get("badge"),
@@ -2025,6 +2646,23 @@ def _evaluate_runtime_package(
             "layers_rendered": layers_rendered,
             "timeline_samples_expected": timeline_samples_expected,
             "timeline_samples_rendered": timeline_samples_rendered,
+            "logical_samples_total": timeline_samples_rendered,
+            "source_frame_coverage": {
+                "ok": (
+                    (skills_expected == 0 or body_variants_total > 0)
+                    and body_variants_full == body_variants_total
+                    and vfx_instances_full == vfx_instances_total
+                    and body_missing_total == 0
+                    and vfx_missing_total == 0
+                    and not missing_or_skipped
+                ),
+                "body_variants_full": body_variants_full,
+                "body_variants_total": body_variants_total,
+                "vfx_instances_full": vfx_instances_full,
+                "vfx_instances_total": vfx_instances_total,
+                "body_missing_total": body_missing_total,
+                "vfx_missing_total": vfx_missing_total,
+            },
             "effects_checked": effects_checked,
             "phases_checked": phases_checked,
             "composites_checked": composites_checked,
@@ -2044,12 +2682,17 @@ def _evaluate_runtime_package(
                     and phase_variants_rendered == phase_variants_expected
                     and layers_rendered == layers_expected
                     and timeline_samples_rendered == timeline_samples_expected
+                    and body_variants_full == body_variants_total
+                    and vfx_instances_full == vfx_instances_total
                     and not missing_or_skipped
                 ),
             },
         }
         if render_previews_dir is not None:
             result["rendered_gifs"] = rendered_gifs
+            result["encoded_gif_frames_total"] = sum(int(g.get("encoded_gif_frame_count", 0)) for g in rendered_gifs)
+            result["anchor_overlays"] = anchor_overlays
+            result["scale_comparison_strips"] = scale_comparison_strips
         return result
 
     if src.is_file() and src.suffix.lower() == ".zip":
@@ -2089,11 +2732,14 @@ def render_runtime_skill_previews(
     output_dir: Path | str,
     *,
     max_opaque_key_ratio: float = MAX_OPAQUE_KEY_RATIO,
+    render_anchor_overlays: bool = False,
 ) -> dict[str, Any]:
     """Extract ONLY the runtime package and render full-timeline GIFs + exact SHA-256 ledger.
 
     Produces per-(skill, phase) body-only, effect-only, and multi-layer composite GIFs, plus Boss
     ``phase_1 -> transition -> phase_2`` sequence and ``defeat`` hold GIFs when phases exist.
+    When ``render_anchor_overlays=True``, also emits anchor/landmark overlay PNGs and a logical
+    scale comparison strip aligned on one shared foot baseline.
     """
     out_dir = Path(output_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -2101,15 +2747,25 @@ def render_runtime_skill_previews(
         runtime_zip_or_dir,
         max_opaque_key_ratio=max_opaque_key_ratio,
         render_previews_dir=out_dir,
+        render_anchor_overlays=render_anchor_overlays,
     )
     gifs = sorted(res.pop("rendered_gifs", []), key=lambda g: g["path"])
+    overlays = sorted(res.pop("anchor_overlays", []), key=lambda o: o["path"])
+    strips = sorted(res.pop("scale_comparison_strips", []), key=lambda s: s["path"])
+    enc_total = int(res.pop("encoded_gif_frames_total", sum(int(g.get("encoded_gif_frame_count", 0)) for g in gifs)))
+    timing_note = "GIF previews are 255-color integer-ms artifacts; offline rational timebase verification is authoritative."
     ledger = {
-        "schema_version": "1.0.0",
+        "schema_version": PLAYBACK_CONTRACT_SCHEMA_VERSION,
+        "timebase_unit": TIMEBASE_UNIT,
         "character_id": res.get("character_id"),
         "ok": res["ok"],
         "production_ok": res["production_ok"],
         "blocker_codes": res["blocker_codes"],
+        "preview_timing_note": timing_note,
+        "logical_samples_total": res["logical_samples_total"],
+        "encoded_gif_frames_total": enc_total,
         "coverage": {
+            "timebase_unit": TIMEBASE_UNIT,
             "skills_expected": res["skills_expected"],
             "skills_rendered": res["skills_rendered"],
             "phase_variants_expected": res["phase_variants_expected"],
@@ -2118,6 +2774,9 @@ def render_runtime_skill_previews(
             "layers_rendered": res["layers_rendered"],
             "timeline_samples_expected": res["timeline_samples_expected"],
             "timeline_samples_rendered": res["timeline_samples_rendered"],
+            "logical_samples_total": res["logical_samples_total"],
+            "encoded_gif_frames_total": enc_total,
+            "source_frame_coverage": res["source_frame_coverage"],
             "composites_checked": res["composites_checked"],
             "events_checked": res["events_checked"],
             "missing_or_skipped": res["missing_or_skipped"],
@@ -2125,6 +2784,8 @@ def render_runtime_skill_previews(
         "per_skill_results": res["per_skill_results"],
         "gif_count": len(gifs),
         "gifs": gifs,
+        "anchor_overlays": overlays,
+        "scale_comparison_strips": strips,
     }
     ledger_path = out_dir / "preview_ledger.json"
     atomic_write_json(ledger_path, ledger, sort_keys=True)
@@ -2132,11 +2793,17 @@ def render_runtime_skill_previews(
         "ok": res["ok"],
         "production_ok": res["production_ok"],
         "character_id": res.get("character_id"),
+        "timebase_unit": TIMEBASE_UNIT,
+        "preview_timing_note": timing_note,
         "output_dir": str(out_dir),
         "ledger_path": "preview_ledger.json",
         "ledger_sha256": sha256_file(ledger_path),
         "gif_count": len(gifs),
         "gifs": gifs,
+        "anchor_overlays": overlays,
+        "scale_comparison_strips": strips,
+        "logical_samples_total": res["logical_samples_total"],
+        "encoded_gif_frames_total": enc_total,
         "coverage": ledger["coverage"],
         "per_skill_results": res["per_skill_results"],
         "blocker_codes": res["blocker_codes"],

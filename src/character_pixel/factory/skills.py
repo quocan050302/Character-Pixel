@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+from fractions import Fraction
 import json
 import math
 from pathlib import Path
 from typing import Any
 
 from character_pixel.config import atomic_write_json, is_valid_snake_case, parse_json_strict
+from character_pixel.factory.playback_contract import (
+    SUPPORTED_COORDINATE_SPACES,
+    format_fraction,
+    to_exact_fraction,
+)
 from character_pixel.factory.project import load_project, project_dir_for
 from character_pixel.factory.security import (
     FactoryError,
@@ -254,24 +260,39 @@ def check_event_marker_crossings(
             seen_hit_index.add((name, hit_idx))
         normalized_markers.append({"name": name, "frame": frame, "time_ms": float(t_ms), "hit_index": hit_idx})
 
-    # Simulate playback stepping at 60Hz tick * speed multiplier (0.25x, 1x, 2x)
+    # Simulate playback stepping at exact rational 60Hz tick * speed multiplier (0.25x, 1x, 2x)
     speed_results: dict[str, dict[str, Any]] = {}
-    tick_ms = 1000.0 / 60.0
+    tick_q = Fraction(1000, 60)
+    clip_q = to_exact_fraction(clip_ms, field_name="duration_ms", allow_zero=True, allow_negative=False)
+    fps_q = to_exact_fraction(fps, field_name="fps", allow_zero=False, allow_negative=False)
+    exact_markers: list[tuple[int, str, int, Fraction]] = []
+    for mi, m in enumerate(normalized_markers):
+        tm_q = to_exact_fraction(m["time_ms"], field_name=f"event.{m['name']}.time_ms", allow_zero=True, allow_negative=False)
+        f_exact = (Fraction(int(m["frame"]), 1) * Fraction(1000, 1)) / fps_q
+        if abs(tm_q - f_exact) <= Fraction(1, 1000):
+            tm_q = f_exact
+        if tm_q > clip_q:
+            tm_q = clip_q
+        exact_markers.append((mi, m["name"], int(m["frame"]), tm_q))
+
     for spd in speeds:
         spd_key = f"{spd:g}x"
-        step = tick_ms * float(spd)
+        spd_q = to_exact_fraction(spd, field_name="speed", allow_zero=False, allow_negative=False)
+        step_q = tick_q * spd_q
         crossed: list[tuple[str, int]] = []
-        t_prev = -1e-6
-        t_curr = 0.0
-        while t_prev < clip_ms + 1e-6:
-            t_next = min(clip_ms + 1e-6, t_curr + step)
-            for m in normalized_markers:
-                if (t_prev + 1e-9) < m["time_ms"] <= (t_curr + 1e-9):
-                    crossed.append((m["name"], m["frame"]))
-            if t_curr >= clip_ms:
+        fired: set[int] = set()
+        t_prev = Fraction(-1, 1)
+        t_curr = Fraction(0, 1)
+        while True:
+            t_eff = min(t_curr, clip_q)
+            for mi, m_name, m_frame, m_tq in exact_markers:
+                if mi not in fired and t_prev < m_tq <= t_eff:
+                    fired.add(mi)
+                    crossed.append((m_name, m_frame))
+            if t_curr >= clip_q:
                 break
             t_prev = t_curr
-            t_curr = t_next
+            t_curr = min(clip_q, t_curr + step_q) if t_curr + step_q > clip_q and t_curr < clip_q else t_curr + step_q
 
         expected_pairs = sorted((m["name"], m["frame"]) for m in normalized_markers)
         actual_pairs = sorted(crossed)
@@ -395,10 +416,20 @@ def _normalize_skill_spec(
 
     anchors_in = raw.get("anchors") or {}
     off = anchors_in.get("offset", [0, 0])
-    anchors = {
+    anchors: dict[str, Any] = {
         "origin": str(anchors_in.get("origin", "hand_weapon")),
         "offset": [float(off[0]), float(off[1])],
     }
+    if anchors_in.get("coordinate_space") is not None:
+        cs = str(anchors_in["coordinate_space"]).strip().lower()
+        if cs not in SUPPORTED_COORDINATE_SPACES:
+            raise FactoryError("VFX_ANCHOR_UNRESOLVED", f"skill '{sid}' anchors.coordinate_space invalid: {cs!r}")
+        anchors["coordinate_space"] = cs
+    if isinstance(anchors_in.get("points"), dict):
+        anchors["points"] = dict(anchors_in["points"])
+    for extra_k, extra_v in anchors_in.items():
+        if extra_k not in ("origin", "offset", "coordinate_space", "points"):
+            anchors[extra_k] = extra_v
 
     telegraph = None
     if raw.get("telegraph") is not None:
@@ -459,6 +490,37 @@ def _normalize_skill_spec(
             vl_entry["anchor"] = str(vl["anchor"])
         if vl.get("role") is not None:
             vl_entry["role"] = str(vl["role"])
+        if vl.get("instance_id") is not None:
+            vl_entry["instance_id"] = str(vl["instance_id"])
+        if vl.get("hold") is not None:
+            vl_entry["hold"] = bool(vl["hold"])
+        if vl.get("anchor_point") is not None:
+            vl_entry["anchor_point"] = vl["anchor_point"]
+        if vl.get("coordinate_space") is not None:
+            cs_vl = str(vl["coordinate_space"]).strip().lower()
+            if cs_vl not in SUPPORTED_COORDINATE_SPACES:
+                raise FactoryError("VFX_ANCHOR_UNRESOLVED", f"skill '{sid}' vfx_layer '{eff_id}' invalid coordinate_space {cs_vl!r}")
+            vl_entry["coordinate_space"] = cs_vl
+        if vl.get("vfx_scale") is not None:
+            vs = float(vl["vfx_scale"])
+            if not math.isfinite(vs) or vs <= 0.0:
+                raise FactoryError("INVALID_TRANSFORM_CONTRACT", f"skill '{sid}' vfx_layer '{eff_id}' vfx_scale must be finite > 0")
+            vl_entry["vfx_scale"] = vs
+        if vl.get("vfx_pivot") is not None:
+            vp = vl["vfx_pivot"]
+            if not isinstance(vp, (list, tuple)) or len(vp) != 2 or not all(math.isfinite(float(x)) for x in vp):
+                raise FactoryError("INVALID_TRANSFORM_CONTRACT", f"skill '{sid}' vfx_layer '{eff_id}' vfx_pivot must be [x, y]")
+            vl_entry["vfx_pivot"] = [float(vp[0]), float(vp[1])]
+        if vl.get("local_offset") is not None:
+            lo = vl["local_offset"]
+            if not isinstance(lo, (list, tuple)) or len(lo) != 2 or not all(math.isfinite(float(x)) for x in lo):
+                raise FactoryError("INVALID_TRANSFORM_CONTRACT", f"skill '{sid}' vfx_layer '{eff_id}' local_offset must be [dx, dy]")
+            vl_entry["local_offset"] = [float(lo[0]), float(lo[1])]
+        if vl.get("world_offset") is not None:
+            wo = vl["world_offset"]
+            if not isinstance(wo, (list, tuple)) or len(wo) != 2 or not all(math.isfinite(float(x)) for x in wo):
+                raise FactoryError("INVALID_TRANSFORM_CONTRACT", f"skill '{sid}' vfx_layer '{eff_id}' world_offset must be [dx, dy]")
+            vl_entry["world_offset"] = [float(wo[0]), float(wo[1])]
         vfx_layers.append(vl_entry)
 
     uses_vfx: list[str] = []
@@ -490,7 +552,7 @@ def _normalize_skill_spec(
         "notes": str(gh_in.get("notes", "Descriptive non-authoritative hint only.")),
     }
 
-    return {
+    out_spec: dict[str, Any] = {
         "schema_version": SKILL_SET_SCHEMA_VERSION,
         "skill_id": sid,
         "revision": rev,
@@ -528,6 +590,17 @@ def _normalize_skill_spec(
         "status": str(raw.get("status", "DESIGNED")),
         "spec_path": f"skills/{sid}/{rev}/skill.json",
     }
+    if isinstance(raw.get("executable_timing"), dict):
+        out_spec["executable_timing"] = dict(raw["executable_timing"])
+    if isinstance(raw.get("design_intent_timing"), dict):
+        dit = dict(raw["design_intent_timing"])
+        dit["authoritative"] = False
+        out_spec["design_intent_timing"] = dit
+    if isinstance(raw.get("body_transform"), dict):
+        out_spec["body_transform"] = dict(raw["body_transform"])
+    if isinstance(raw.get("anchor_definitions"), dict):
+        out_spec["anchor_definitions"] = dict(raw["anchor_definitions"])
+    return out_spec
 
 
 def propose_skill_set(
