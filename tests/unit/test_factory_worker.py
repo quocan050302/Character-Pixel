@@ -72,7 +72,7 @@ def test_queue_lock_reaps_stale_lock(tmp_path: Path) -> None:
     root = tmp_path / "projects"
     lock_file = root / ".worker_queue" / "queue.lock"
     lock_file.parent.mkdir(parents=True, exist_ok=True)
-    lock_file.write_text('{"pid":99999}', encoding="utf-8")
+    lock_file.write_text('{"pid":99999,"token":"stale"}', encoding="utf-8")
     old = time.time() - 120.0
     os.utime(lock_file, (old, old))
     with _QueueLock(root, timeout_seconds=1.0, stale_lock_seconds=10.0):
@@ -94,6 +94,11 @@ def test_worker_full_lifecycle_claim_generate_complete_qc(tmp_path: Path) -> Non
     assert dry_claim["claimed"] is False
     assert dry_claim["would_claim_job_id"] == job["job_id"]
 
+    # Unclaimed complete MUST fail closed with JOB_NOT_CLAIMED
+    with pytest.raises(FactoryError) as e_unclm:
+        worker_complete(root, job["job_id"], sheet, worker_id="w1", now_epoch=1000.0)
+    assert e_unclm.value.code == "JOB_NOT_CLAIMED"
+
     # Real claim
     claim = worker_claim(root, worker_id="w1", lease_seconds=60, now_epoch=1000.0)
     assert claim["claimed"] is True
@@ -104,8 +109,21 @@ def test_worker_full_lifecycle_claim_generate_complete_qc(tmp_path: Path) -> Non
     claim2 = worker_claim(root, worker_id="w2", now_epoch=1005.0)
     assert claim2["claimed"] is False
 
+    # Missing lease_token MUST fail closed on mark_generating, fail, and complete
+    with pytest.raises(FactoryError) as e_req_gen:
+        worker_mark_generating(root, job["job_id"], worker_id="w1", lease_token=None, now_epoch=1006.0)
+    assert e_req_gen.value.code == "LEASE_TOKEN_REQUIRED"
+
     gen = worker_mark_generating(root, job["job_id"], worker_id="w1", lease_token=token, now_epoch=1006.0)
     assert gen["job"]["worker_status"] == "generating"
+
+    with pytest.raises(FactoryError) as e_req_fail:
+        worker_fail(root, job["job_id"], "503", worker_id="w1", lease_token=None, now_epoch=1008.0)
+    assert e_req_fail.value.code == "LEASE_TOKEN_REQUIRED"
+
+    with pytest.raises(FactoryError) as e_req_cmp:
+        worker_complete(root, job["job_id"], sheet, worker_id="w1", lease_token=None, now_epoch=1010.0)
+    assert e_req_cmp.value.code == "LEASE_TOKEN_REQUIRED"
 
     # Wrong worker/token rejected
     with pytest.raises(FactoryError) as e_own:
@@ -137,12 +155,14 @@ def test_worker_full_lifecycle_claim_generate_complete_qc(tmp_path: Path) -> Non
 def test_worker_complete_rejects_stale_identity_and_symlink(tmp_path: Path) -> None:
     root, job = _setup_project_with_job(tmp_path, cid="stale_worker")
     sheet = _make_sheet(tmp_path / "idle.png", rows=2, cols=3, cell=48)
+    claim = worker_claim(root, worker_id="w1", job_id=job["job_id"])
+    token = claim["lease_token"]
 
     # Register canonical rev_002 -> job targeting rev_001 must fail closed!
     can2 = _make_sheet(tmp_path / "can2.png", rows=1, cols=1, cell=64, shift=3)
     register_canonical_candidate(root, "stale_worker", can2)
     with pytest.raises(FactoryError) as exc_stale:
-        worker_complete(root, job["job_id"], sheet, worker_id="w1")
+        worker_complete(root, job["job_id"], sheet, worker_id="w1", lease_token=token)
     assert exc_stale.value.code == "STALE_IDENTITY_LOCK"
 
     # Symlink rejection (when OS permits symlink creation)
@@ -152,7 +172,7 @@ def test_worker_complete_rejects_stale_identity_and_symlink(tmp_path: Path) -> N
     except OSError:
         pytest.skip("OS does not permit creating symlinks without elevated privilege")
     with pytest.raises(FactoryError) as exc_sym:
-        worker_complete(root, job["job_id"], link, worker_id="w1")
+        worker_complete(root, job["job_id"], link, worker_id="w1", lease_token=token)
     assert exc_sym.value.code == "SYMLINK_REJECTED"
 
 

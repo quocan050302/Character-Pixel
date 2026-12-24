@@ -30,7 +30,7 @@ WORKER_PROTOCOL_VERSION = "1.0.0"
 WORKER_QUEUE_SCHEMA_VERSION = "1.0.0"
 
 DEFAULT_LEASE_SECONDS = 300
-DEFAULT_STALE_LOCK_SECONDS = 30.0
+DEFAULT_STALE_LOCK_SECONDS = 300.0
 DEFAULT_BACKOFF_BASE_SECONDS = 2.0
 DEFAULT_BACKOFF_MAX_SECONDS = 60.0
 
@@ -90,7 +90,7 @@ def _lock_path(projects_root: Path) -> Path:
 
 
 class _QueueLock:
-    """Cross-OS atomic file lock using O_CREAT | O_EXCL (works on Windows NTFS and macOS POSIX)."""
+    """Cross-OS atomic file lock using O_CREAT | O_EXCL with owner token verification."""
 
     def __init__(
         self,
@@ -104,6 +104,7 @@ class _QueueLock:
         self._timeout = float(timeout_seconds)
         self._stale = float(stale_lock_seconds)
         self._acquired = False
+        self._token = f"{os.getpid()}:{time.time_ns()}"
 
     def __enter__(self) -> "_QueueLock":
         self._qdir.mkdir(parents=True, exist_ok=True)
@@ -112,19 +113,23 @@ class _QueueLock:
             try:
                 fd = os.open(str(self._lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
                 try:
-                    payload = json.dumps({"pid": os.getpid(), "ts": time.time()}).encode("utf-8")
+                    payload = json.dumps({"pid": os.getpid(), "ts": time.time(), "token": self._token}).encode("utf-8")
                     os.write(fd, payload)
                 finally:
                     os.close(fd)
                 self._acquired = True
                 return self
             except FileExistsError:
-                # Reap genuinely stale crashed lock files
+                # Reap genuinely stale crashed lock files only if unchanged
                 try:
-                    age = time.time() - self._lock.stat().st_mtime
+                    st_before = self._lock.stat()
+                    age = time.time() - st_before.st_mtime
                     if age > self._stale:
-                        self._lock.unlink(missing_ok=True)
-                        continue
+                        raw_before = self._lock.read_bytes()
+                        st_check = self._lock.stat()
+                        if st_check.st_mtime == st_before.st_mtime and self._lock.read_bytes() == raw_before:
+                            self._lock.unlink(missing_ok=True)
+                            continue
                 except OSError:
                     pass
                 if time.monotonic() >= deadline:
@@ -137,8 +142,11 @@ class _QueueLock:
     def __exit__(self, exc_type, exc, tb) -> None:
         if self._acquired:
             try:
-                self._lock.unlink(missing_ok=True)
-            except OSError:
+                if self._lock.is_file():
+                    data = json.loads(self._lock.read_text(encoding="utf-8"))
+                    if data.get("token") == self._token:
+                        self._lock.unlink(missing_ok=True)
+            except (OSError, ValueError, json.JSONDecodeError):
                 pass
             self._acquired = False
 
@@ -489,7 +497,9 @@ def worker_mark_generating(
             )
         if entry.get("worker_id") != worker_id.strip():
             raise FactoryError("LEASE_OWNER_MISMATCH", f"Job '{job_id}' is claimed by '{entry.get('worker_id')}'")
-        if lease_token is not None and entry.get("lease_token") != lease_token:
+        if not lease_token:
+            raise FactoryError("LEASE_TOKEN_REQUIRED", f"lease_token is required for job '{job_id}'")
+        if entry.get("lease_token") != lease_token:
             raise FactoryError("LEASE_TOKEN_MISMATCH", f"Invalid lease_token for job '{job_id}'")
         entry["worker_status"] = "generating"
         _append_event(entry, "GENERATING", ts, worker_id=worker_id.strip())
@@ -550,19 +560,20 @@ def worker_complete(
         cid = str(entry["character_id"])
         st_name = str(entry["state"])
 
-        if entry.get("worker_status") in ("claimed", "generating"):
-            if entry.get("worker_id") != worker_id.strip():
-                raise FactoryError("LEASE_OWNER_MISMATCH", f"Job '{job_id}' owned by '{entry.get('worker_id')}'")
-            if lease_token is not None and entry.get("lease_token") != lease_token:
-                raise FactoryError("LEASE_TOKEN_MISMATCH", f"Invalid lease_token for job '{job_id}'")
-            exp = entry.get("lease_expires_at_epoch")
-            if exp is not None and float(exp) <= ts:
-                raise FactoryError("LEASE_EXPIRED", f"Lease for job '{job_id}' has expired; reconcile first.")
-        elif entry.get("worker_status") not in ("waiting_for_worker", "pending", "failed"):
+        if entry.get("worker_status") not in ("claimed", "generating"):
             raise FactoryError(
-                "INVALID_WORKER_STATE",
-                f"Cannot complete job '{job_id}' in worker_status '{entry.get('worker_status')}'",
+                "JOB_NOT_CLAIMED" if entry.get("worker_status") in ("waiting_for_worker", "pending", "failed") else "INVALID_WORKER_STATE",
+                f"Cannot complete job '{job_id}' in worker_status '{entry.get('worker_status')}' (must claim with lease first)",
             )
+        if entry.get("worker_id") != worker_id.strip():
+            raise FactoryError("LEASE_OWNER_MISMATCH", f"Job '{job_id}' owned by '{entry.get('worker_id')}'")
+        if not lease_token:
+            raise FactoryError("LEASE_TOKEN_REQUIRED", f"lease_token is required to complete job '{job_id}'")
+        if entry.get("lease_token") != lease_token:
+            raise FactoryError("LEASE_TOKEN_MISMATCH", f"Invalid lease_token for job '{job_id}'")
+        exp = entry.get("lease_expires_at_epoch")
+        if exp is not None and float(exp) <= ts:
+            raise FactoryError("LEASE_EXPIRED", f"Lease for job '{job_id}' has expired; reconcile first.")
 
         # Strict stale-identity & canonical hash lock check
         proj = load_project(projects_root, cid)
@@ -621,37 +632,48 @@ def worker_complete(
         entry["output_path"] = receipt["output_path"]
         entry["output_sha256"] = receipt["output_sha256"]
         _append_event(entry, "IMPORTED", ts, worker_id=worker_id.strip(), detail=receipt["output_sha256"][:12])
-
-        qc_summary: dict[str, Any] | None = None
         if run_qc:
             entry["worker_status"] = "qc"
             _append_event(entry, "QC_STARTED", ts, worker_id=worker_id.strip())
-            qc_report = run_project_qc(projects_root, cid, states=[st_name])
-            st_qc = qc_report.get("states", {}).get(st_name, {})
-            qc_status = str(st_qc.get("status", "WARN"))
-            qc_summary = {
-                "status": qc_status,
-                "failure_classification": st_qc.get("failure_classification"),
-                "issues_count": len(st_qc.get("issues", [])),
-            }
-            if qc_status == "FAIL":
-                entry["worker_status"] = "repair_needed"
-                _append_event(entry, "REPAIR_NEEDED", ts, worker_id=worker_id.strip(), detail=f"qc={qc_status}")
-            else:
-                entry["worker_status"] = "review_ready"
-                _append_event(entry, "REVIEW_READY", ts, worker_id=worker_id.strip(), detail=f"qc={qc_status}")
-
         _save_queue_unlocked(projects_root, queue)
-        return {
-            "ok": True,
-            "dry_run": False,
-            "job_id": job_id,
-            "character_id": cid,
-            "state": st_name,
-            "worker_status": entry["worker_status"],
-            "receipt": receipt,
-            "qc": qc_summary,
+
+    # W2: Run potentially slow QC OUTSIDE _QueueLock so active locks are never held/reaped during QC
+    qc_summary: dict[str, Any] | None = None
+    final_status = "imported"
+    if run_qc:
+        qc_report = run_project_qc(projects_root, cid, states=[st_name])
+        st_qc = qc_report.get("states", {}).get(st_name, {})
+        qc_status = str(st_qc.get("status", "WARN"))
+        qc_summary = {
+            "status": qc_status,
+            "failure_classification": st_qc.get("failure_classification"),
+            "issues_count": len(st_qc.get("issues", [])),
         }
+        final_status = "repair_needed" if qc_status == "FAIL" else "review_ready"
+        with _QueueLock(projects_root):
+            queue = _load_queue_unlocked(projects_root)
+            q_entry = queue.get("jobs", {}).get(job_id)
+            if q_entry is not None:
+                q_entry["worker_status"] = final_status
+                _append_event(
+                    q_entry,
+                    final_status.upper(),
+                    time.time() if now_epoch is None else float(now_epoch),
+                    worker_id=worker_id.strip(),
+                    detail=f"qc={qc_status}",
+                )
+                _save_queue_unlocked(projects_root, queue)
+
+    return {
+        "ok": True,
+        "dry_run": False,
+        "job_id": job_id,
+        "character_id": cid,
+        "state": st_name,
+        "worker_status": final_status,
+        "receipt": receipt,
+        "qc": qc_summary,
+    }
 
 
 def worker_fail(
@@ -678,7 +700,9 @@ def worker_fail(
         if entry.get("worker_status") in ("claimed", "generating"):
             if entry.get("worker_id") != worker_id.strip():
                 raise FactoryError("LEASE_OWNER_MISMATCH", f"Job '{job_id}' owned by '{entry.get('worker_id')}'")
-            if lease_token is not None and entry.get("lease_token") != lease_token:
+            if not lease_token:
+                raise FactoryError("LEASE_TOKEN_REQUIRED", f"lease_token is required to fail job '{job_id}'")
+            if entry.get("lease_token") != lease_token:
                 raise FactoryError("LEASE_TOKEN_MISMATCH", f"Invalid lease_token for job '{job_id}'")
 
         attempt = int(entry.get("attempt", 1))

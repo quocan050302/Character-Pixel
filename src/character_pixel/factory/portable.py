@@ -38,23 +38,33 @@ _SECRET_KEY_RE = re.compile(r"(api[_-]?key|secret|password|auth[_-]?token|bearer
 _ABS_LOCAL_PATH_RE = re.compile(r"(file://|/[Uu]sers/[^/\s]+|/home/[^/\s]+|[A-Za-z]:\\[Uu]sers\\[^\\\s]+)")
 
 
-def _sanitize_json_value(val: Any) -> Any:
-    """Redact secret-like keys and local user home paths from exported JSON artifacts."""
+def _sanitize_json_value(val: Any) -> tuple[Any, bool]:
+    """Redact secret-like keys and local user home paths; returns (value, changed)."""
     if isinstance(val, dict):
         cleaned: dict[str, Any] = {}
+        any_changed = False
         for k, v in val.items():
             if _SECRET_KEY_RE.search(str(k)):
                 cleaned[k] = "[REDACTED]"
+                any_changed = True
             else:
-                cleaned[k] = _sanitize_json_value(v)
-        return cleaned
+                new_v, ch = _sanitize_json_value(v)
+                cleaned[k] = new_v
+                any_changed = any_changed or ch
+        return cleaned, any_changed
     if isinstance(val, list):
-        return [_sanitize_json_value(item) for item in val]
+        out_list: list[Any] = []
+        any_changed = False
+        for item in val:
+            new_item, ch = _sanitize_json_value(item)
+            out_list.append(new_item)
+            any_changed = any_changed or ch
+        return out_list, any_changed
     if isinstance(val, str):
         if _ABS_LOCAL_PATH_RE.search(val):
-            return _ABS_LOCAL_PATH_RE.sub("<REDACTED_LOCAL_PATH>", val)
-        return val
-    return val
+            return _ABS_LOCAL_PATH_RE.sub("<REDACTED_LOCAL_PATH>", val), True
+        return val, False
+    return val, False
 
 
 def _is_zip_symlink(info: zipfile.ZipInfo) -> bool:
@@ -129,13 +139,17 @@ def export_portable_bundle(
         arcname = f"project/{rel}"
         validate_safe_relpath(arcname)
         if fpath.suffix.lower() == ".json":
-            raw_text = fpath.read_text(encoding="utf-8")
+            raw_bytes = fpath.read_bytes()
             try:
-                parsed = json.loads(raw_text)
-                sanitized = _sanitize_json_value(parsed)
-                data = (json.dumps(sanitized, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
-            except json.JSONDecodeError:
-                data = fpath.read_bytes()
+                parsed = json.loads(raw_bytes.decode("utf-8"))
+                sanitized, changed = _sanitize_json_value(parsed)
+                if changed:
+                    data = (json.dumps(sanitized, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
+                else:
+                    # W3: preserve exact source bytes when no redaction occurred (hash lineage!)
+                    data = raw_bytes
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                data = raw_bytes
         else:
             data = fpath.read_bytes()
 

@@ -100,6 +100,9 @@ def test_portable_bundle_roundtrip_unicode_spaces_and_identical_rebuild(tmp_path
         import_portable_bundle(bundle_zip, dst_root, allow_overwrite=False)
     assert exc_imp_ov.value.code == "OVERWRITE_REFUSED"
 
+    # W3: clean JSON files (no redaction needed) must remain byte-for-byte identical
+    assert sha256_file(dst_root / "bundle_hero" / "project.json") == sha256_file(src_root / "bundle_hero" / "project.json")
+
     # Offline rebuild from restored project must match RGBA SHA-256 byte-for-byte!
     rebuilt = build_project(dst_root, "bundle_hero", export_previews_flag=False)
     assert rebuilt["bundle_rgba_sha256"] == orig_build["bundle_rgba_sha256"]
