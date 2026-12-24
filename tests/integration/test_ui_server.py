@@ -908,7 +908,7 @@ def test_cp052_ui_error_status_mapping_and_normalize_verify_routes(isolated_ui_s
         assert st == 403
 
         # 6. export/verify-runtime delegates and maps production_ok=False -> 422 with exact blocker_codes
-        rt_dir = projects_root / "t22_boss" / "builds" / "runtime_latest"
+        rt_dir = projects_root.resolve().parent / "outputs" / "exports" / "runtime" / "t22_boss"
         rt_dir.mkdir(parents=True, exist_ok=True)
         monkeypatch.setattr(
             factory_mod,

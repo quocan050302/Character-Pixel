@@ -3190,11 +3190,16 @@ class PreviewState:
             return payload
         return {"ok": True, "character_id": safe_cid, "mode": mode, "result": str(res), "source": source}
 
+    def _safe_export_dir(self, kind: str, safe_cid: str) -> Path:
+        """Return a default export directory guaranteed OUTSIDE projects_root (CP-05.2)."""
+        base_root = self.projects_root.resolve().parent
+        return (base_root / "outputs" / "exports" / kind / safe_cid).resolve()
+
     def export_unified(self, cid: str, body: dict[str, Any]) -> dict[str, Any]:
         safe_cid, pdir = self._project_root_check(cid)
         allow_overwrite = bool(body.get("allow_overwrite", body.get("overwrite", False)))
         mode = _parse_export_mode(body.get("mode", "preview"))
-        out_dir = (self.projects_root / safe_cid / "builds" / "unified_latest").resolve()
+        out_dir = self._safe_export_dir("unified", safe_cid)
 
         try:
             from character_pixel.factory import unified_export as uexp_mod  # type: ignore[attr-defined]
@@ -3268,7 +3273,7 @@ class PreviewState:
                 "mode": "preview",
                 "production_ok": False,
                 "blocker_codes": blockers,
-                "out_dir": _to_rel_posix(out_dir, self.projects_root),
+                "out_dir": _to_rel_posix(out_dir, self.projects_root.resolve().parent),
                 "manifest": manifest,
                 "source": "ui_fallback",
             }
@@ -3277,7 +3282,7 @@ class PreviewState:
         safe_cid, pdir = self._project_root_check(cid)
         allow_overwrite = bool(body.get("allow_overwrite", body.get("overwrite", False)))
         mode = _parse_export_mode(body.get("mode", "preview"))
-        out_dir = (self.projects_root / safe_cid / "builds" / "runtime_latest").resolve()
+        out_dir = self._safe_export_dir("runtime", safe_cid)
 
         try:
             exp_fn = None
@@ -3353,7 +3358,7 @@ class PreviewState:
                 "mode": "preview",
                 "production_ok": False,
                 "blocker_codes": blockers,
-                "out_dir": _to_rel_posix(out_dir, self.projects_root),
+                "out_dir": _to_rel_posix(out_dir, self.projects_root.resolve().parent),
                 "manifest": manifest,
                 "source": "ui_fallback",
             }
@@ -3495,7 +3500,7 @@ class PreviewState:
         raw_target = body.get("runtime_path") or body.get("path")
         if raw_target is not None and str(raw_target).strip():
             raw_str = str(raw_target).strip()
-            allowed_rt_roots = [self.projects_root, self.project_root / "outputs"]
+            allowed_rt_roots = [self.projects_root.resolve().parent / "outputs", self.projects_root, self.project_root / "outputs"]
             decoded = urllib.parse.unquote(raw_str)
             if not decoded or "\x00" in decoded or "\\" in decoded or re.match(r"^[A-Za-z]:", decoded):
                 raise PathSecurityError("Invalid runtime path syntax.")
@@ -3514,7 +3519,7 @@ class PreviewState:
             if target_path is None:
                 raise FileNotFoundError(f"Runtime package not found: {clean_rel}")
         else:
-            target_path = (self.projects_root / safe_cid / "builds" / "runtime_latest").resolve()
+            target_path = self._safe_export_dir("runtime", safe_cid)
             if not target_path.exists():
                 raise FileNotFoundError(f"Runtime package not found for '{safe_cid}' (export runtime first).")
 
