@@ -27,4 +27,4 @@ Write-Host "[4/4] export --target roblox"
 & $py -m character_pixel export outputs/smoke/manifest.json --target roblox --output-dir outputs/smoke/roblox
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-Write-Host "Smoke checks passed."
+Write-Host "Smoke checks passed. Preview with: $py -m character_pixel preview outputs/smoke --open"
