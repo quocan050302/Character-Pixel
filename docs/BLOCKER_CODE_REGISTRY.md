@@ -45,6 +45,7 @@ Canonical reference for strict production validation blockers, safe-export prote
 | `RUNTIME_REF_UNRESOLVED` | `runtime` | Runtime manifest, skill, VFX layer, or phase entry references an asset path that cannot be resolved inside the extracted minimal runtime package. |
 | `OPAQUE_KEY_FLOOD` | `vfx` / `phase` / `composite` | Normalized sprite frame or composite still contains excessive opaque chroma-key pixels (e.g. raw `#00FF00` background leaked into runtime). |
 | `RAW_JPEG_IN_RUNTIME` | `runtime` | Minimal runtime package contains raw `.jpg`/`.jpeg` animation assets instead of normalized transparent RGBA `.png` atlases (`RAW_JPEG_ANIMATION_ASSETS_IN_RUNTIME == 0` required in production). |
+| `CORRUPT_RUNTIME_IMAGE` | `runtime` | Image file inside a runtime package is truncated, corrupted, or unreadable by Pillow (distinct from `RAW_JPEG_IN_RUNTIME`, which counts non-PNG formats). |
 | `PHASE_CLIPS_INCOMPLETE` | `phase` | Boss phase lacks required normalized Phase 2 combat clips (`idle`, `attack`, `cast`, `ultimate`, `hit`, `defeat` minimum) or normalized appearance/transition RGBA sheets. |
 | `PORTFOLIO_INCOMPLETE` | `character` / `export` | Production export does not satisfy the full required character animation/skill portfolio (e.g., a 4-state synthetic fixture cannot pass a 9-state full portfolio check). |
 | `AUTHORING_REF_IN_RUNTIME` | `runtime` | Runtime manifest or graph retains dangling authoring/source paths instead of package-internal normalized PNG atlas paths. |
