@@ -482,12 +482,6 @@
       "status": "EXCLUDE",
       "category": "local_caches_secrets",
       "notes": "Local OS/Python caches, virtual environments, and secrets"
-    },
-    {
-      "path": "assets/raw/gate_warden_{run,cast,ultimate,victory,awaken}.png",
-      "status": "RECONSTRUCT",
-      "category": "missing_states",
-      "notes": "42 remaining frames (5 of 9 contract states) not authored in POC-03"
     }
   ]
 }

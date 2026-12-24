@@ -64,8 +64,11 @@ def test_crlf_json_config_loads(tmp_path: Path) -> None:
 def test_relative_safe_posix_paths_only() -> None:
     golden_manifest = REPO_ROOT / "assets" / "approved" / "gate_warden" / "manifest.json"
     data = json.loads(golden_manifest.read_text(encoding="utf-8"))
-    for page in data.get("pages", []):
-        rel = page.get("file", "")
+    pages = data.get("pages", [])
+    assert pages, "Expected at least one page in golden manifest"
+    for page in pages:
+        rel = page.get("path") or page.get("file", "")
+        assert rel, f"Empty page path in manifest: {page}"
         assert "\\" not in rel, f"Backslash path in manifest: {rel}"
         assert not rel.startswith("/"), f"Absolute POSIX path in manifest: {rel}"
         assert ".." not in rel.split("/"), f"Parent traversal in manifest: {rel}"

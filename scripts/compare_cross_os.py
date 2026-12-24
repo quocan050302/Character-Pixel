@@ -35,23 +35,31 @@ def decode_rgba_sha256(png_path: Path) -> tuple[str, list[int]]:
 def canonical_manifest_subset(manifest: dict[str, Any]) -> dict[str, Any]:
     """Return semantic manifest fields that must match identically across OS/Python."""
     states = manifest.get("states", {})
-    rects: dict[str, list[dict[str, Any]]] = {}
+    rects: dict[str, Any] = {}
     for state_name in sorted(states.keys()):
-        frames = states[state_name].get("frames", [])
-        rects[state_name] = [
-            {
-                "index": f.get("index"),
-                "page": f.get("page"),
-                "rect": f.get("rect"),
-                "duration_ms": f.get("duration_ms"),
-            }
-            if isinstance(f, dict)
-            else f
-            for f in frames
-        ]
+        st = states[state_name]
+        frames = st.get("frames", [])
+        rects[state_name] = {
+            "fps": st.get("fps"),
+            "loop": st.get("loop"),
+            "hold": st.get("hold"),
+            "events": st.get("events"),
+            "frames": [
+                {
+                    "index": f.get("index"),
+                    "page": f.get("page"),
+                    "rect": f.get("rect"),
+                    "duration_ms": f.get("duration_ms"),
+                }
+                if isinstance(f, dict)
+                else f
+                for f in frames
+            ],
+        }
     return {
         "schema_version": manifest.get("schema_version"),
         "id": manifest.get("id") or manifest.get("character_id"),
+        "tier": manifest.get("tier"),
         "cell": manifest.get("cell") or manifest.get("cell_size"),
         "pivot": manifest.get("pivot"),
         "pages": [
@@ -103,10 +111,13 @@ def dump_hashes(bundle_dir: Path, out_json: Path) -> int:
     return 0
 
 
-def compare_evidence(evidence_root: Path, report_path: Path | None) -> int:
+def compare_evidence(evidence_root: Path, report_path: Path | None, min_jobs: int = 2) -> int:
     hash_files = sorted(evidence_root.rglob("atlas_pixel_hashes.json"))
-    if len(hash_files) < 2:
-        print(f"ERROR: expected >= 2 atlas_pixel_hashes.json files under {evidence_root}, found {len(hash_files)}", file=sys.stderr)
+    if len(hash_files) < min_jobs:
+        print(
+            f"ERROR: expected >= {min_jobs} atlas_pixel_hashes.json files under {evidence_root}, found {len(hash_files)}",
+            file=sys.stderr,
+        )
         return 1
 
     baseline_path = hash_files[0]
@@ -182,12 +193,13 @@ def main() -> int:
     parser.add_argument("--dump-hashes", nargs=2, metavar=("BUNDLE_DIR", "OUT_JSON"))
     parser.add_argument("--compare", metavar="EVIDENCE_ROOT")
     parser.add_argument("--report", metavar="REPORT_JSON")
+    parser.add_argument("--min-jobs", type=int, default=2, help="Minimum number of job artifacts required")
     args = parser.parse_args()
 
     if args.dump_hashes:
         return dump_hashes(Path(args.dump_hashes[0]), Path(args.dump_hashes[1]))
     if args.compare:
-        return compare_evidence(Path(args.compare), Path(args.report) if args.report else None)
+        return compare_evidence(Path(args.compare), Path(args.report) if args.report else None, min_jobs=args.min_jobs)
 
     parser.error("Specify either --dump-hashes or --compare")
     return 2

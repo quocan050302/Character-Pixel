@@ -1,5 +1,5 @@
 # Locked runtime + dev dependency set for Character-Pixel.
-# Cross-platform prebuilt wheels for Python 3.11, 3.12, and 3.13 (macOS & Windows)
+# Cross-platform prebuilt wheels for Python 3.11 and 3.12 (macOS & Windows)
 # with zero OS-specific or GPU/CUDA dependencies.
 iniconfig==2.3.1
 numpy==2.2.6; python_version < "3.12"
