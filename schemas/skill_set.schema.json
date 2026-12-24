@@ -96,7 +96,24 @@
             "properties": {
               "body_state": { "type": ["string", "null"] },
               "raw_rev": { "type": ["string", "null"] },
-              "animation_ref": { "type": ["string", "null"] }
+              "animation_ref": { "type": ["string", "null"] },
+              "body_clip_ref": { "type": ["string", "null"] },
+              "body_clip_qa_path": { "type": ["string", "null"] },
+              "body_clip_source_path": { "type": ["string", "null"] },
+              "body_clip_grid": {
+                "type": ["array", "null"],
+                "minItems": 2,
+                "maxItems": 2,
+                "items": { "type": "integer", "minimum": 1 }
+              },
+              "phase_body_clips": {
+                "type": "object",
+                "additionalProperties": { "type": "string" }
+              },
+              "phase_clip_map": {
+                "type": "object",
+                "additionalProperties": { "type": "string" }
+              }
             }
           },
           "event_markers": {
@@ -157,15 +174,32 @@
               "properties": {
                 "effect_id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
                 "layer": { "type": "string" },
+                "layer_order": { "type": "string", "enum": ["front", "behind"] },
                 "offset": {
                   "type": "array",
                   "minItems": 2,
                   "maxItems": 2,
                   "items": { "type": "number" }
                 },
-                "start_ms": { "type": "number", "minimum": 0 }
+                "start_ms": { "type": "number", "minimum": 0 },
+                "start_offset_ms": { "type": "number", "minimum": 0 },
+                "fps": { "type": "number", "exclusiveMinimum": 0 },
+                "loop": { "type": "boolean" },
+                "anchor": { "type": "string" },
+                "role": { "type": "string" }
               }
             }
+          },
+          "uses_vfx": {
+            "type": "array",
+            "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+          },
+          "body_only_skill": { "type": "boolean" },
+          "vfx_applicable": { "type": "boolean" },
+          "vfx_not_applicable": { "type": "boolean" },
+          "phase_clip_map": {
+            "type": "object",
+            "additionalProperties": { "type": "string" }
           },
           "gameplay_hints": {
             "type": "object",

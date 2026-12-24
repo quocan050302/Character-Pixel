@@ -332,9 +332,13 @@ def resolve_phase_art_status(
         raw_jpeg_refs.append(f"transition_animation_ref:{trans_anim.strip()}")
 
     # Determine if this phase is a base form (shares main build clips) vs alternate form (requires own Phase 2+ clips)
-    is_base_phase = (int(phase_rec.get("order", 0)) == 0 or pid == "phase_1") and not (
+    is_base_order = int(phase_rec.get("order", 0)) == 0 or pid == "phase_1"
+    is_base_phase = is_base_order and not (
         appearance or norm_app_rel or trans_anim or norm_trans_rel or combat_clips
     )
+    if is_base_order and not trans_anim and not norm_trans_rel:
+        # Starting boss phase has no preceding phase to transition from
+        transition_normalized = True
 
     verified_combat_clips: list[str] = []
     missing_combat_clips: list[str] = []

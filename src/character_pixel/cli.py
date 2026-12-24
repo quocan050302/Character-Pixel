@@ -51,9 +51,11 @@ from character_pixel.factory import (
     migrate_legacy_config,
     normalize_component_sheet,
     normalize_phase_sheet,
+    normalize_skill_body_sheet,
     pause_batch,
     plan_targeted_repair,
     propose_skill_set,
+    render_runtime_skill_previews,
     register_canonical_candidate,
     reconcile_unknown_job,
     resume_batch,
@@ -973,6 +975,32 @@ def _cmd_factory_skill_validate(args: argparse.Namespace) -> int:
     return 0 if res["ok"] else 1
 
 
+def _cmd_factory_skill_normalize(args: argparse.Namespace) -> int:
+    res = normalize_skill_body_sheet(
+        Path(args.projects_root),
+        args.character_id,
+        args.skill_id,
+        source_path=args.source,
+        grid=args.grid,
+        fps=args.fps,
+        key_color=args.key_color,
+        tolerance=args.tolerance,
+        chroma_margin=args.chroma_margin,
+        loop=args.loop,
+        hold=args.hold,
+        phase_id=args.phase_id,
+        allow_empty_frames=args.allow_empty_frames,
+        check_key_conflict=not args.no_key_conflict_check,
+    )
+    lines = [
+        f"Normalized skill body '{res['skill_id']}' for '{args.character_id}': "
+        f"qa={res['qa_status']} frames={res['frame_count']} grid={res['grid']} "
+        f"opaque_key_max={res['opaque_key_ratio_max']} roundtrip={res['atlas_roundtrip_ok']}"
+    ]
+    _emit(res, args.json, lines)
+    return 0 if res["ok"] else 1
+
+
 def _cmd_factory_vfx_add(args: argparse.Namespace) -> int:
     spec = _load_spec_arg(args.spec)
     sheet = Path(args.sheet) if args.sheet else None
@@ -1166,8 +1194,30 @@ def _cmd_factory_verify_runtime(args: argparse.Namespace) -> int:
     lines = [
         f"Runtime-only verify {'PASS' if res['ok'] else 'FAIL'} for '{res.get('character_id')}': "
         f"raw_jpeg={res['raw_jpeg_count']} key_max={res['opaque_key_ratio_max']} "
-        f"skills={res['skills_checked']} fx={res['effects_checked']} phases={res['phases_checked']} "
-        f"composites={res['composites_checked']}{btxt}"
+        f"skills={res['skills_rendered']}/{res['skills_expected']} "
+        f"phase_vars={res['phase_variants_rendered']}/{res['phase_variants_expected']} "
+        f"layers={res['layers_rendered']}/{res['layers_expected']} "
+        f"samples={res['timeline_samples_rendered']}/{res['timeline_samples_expected']} "
+        f"composites={res['composites_checked']} events={res['events_checked']}{btxt}"
+    ]
+    _emit(res, args.json, lines)
+    return 0 if res["ok"] else 1
+
+
+def _cmd_factory_render_runtime_previews(args: argparse.Namespace) -> int:
+    res = render_runtime_skill_previews(
+        Path(args.runtime_path),
+        Path(args.output_dir),
+        max_opaque_key_ratio=args.max_opaque_key_ratio,
+    )
+    cov = res.get("coverage") or {}
+    blockers = res.get("blocker_codes") or []
+    btxt = f" blockers={','.join(blockers)}" if blockers else ""
+    lines = [
+        f"Runtime previews {'PASS' if res['ok'] else 'FAIL'} for '{res.get('character_id')}' "
+        f"-> {args.output_dir}: gifs={res['gif_count']} "
+        f"skills={cov.get('skills_rendered', 0)}/{cov.get('skills_expected', 0)} "
+        f"composites={cov.get('composites_checked', 0)}{btxt}"
     ]
     _emit(res, args.json, lines)
     return 0 if res["ok"] else 1
@@ -1741,6 +1791,24 @@ def build_parser() -> argparse.ArgumentParser:
     ps_val.add_argument("--json", action="store_true")
     ps_val.set_defaults(func=_cmd_factory_skill_validate)
 
+    ps_nrm = sk_sub.add_parser("normalize", help="Normalize a dedicated skill body sheet into a clean RGBA PNG atlas")
+    ps_nrm.add_argument("character_id")
+    ps_nrm.add_argument("--projects-root", default="projects")
+    ps_nrm.add_argument("--skill-id", required=True)
+    ps_nrm.add_argument("--source", required=True, help="Relative path inside project dir (or explicit file path)")
+    ps_nrm.add_argument("--grid", required=True, help="Explicit grid ROWSxCOLS (e.g. 2x3, 1x4, 2x4)")
+    ps_nrm.add_argument("--fps", type=float)
+    ps_nrm.add_argument("--phase-id", help="Optional phase_id to store as phase_body_clips[phase_id]")
+    ps_nrm.add_argument("--key-color")
+    ps_nrm.add_argument("--tolerance", type=int, default=72)
+    ps_nrm.add_argument("--chroma-margin", type=int, default=45)
+    ps_nrm.add_argument("--loop", action="store_true")
+    ps_nrm.add_argument("--hold", action="store_true")
+    ps_nrm.add_argument("--allow-empty-frames", action="store_true")
+    ps_nrm.add_argument("--no-key-conflict-check", action="store_true")
+    ps_nrm.add_argument("--json", action="store_true")
+    ps_nrm.set_defaults(func=_cmd_factory_skill_normalize)
+
     # factory vfx (CP-05 R5+R6)
     pf_vfx = fac_sub.add_parser("vfx", help="First-class VFX/projectile/telegraph/impact registry & composer")
     vfx_sub = pf_vfx.add_subparsers(dest="vfx_command", required=True)
@@ -1855,12 +1923,20 @@ def build_parser() -> argparse.ArgumentParser:
     pf_run.add_argument("--json", action="store_true")
     pf_run.set_defaults(func=_cmd_factory_export_runtime)
 
-    # factory verify-runtime (CP-05.2 R6+R7 isolated runtime-only playback verifier)
+    # factory verify-runtime (CP-05.2.1 isolated full-timeline runtime-only playback verifier)
     pf_vrun = fac_sub.add_parser("verify-runtime", help="Verify isolated runtime-only package (.zip or dir) with zero authoring access")
     pf_vrun.add_argument("runtime_path", help="Path to minimal runtime .zip or extracted directory")
     pf_vrun.add_argument("--max-opaque-key-ratio", type=float, default=0.02)
     pf_vrun.add_argument("--json", action="store_true")
     pf_vrun.set_defaults(func=_cmd_factory_verify_runtime)
+
+    # factory render-runtime-previews (CP-05.2.1 full-timeline GIF renderer from runtime package only)
+    pf_rrp = fac_sub.add_parser("render-runtime-previews", help="Render full-timeline body/effect/composite GIFs from runtime package only")
+    pf_rrp.add_argument("runtime_path", help="Path to minimal runtime .zip or extracted directory")
+    pf_rrp.add_argument("-o", "--output-dir", required=True, help="Output directory for GIFs and preview_ledger.json")
+    pf_rrp.add_argument("--max-opaque-key-ratio", type=float, default=0.02)
+    pf_rrp.add_argument("--json", action="store_true")
+    pf_rrp.set_defaults(func=_cmd_factory_render_runtime_previews)
 
     return parser
 

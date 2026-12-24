@@ -119,6 +119,7 @@ from character_pixel.factory.security import (
 from character_pixel.factory.runtime_export import (
     RUNTIME_EXPORT_SCHEMA_VERSION,
     export_minimal_runtime_package,
+    render_runtime_skill_previews,
     verify_runtime_only_playback,
 )
 from character_pixel.factory.skills import (
@@ -130,6 +131,7 @@ from character_pixel.factory.skills import (
     check_event_marker_crossings,
     list_skills,
     load_skill_set,
+    normalize_skill_body_sheet,
     propose_skill_set,
     reconcile_skill_registry,
     remove_skill,
@@ -319,6 +321,7 @@ __all__ = [
     "normalize_component_sheet",
     "normalize_phase_sheet",
     "normalize_sheet_to_rgba_atlas",
+    "normalize_skill_body_sheet",
     "package_vfx_atlas",
     "parse_grid_spec",
     "pause_batch",
@@ -334,6 +337,7 @@ __all__ = [
     "remove_skill",
     "remove_vfx_component",
     "render_revision_comparison",
+    "render_runtime_skill_previews",
     "render_state_prompt",
     "render_telegraph_debug_overlay",
     "resolve_role_choreography",
