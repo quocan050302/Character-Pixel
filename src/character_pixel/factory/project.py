@@ -510,15 +510,18 @@ def migrate_legacy_config(
             src_sheet = cfg.base_dir / st.source
             if not src_sheet.is_file():
                 continue
+            src_info = validate_image_file(src_sheet)
+            src_ext = src_info["format"].lower().replace("jpeg", "jpg")
             dest_dir = resolve_safe_path(pdir, f"raw/{st.name}/rev_001")
             dest_dir.mkdir(parents=True, exist_ok=True)
-            dest_sheet = resolve_safe_path(pdir, f"raw/{st.name}/rev_001/sheet.png")
+            dest_sheet = resolve_safe_path(pdir, f"raw/{st.name}/rev_001/sheet.{src_ext}")
             shutil.copy2(src_sheet, dest_sheet)
             digest = sha256_file(dest_sheet)
             raw_revs.setdefault(st.name, {})["rev_001"] = {
                 "revision": "rev_001",
                 "path": to_relative_posix(dest_sheet, pdir),
                 "sha256": digest,
+                "format": src_info["format"],
                 "grid": f"{st.rows}x{st.cols}",
                 "frames": st.expected_frames,
                 "fps": st.fps,

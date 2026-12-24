@@ -220,15 +220,42 @@ def dispatch_state_job(
             f"Canonical file hash drifted ({actual_canon_hash[:12]} != {canonical_hash[:12]}); rebuild identity lock.",
         )
 
+    # (a) Enforce identity lock matches active project canonical revision
+    active_canon_rev = proj.get("current_canonical_rev")
+    if active_canon_rev and canonical_rev != active_canon_rev:
+        raise FactoryError(
+            "STALE_IDENTITY_LOCK",
+            (
+                f"identity.json is locked to canonical '{canonical_rev}', but project active "
+                f"canonical revision is '{active_canon_rev}'. Rebuild identity lock before generating."
+            ),
+        )
+
     existing_raw_revs = list(proj.get("revisions", {}).get("raw", {}).get(state_name, {}).keys())
     raw_root = resolve_safe_path(pdir, f"raw/{state_name}")
     if raw_root.is_dir():
         for entry in raw_root.iterdir():
             if entry.is_dir() and entry.name.startswith("rev_"):
-                existing_raw_revs.append(entry.name)
-    resolved_rev = validate_revision_id(raw_rev) if raw_rev is not None else (
-        max(existing_raw_revs) if existing_raw_revs else "rev_001"
-    )
+                if entry.name not in existing_raw_revs:
+                    existing_raw_revs.append(entry.name)
+
+    if raw_rev is not None:
+        resolved_rev = validate_revision_id(raw_rev)
+    elif existing_raw_revs:
+        latest_rev = max(existing_raw_revs)
+        latest_raw_meta = proj.get("revisions", {}).get("raw", {}).get(state_name, {}).get(latest_rev)
+        latest_journal = load_job_journal(projects_root, character_id, state_name, latest_rev)
+        has_generated = bool(latest_raw_meta) or any(
+            j.get("status") == "GENERATED" for j in latest_journal.get("jobs", {}).values()
+        )
+        # Preserve prior GENERATED raw revisions & rollback history by allocating a new revision
+        # when re-dispatching (or when canonical_rev differs from the stored raw revision).
+        if has_generated:
+            resolved_rev = next_revision_id(existing_raw_revs)
+        else:
+            resolved_rev = latest_rev
+    else:
+        resolved_rev = "rev_001"
 
     journal = load_job_journal(projects_root, character_id, state_name, resolved_rev)
     _check_unresolved_inflight(journal, state_name)
@@ -472,7 +499,7 @@ def import_job_result(
     req_path = resolve_safe_path(pdir, entry["request_path"])
     request = json.loads(req_path.read_text(encoding="utf-8"))
 
-    # Optional external receipt JSON verification
+    # Optional external receipt JSON verification (fail-closed: require job_id & sha256)
     ext_receipt: dict[str, Any] = {}
     if receipt_path is not None:
         rpath = Path(receipt_path)
@@ -481,10 +508,21 @@ def import_job_result(
         ext_receipt, dup_keys = parse_json_strict(rpath.read_text(encoding="utf-8"))
         if dup_keys:
             raise FactoryError("INVALID_RECEIPT_JSON", f"Duplicate keys in receipt: {', '.join(dup_keys)}")
-        if ext_receipt.get("job_id") and ext_receipt["job_id"] != job_id:
+        if not isinstance(ext_receipt, dict):
+            raise FactoryError("INVALID_RECEIPT_JSON", "Receipt JSON root must be an object")
+        rcpt_job_id = ext_receipt.get("job_id")
+        if not isinstance(rcpt_job_id, str) or not rcpt_job_id.strip():
+            raise FactoryError("INVALID_RECEIPT_JSON", "Receipt JSON missing required 'job_id' field")
+        if rcpt_job_id != job_id:
             raise FactoryError(
                 "RECEIPT_JOB_MISMATCH",
-                f"Receipt job_id {ext_receipt['job_id']!r} != expected {job_id!r}",
+                f"Receipt job_id {rcpt_job_id!r} != expected {job_id!r}",
+            )
+        rcpt_sha = ext_receipt.get("output_sha256") or ext_receipt.get("sha256")
+        if not isinstance(rcpt_sha, str) or not rcpt_sha.strip():
+            raise FactoryError(
+                "INVALID_RECEIPT_JSON",
+                "Receipt JSON missing required 'output_sha256' (or 'sha256') field",
             )
         if (
             ext_receipt.get("canonical_rev_hash")
@@ -495,7 +533,7 @@ def import_job_result(
                 "Receipt canonical_rev_hash does not match job request (refusing to mix revisions).",
             )
         if expected_sha256 is None:
-            expected_sha256 = ext_receipt.get("output_sha256") or ext_receipt.get("sha256")
+            expected_sha256 = rcpt_sha
 
     # Validate actual image magic bytes & decode cleanly (preserves original format extension!)
     src = Path(result_image)

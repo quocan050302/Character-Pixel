@@ -104,6 +104,18 @@ def test_gates_always_keep_game_integration_false() -> None:
     assert gates["game_integration_ready"] is False
 
 
+def test_owner_approval_gated_on_technical_pass(tmp_path: Path) -> None:
+    from character_pixel.factory import load_project, save_review_decision
+
+    root = tmp_path / "projects"
+    init_project(root, "gate_char", state_selection=["idle"])
+    save_review_decision(root, "gate_char", reviewer="owner", owner_approved=True)
+    proj = load_project(root, "gate_char")
+    assert proj["owner_approved"] is True
+    assert proj["status"] != "APPROVED"
+    assert proj["status"] == "REVIEW_PENDING"
+
+
 def test_vfx_flag_packaging_and_revision_comparison(tmp_path: Path) -> None:
     flagged = evaluate_vfx_flags({"summary": {"vfx_separation_required_states": ["ultimate"]}})
     assert flagged["vfx_separation_required"] is True

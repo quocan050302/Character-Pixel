@@ -109,6 +109,8 @@ def validate_safe_relpath(path_str: str) -> str:
     for part in pure.parts:
         if part in ("..", ""):
             raise FactoryError("PATH_ESCAPE", f"Parent traversal forbidden in path: {path_str!r}")
+        if ":" in part:
+            raise FactoryError("INVALID_PATH", f"Colon (Windows invalid char / ADS) forbidden in path: {path_str!r}")
         if part.endswith(".") or part.endswith(" "):
             raise FactoryError("INVALID_PATH", f"Trailing dot/space forbidden on Windows: {path_str!r}")
         if _is_windows_reserved(part):

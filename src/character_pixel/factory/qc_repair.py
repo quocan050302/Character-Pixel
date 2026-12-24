@@ -412,10 +412,19 @@ def save_review_decision(
 
     if state is None:
         proj["owner_approved"] = bool(owner_approved)
-        if owner_approved:
+        qc_path = resolve_safe_path(pdir, "reviews/qc_report.json")
+        technical_ok = False
+        if qc_path.is_file():
+            try:
+                qc_data, _ = parse_json_strict(qc_path.read_text(encoding="utf-8"))
+                technical_ok = bool(qc_data.get("technical_pass", False))
+            except (OSError, ValueError):
+                technical_ok = False
+        if owner_approved and technical_ok:
             proj["status"] = "APPROVED"
-        elif visual_reviewer_pass:
-            proj["status"] = "REVIEW_PENDING"
+        elif visual_reviewer_pass or owner_approved:
+            if proj.get("status") not in ("NEEDS_REPAIR", "BLOCKED"):
+                proj["status"] = "REVIEW_PENDING"
         save_project(projects_root, proj)
     return entry
 

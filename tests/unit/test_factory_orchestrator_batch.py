@@ -117,6 +117,31 @@ def test_agent_assisted_dispatch_idempotent_and_jpeg_receipt_import(tmp_path: Pa
         import_job_result(root, "alpha_bot", job1["job_id"], jpg_sheet, expected_sha256="0" * 64)
     assert exc_info.value.code == "SHA256_MISMATCH"
 
+    # Reject receipt JSON omitting job_id or output_sha256 (fail-closed)
+    bad_rcpt_no_job = tmp_path / "bad_no_job.json"
+    bad_rcpt_no_job.write_text(json.dumps({"output_sha256": jpg_sha}), encoding="utf-8")
+    with pytest.raises(FactoryError) as exc_rj:
+        import_job_result(root, "alpha_bot", job1["job_id"], jpg_sheet, receipt_path=bad_rcpt_no_job)
+    assert exc_rj.value.code == "INVALID_RECEIPT_JSON"
+
+    bad_rcpt_no_sha = tmp_path / "bad_no_sha.json"
+    bad_rcpt_no_sha.write_text(json.dumps({"job_id": job1["job_id"]}), encoding="utf-8")
+    with pytest.raises(FactoryError) as exc_rs:
+        import_job_result(root, "alpha_bot", job1["job_id"], jpg_sheet, receipt_path=bad_rcpt_no_sha)
+    assert exc_rs.value.code == "INVALID_RECEIPT_JSON"
+
+    # Re-dispatching after GENERATED allocates rev_002 (preserves rev_001 rollback history!)
+    job_next = dispatch_state_job(root, "alpha_bot", "idle", mode="agent_assisted")
+    assert job_next["raw_rev"] == "rev_002"
+    assert (root / "alpha_bot" / rcpt["output_path"]).is_file()
+
+    # Registering canonical rev_002 without rebuilding identity lock blocks dispatch (STALE_IDENTITY_LOCK)
+    can2 = _make_sheet(tmp_path / "alpha_can2.png", rows=1, cols=1, cell=64)
+    register_canonical_candidate(root, "alpha_bot", can2)
+    with pytest.raises(FactoryError) as exc_stale:
+        dispatch_state_job(root, "alpha_bot", "idle", mode="agent_assisted")
+    assert exc_stale.value.code == "STALE_IDENTITY_LOCK"
+
 
 def test_crash_unknown_result_prevents_double_dispatch_until_reconciled(tmp_path: Path) -> None:
     root = tmp_path / "projects"

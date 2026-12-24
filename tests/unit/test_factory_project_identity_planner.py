@@ -72,7 +72,7 @@ def test_character_id_rejects_invalid_and_reserved(bad_id: str) -> None:
         validate_character_id(bad_id)
 
 
-@pytest.mark.parametrize("bad_rel", ["", "/etc/passwd", "C:\\win\\sys", "a\\b", "../up", "sub/CON/file.png", "foo."])
+@pytest.mark.parametrize("bad_rel", ["", "/etc/passwd", "C:\\win\\sys", "a\\b", "../up", "sub/CON/file.png", "foo.", "file.png:stream", "dir/a:b.png"])
 def test_relpath_validation_strict(bad_rel: str) -> None:
     with pytest.raises(FactoryError):
         validate_safe_relpath(bad_rel)
