@@ -1,9 +1,9 @@
 {
   "project": "Character-Pixel",
   "branch": "master",
-  "tested_payload_commit": "e8c3d4d",
-  "note": "tested_payload_commit records the merged payload commit verified before this docs/CI/smoke closeout update; it does not self-hash the commit containing this file.",
-  "milestone": "CHARACTER_PIXEL_02_POST_MERGE_CLOSEOUT",
+  "tested_payload_commit": "a7eca84",
+  "note": "tested_payload_commit records the merged and E2E-verified payload commit before this R10 handoff docs update; it does not self-hash the commit containing this file.",
+  "milestone": "CP03_FULL_CHARACTER_FACTORY",
   "sample_asset": {
     "id": "gate_warden",
     "tier": "elite",
@@ -25,7 +25,8 @@
   },
   "gates": {
     "PRODUCTION_GAME_INTEGRATION_APPROVED": false,
-    "owner_visual_acceptance_42_new_frames": "PENDING",
+    "GAME_INTEGRATION_APPROVED": false,
+    "owner_visual_acceptance": "PENDING",
     "windows_studio_ci": "WINDOWS_STUDIO_NOT_RUN",
     "offline_cli_requires_ai_skill": false
   },
@@ -33,12 +34,20 @@
     "macos": [
       "./scripts/smoke.sh",
       ".venv/bin/pytest",
+      ".venv/bin/python -m character_pixel factory init ci_smoke_hero --projects-root outputs/factory_smoke --tier standard --profile apl_legacy_9state",
+      ".venv/bin/python -m character_pixel factory plan ci_smoke_hero --projects-root outputs/factory_smoke",
+      ".venv/bin/python -m character_pixel factory status ci_smoke_hero --projects-root outputs/factory_smoke",
+      ".venv/bin/python scripts/ui_smoke.py",
       ".venv/bin/python -m character_pixel demo --output-dir outputs/demo",
       ".venv/bin/python -m character_pixel export outputs/demo/manifest.json --target roblox --output-dir outputs/demo/roblox"
     ],
     "windows_powershell": [
       ".\\scripts\\smoke.ps1",
       ".\\.venv\\Scripts\\pytest.exe",
+      ".\\.venv\\Scripts\\python.exe -m character_pixel factory init ci_smoke_hero --projects-root outputs/factory_smoke --tier standard --profile apl_legacy_9state",
+      ".\\.venv\\Scripts\\python.exe -m character_pixel factory plan ci_smoke_hero --projects-root outputs/factory_smoke",
+      ".\\.venv\\Scripts\\python.exe -m character_pixel factory status ci_smoke_hero --projects-root outputs/factory_smoke",
+      ".\\.venv\\Scripts\\python.exe scripts/ui_smoke.py",
       ".\\.venv\\Scripts\\python.exe -m character_pixel demo --output-dir outputs/demo",
       ".\\.venv\\Scripts\\python.exe -m character_pixel export outputs/demo/manifest.json --target roblox --output-dir outputs/demo/roblox"
     ]
