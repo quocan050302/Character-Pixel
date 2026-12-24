@@ -684,10 +684,11 @@ def test_cp05_skills_vfx_phases_unified_export_and_executor_honesty(isolated_ui_
         assert st == 200
 
         # 6. Boss phase add -> list -> update -> remove
+        first_skill_id = skills[0]["skill_id"]
         st, _, _ = _http_request(
             f"{base_url}/api/projects/boss_titan/phases",
             method="POST",
-            json_body={"action": "add", "phase": {"phase_id": "phase_2", "display_name": "Awakened", "active_skill_ids": ["boss_titan_skill_1"], "transition_animation_ref": "awaken"}},
+            json_body={"action": "add", "phase": {"phase_id": "phase_2", "display_name": "Awakened", "active_skill_ids": [first_skill_id], "transition_animation_ref": "awaken"}},
         )
         assert st == 200
         st, _, body = _http_request(f"{base_url}/api/projects/boss_titan/phases")
@@ -709,7 +710,8 @@ def test_cp05_skills_vfx_phases_unified_export_and_executor_honesty(isolated_ui_
         assert st == 200
         uexp = json.loads(body.decode("utf-8"))
         assert uexp["ok"] is True
-        assert uexp["manifest"]["game_integration_ready"] is False
+        gates = uexp["manifest"].get("gates") if isinstance(uexp["manifest"].get("gates"), dict) else uexp["manifest"]
+        assert gates["game_integration_ready"] is False
         st, _, _ = _http_request(
             f"{base_url}/api/projects/boss_titan/export/unified",
             method="POST",
