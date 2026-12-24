@@ -62,39 +62,39 @@ jobs:
           $evDir = "outputs\ci_evidence"
           New-Item -ItemType Directory -Force -Path $evDir | Out-Null
 
-          Write-Host "=== [1/9] doctor ==="
+          Write-Host "=== [1/10] doctor ==="
           & $py -m character_pixel doctor --json | Tee-Object -FilePath "$evDir\doctor.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          Write-Host "=== [2/9] pytest -q ==="
+          Write-Host "=== [2/10] pytest -q ==="
           & $py -m pytest -q --junitxml="$evDir\pytest-junit.xml"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          Write-Host "=== [3/9] demo ==="
+          Write-Host "=== [3/10] demo ==="
           & $py -m character_pixel demo --output-dir outputs\ci_demo --json | Tee-Object -FilePath "$evDir\demo.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          Write-Host "=== [4/9] validate ==="
+          Write-Host "=== [4/10] validate ==="
           & $py -m character_pixel validate outputs\ci_demo\manifest.json --json | Tee-Object -FilePath "$evDir\validate.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          Write-Host "=== [5/9] export --target generic ==="
+          Write-Host "=== [5/10] export --target generic ==="
           & $py -m character_pixel export outputs\ci_demo\manifest.json --target generic --output-dir outputs\ci_export_generic --json | Tee-Object -FilePath "$evDir\export_generic.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          Write-Host "=== [6/9] export --target roblox ==="
+          Write-Host "=== [6/10] export --target roblox ==="
           & $py -m character_pixel export outputs\ci_demo\manifest.json --target roblox --output-dir outputs\ci_export_roblox --json | Tee-Object -FilePath "$evDir\export_roblox.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          Write-Host "=== [7/9] headless UI smoke ==="
+          Write-Host "=== [7/10] headless UI smoke ==="
           & $py scripts\ui_smoke.py outputs\ci_demo "$evDir\ui_smoke.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          Write-Host "=== [8/9] dump cross-OS atlas pixel hashes ==="
+          Write-Host "=== [8/10] dump cross-OS atlas pixel hashes ==="
           & $py scripts\compare_cross_os.py --dump-hashes outputs\ci_demo "$evDir\atlas_pixel_hashes.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          Write-Host "=== [9/9] APL bridge synthetic dry-run ==="
+          Write-Host "=== [9/10] APL bridge synthetic dry-run ==="
           $tmpRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
           $aplWork = Join-Path $tmpRoot "ci_apl_synthetic"
           if (Test-Path $aplWork) { Remove-Item -Recurse -Force $aplWork }
@@ -120,6 +120,21 @@ jobs:
           Copy-Item -Force outputs\ci_export_generic\SHA256SUMS.txt "$evDir\generic_SHA256SUMS.txt"
           Copy-Item -Force outputs\ci_export_roblox\SHA256SUMS.txt "$evDir\roblox_SHA256SUMS.txt"
 
+          Write-Host "=== [10/10] offline factory E2E + batch/resume smoke ==="
+          $facWork = Join-Path $tmpRoot "ci_factory_smoke"
+          if (Test-Path $facWork) { Remove-Item -Recurse -Force $facWork }
+          New-Item -ItemType Directory -Force -Path "$facWork\projects", "$facWork\batch" | Out-Null
+          & $py -m character_pixel factory init --projects-root "$facWork\projects" --id ci_smoke_hero --tier standard --profile apl_legacy_9state --json | Tee-Object -FilePath "$evDir\factory_init.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $py -m character_pixel factory plan --projects-root "$facWork\projects" --id ci_smoke_hero --profile apl_legacy_9state --json | Tee-Object -FilePath "$evDir\factory_plan.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $py -m character_pixel factory status --projects-root "$facWork\projects" --id ci_smoke_hero --json | Tee-Object -FilePath "$evDir\factory_status.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $py -m character_pixel factory batch --projects-root "$facWork\projects" --batch-dir "$facWork\batch" --ids ci_smoke_hero --mode agent_assisted --json | Tee-Object -FilePath "$evDir\factory_batch.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $py -m character_pixel factory resume --projects-root "$facWork\projects" --batch-dir "$facWork\batch" --json | Tee-Object -FilePath "$evDir\factory_resume.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Run doctor, pytest, demo, validate, exporters, and headless UI smoke (macOS bash)
         if: runner.os != 'Windows'
         shell: bash
@@ -129,31 +144,31 @@ jobs:
           EV_DIR="outputs/ci_evidence"
           mkdir -p "$EV_DIR"
 
-          echo "=== [1/9] doctor ==="
+          echo "=== [1/10] doctor ==="
           "$PY" -m character_pixel doctor --json | tee "$EV_DIR/doctor.json"
 
-          echo "=== [2/9] pytest -q ==="
+          echo "=== [2/10] pytest -q ==="
           "$PY" -m pytest -q --junitxml="$EV_DIR/pytest-junit.xml"
 
-          echo "=== [3/9] demo ==="
+          echo "=== [3/10] demo ==="
           "$PY" -m character_pixel demo --output-dir outputs/ci_demo --json | tee "$EV_DIR/demo.json"
 
-          echo "=== [4/9] validate ==="
+          echo "=== [4/10] validate ==="
           "$PY" -m character_pixel validate outputs/ci_demo/manifest.json --json | tee "$EV_DIR/validate.json"
 
-          echo "=== [5/9] export --target generic ==="
+          echo "=== [5/10] export --target generic ==="
           "$PY" -m character_pixel export outputs/ci_demo/manifest.json --target generic --output-dir outputs/ci_export_generic --json | tee "$EV_DIR/export_generic.json"
 
-          echo "=== [6/9] export --target roblox ==="
+          echo "=== [6/10] export --target roblox ==="
           "$PY" -m character_pixel export outputs/ci_demo/manifest.json --target roblox --output-dir outputs/ci_export_roblox --json | tee "$EV_DIR/export_roblox.json"
 
-          echo "=== [7/9] headless UI smoke ==="
+          echo "=== [7/10] headless UI smoke ==="
           "$PY" scripts/ui_smoke.py outputs/ci_demo "$EV_DIR/ui_smoke.json"
 
-          echo "=== [8/9] dump cross-OS atlas pixel hashes ==="
+          echo "=== [8/10] dump cross-OS atlas pixel hashes ==="
           "$PY" scripts/compare_cross_os.py --dump-hashes outputs/ci_demo "$EV_DIR/atlas_pixel_hashes.json"
 
-          echo "=== [9/9] APL bridge synthetic dry-run ==="
+          echo "=== [9/10] APL bridge synthetic dry-run ==="
           APL_WORK="${RUNNER_TEMP:-/tmp}/ci_apl_synthetic"
           rm -rf "$APL_WORK"
           mkdir -p "$APL_WORK/sandbox" "$APL_WORK/plan" "$APL_WORK/receipts"
@@ -171,6 +186,16 @@ jobs:
           cp outputs/ci_demo/build_report.json "$EV_DIR/demo_build_report.json"
           cp outputs/ci_export_generic/SHA256SUMS.txt "$EV_DIR/generic_SHA256SUMS.txt"
           cp outputs/ci_export_roblox/SHA256SUMS.txt "$EV_DIR/roblox_SHA256SUMS.txt"
+
+          echo "=== [10/10] offline factory E2E + batch/resume smoke ==="
+          FAC_WORK="${RUNNER_TEMP:-/tmp}/ci_factory_smoke"
+          rm -rf "$FAC_WORK"
+          mkdir -p "$FAC_WORK/projects" "$FAC_WORK/batch"
+          "$PY" -m character_pixel factory init --projects-root "$FAC_WORK/projects" --id ci_smoke_hero --tier standard --profile apl_legacy_9state --json | tee "$EV_DIR/factory_init.json"
+          "$PY" -m character_pixel factory plan --projects-root "$FAC_WORK/projects" --id ci_smoke_hero --profile apl_legacy_9state --json | tee "$EV_DIR/factory_plan.json"
+          "$PY" -m character_pixel factory status --projects-root "$FAC_WORK/projects" --id ci_smoke_hero --json | tee "$EV_DIR/factory_status.json"
+          "$PY" -m character_pixel factory batch --projects-root "$FAC_WORK/projects" --batch-dir "$FAC_WORK/batch" --ids ci_smoke_hero --mode agent_assisted --json | tee "$EV_DIR/factory_batch.json"
+          "$PY" -m character_pixel factory resume --projects-root "$FAC_WORK/projects" --batch-dir "$FAC_WORK/batch" --json | tee "$EV_DIR/factory_resume.json"
 
       - name: Upload CI evidence artifact
         if: always()

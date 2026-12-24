@@ -15,6 +15,11 @@ UI, and Roblox/generic export bundles.
   atomic apply with rollback).
 - **Decoupled gates** ([`docs/QUALITY_GATES.md`](docs/QUALITY_GATES.md)): `technical_export_valid`,
   `contract_compatible`, `owner_approved`, and `production_ready` (fail-closed).
+- **Standalone Character Factory (CP-03)** ([`docs/FACTORY_CONTRACT.md`](docs/FACTORY_CONTRACT.md)):
+  `character-pixel factory {init,status,plan,generate,import-result,review,repair,build,export,batch,resume,migrate,rollback}`
+  with honest two-mode orchestration (`agent_assisted` emitting `WAITING_FOR_AGENT` job requests,
+  and `offline_manual` for hash-verified local sheets), plus a 7-view local dark-studio UI.
+  `game_integration_ready` is always `false`.
 
 ## Two Modes
 
