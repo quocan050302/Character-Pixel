@@ -98,3 +98,18 @@ Run offline end-to-end Gate Warden sample build (9 states, 63 frames, 3 atlas pa
 - `1` — build/runtime/validation failure
 - `2` — config, extraction, normalization, or packing error
 - `130` — interrupted (`Ctrl+C`)
+
+
+## `character-pixel factory` (CP-03)
+
+Standalone Character Generation Factory subcommands (keeping all legacy and `apl` commands backward compatible):
+
+`character-pixel factory {init,status,plan,generate,import-result,review,repair,build,export,batch,resume,migrate,rollback}`
+
+- `init <character_id> --projects-root <dir> --tier <tier> --profile <profile>`
+- `plan <character_id> --projects-root <dir> --profile <profile>`
+- `status <character_id> --projects-root <dir>`
+- `batch --projects-root <dir> --batch-dir <dir> --characters <id...> --mode agent_assisted|offline_manual`
+- `resume --projects-root <dir> --batch-dir <dir>`
+
+See [`FACTORY_WORKFLOW.md`](FACTORY_WORKFLOW.md), [`GENERATION_PROVIDER.md`](GENERATION_PROVIDER.md), and [`BATCH_RESUME.md`](BATCH_RESUME.md).

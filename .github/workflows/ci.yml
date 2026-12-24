@@ -124,13 +124,13 @@ jobs:
           $facWork = Join-Path $tmpRoot "ci_factory_smoke"
           if (Test-Path $facWork) { Remove-Item -Recurse -Force $facWork }
           New-Item -ItemType Directory -Force -Path "$facWork\projects", "$facWork\batch" | Out-Null
-          & $py -m character_pixel factory init --projects-root "$facWork\projects" --id ci_smoke_hero --tier standard --profile apl_legacy_9state --json | Tee-Object -FilePath "$evDir\factory_init.json"
+          & $py -m character_pixel factory init ci_smoke_hero --projects-root "$facWork\projects" --tier standard --profile apl_legacy_9state --json | Tee-Object -FilePath "$evDir\factory_init.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $py -m character_pixel factory plan --projects-root "$facWork\projects" --id ci_smoke_hero --profile apl_legacy_9state --json | Tee-Object -FilePath "$evDir\factory_plan.json"
+          & $py -m character_pixel factory plan ci_smoke_hero --projects-root "$facWork\projects" --profile apl_legacy_9state --json | Tee-Object -FilePath "$evDir\factory_plan.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $py -m character_pixel factory status --projects-root "$facWork\projects" --id ci_smoke_hero --json | Tee-Object -FilePath "$evDir\factory_status.json"
+          & $py -m character_pixel factory status ci_smoke_hero --projects-root "$facWork\projects" --json | Tee-Object -FilePath "$evDir\factory_status.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $py -m character_pixel factory batch --projects-root "$facWork\projects" --batch-dir "$facWork\batch" --ids ci_smoke_hero --mode agent_assisted --json | Tee-Object -FilePath "$evDir\factory_batch.json"
+          & $py -m character_pixel factory batch --projects-root "$facWork\projects" --batch-dir "$facWork\batch" --characters ci_smoke_hero --mode agent_assisted --json | Tee-Object -FilePath "$evDir\factory_batch.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $py -m character_pixel factory resume --projects-root "$facWork\projects" --batch-dir "$facWork\batch" --json | Tee-Object -FilePath "$evDir\factory_resume.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -191,10 +191,10 @@ jobs:
           FAC_WORK="${RUNNER_TEMP:-/tmp}/ci_factory_smoke"
           rm -rf "$FAC_WORK"
           mkdir -p "$FAC_WORK/projects" "$FAC_WORK/batch"
-          "$PY" -m character_pixel factory init --projects-root "$FAC_WORK/projects" --id ci_smoke_hero --tier standard --profile apl_legacy_9state --json | tee "$EV_DIR/factory_init.json"
-          "$PY" -m character_pixel factory plan --projects-root "$FAC_WORK/projects" --id ci_smoke_hero --profile apl_legacy_9state --json | tee "$EV_DIR/factory_plan.json"
-          "$PY" -m character_pixel factory status --projects-root "$FAC_WORK/projects" --id ci_smoke_hero --json | tee "$EV_DIR/factory_status.json"
-          "$PY" -m character_pixel factory batch --projects-root "$FAC_WORK/projects" --batch-dir "$FAC_WORK/batch" --ids ci_smoke_hero --mode agent_assisted --json | tee "$EV_DIR/factory_batch.json"
+          "$PY" -m character_pixel factory init ci_smoke_hero --projects-root "$FAC_WORK/projects" --tier standard --profile apl_legacy_9state --json | tee "$EV_DIR/factory_init.json"
+          "$PY" -m character_pixel factory plan ci_smoke_hero --projects-root "$FAC_WORK/projects" --profile apl_legacy_9state --json | tee "$EV_DIR/factory_plan.json"
+          "$PY" -m character_pixel factory status ci_smoke_hero --projects-root "$FAC_WORK/projects" --json | tee "$EV_DIR/factory_status.json"
+          "$PY" -m character_pixel factory batch --projects-root "$FAC_WORK/projects" --batch-dir "$FAC_WORK/batch" --characters ci_smoke_hero --mode agent_assisted --json | tee "$EV_DIR/factory_batch.json"
           "$PY" -m character_pixel factory resume --projects-root "$FAC_WORK/projects" --batch-dir "$FAC_WORK/batch" --json | tee "$EV_DIR/factory_resume.json"
 
       - name: Upload CI evidence artifact

@@ -43,3 +43,14 @@ Offline CLI commands do **not** require an AI skill. If you author new sheets wi
 ```text
 ~/.gemini/config/skills/generate2dsprite
 ```
+
+
+## CP-03 Factory Verification (macOS bash)
+
+```bash
+.venv/bin/python -m character_pixel factory init ci_smoke_hero --projects-root outputs/factory_smoke/projects --tier standard --profile apl_legacy_9state --json
+.venv/bin/python -m character_pixel factory plan ci_smoke_hero --projects-root outputs/factory_smoke/projects --profile apl_legacy_9state --json
+.venv/bin/python -m character_pixel factory status ci_smoke_hero --projects-root outputs/factory_smoke/projects --json
+```
+
+See [`FACTORY_WORKFLOW.md`](FACTORY_WORKFLOW.md) and [`BATCH_RESUME.md`](BATCH_RESUME.md).
