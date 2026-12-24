@@ -62,36 +62,57 @@ jobs:
           $evDir = "outputs\ci_evidence"
           New-Item -ItemType Directory -Force -Path $evDir | Out-Null
 
-          Write-Host "=== [1/7] doctor ==="
+          Write-Host "=== [1/9] doctor ==="
           & $py -m character_pixel doctor --json | Tee-Object -FilePath "$evDir\doctor.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          Write-Host "=== [2/7] pytest -q ==="
+          Write-Host "=== [2/9] pytest -q ==="
           & $py -m pytest -q --junitxml="$evDir\pytest-junit.xml"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          Write-Host "=== [3/7] demo ==="
+          Write-Host "=== [3/9] demo ==="
           & $py -m character_pixel demo --output-dir outputs\ci_demo --json | Tee-Object -FilePath "$evDir\demo.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          Write-Host "=== [4/7] validate ==="
+          Write-Host "=== [4/9] validate ==="
           & $py -m character_pixel validate outputs\ci_demo\manifest.json --json | Tee-Object -FilePath "$evDir\validate.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          Write-Host "=== [5/7] export --target generic ==="
+          Write-Host "=== [5/9] export --target generic ==="
           & $py -m character_pixel export outputs\ci_demo\manifest.json --target generic --output-dir outputs\ci_export_generic --json | Tee-Object -FilePath "$evDir\export_generic.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          Write-Host "=== [6/7] export --target roblox ==="
+          Write-Host "=== [6/9] export --target roblox ==="
           & $py -m character_pixel export outputs\ci_demo\manifest.json --target roblox --output-dir outputs\ci_export_roblox --json | Tee-Object -FilePath "$evDir\export_roblox.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          Write-Host "=== [7/8] headless UI smoke ==="
+          Write-Host "=== [7/9] headless UI smoke ==="
           & $py scripts\ui_smoke.py outputs\ci_demo "$evDir\ui_smoke.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          Write-Host "=== [8/8] dump cross-OS atlas pixel hashes ==="
+          Write-Host "=== [8/9] dump cross-OS atlas pixel hashes ==="
           & $py scripts\compare_cross_os.py --dump-hashes outputs\ci_demo "$evDir\atlas_pixel_hashes.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Write-Host "=== [9/9] APL bridge synthetic dry-run ==="
+          $tmpRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
+          $aplWork = Join-Path $tmpRoot "ci_apl_synthetic"
+          if (Test-Path $aplWork) { Remove-Item -Recurse -Force $aplWork }
+          New-Item -ItemType Directory -Force -Path "$aplWork\sandbox", "$aplWork\plan", "$aplWork\receipts" | Out-Null
+          Copy-Item -Recurse -Force "tests\fixtures\apl_contract_synthetic\*" "$aplWork\sandbox"
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          [System.IO.File]::WriteAllText("$aplWork\sandbox\.character_pixel_sandbox.json", '{"sandbox": true}', $utf8NoBom)
+          [System.IO.File]::WriteAllText("$aplWork\mapping.json", '{"character_id":"gate_warden","content_id":"enemy_ci_01","ast_art_id":"ast_ci_01","sprite_key":"ci_warden","entity_id":"ci_warden","filename_stem":"ci_warden","owner_approved":false,"production_ready":false}', $utf8NoBom)
+          & $py -m character_pixel apl inspect --game-root "$aplWork\sandbox" --json | Tee-Object -FilePath "$evDir\apl_inspect.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $py -m character_pixel apl plan --bundle outputs\ci_demo\manifest.json --game-root "$aplWork\sandbox" --profile apl_legacy_9state --mapping "$aplWork\mapping.json" --output-dir "$aplWork\plan" --json | Tee-Object -FilePath "$evDir\apl_plan.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $py -m character_pixel apl verify --plan "$aplWork\plan\plan.json" --game-root "$aplWork\sandbox" --json | Tee-Object -FilePath "$evDir\apl_verify.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $py -m character_pixel apl apply --plan "$aplWork\plan\plan.json" --sandbox-root "$aplWork\sandbox" --confirm-sandbox --receipt-dir "$aplWork\receipts" --json | Tee-Object -FilePath "$evDir\apl_apply.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $rcpt = Get-ChildItem "$aplWork\receipts\*.json" | Select-Object -First 1 -ExpandProperty FullName
+          & $py -m character_pixel apl rollback --receipt $rcpt --sandbox-root "$aplWork\sandbox" --json | Tee-Object -FilePath "$evDir\apl_rollback.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           Copy-Item -Force outputs\ci_demo\manifest.json "$evDir\demo_manifest.json"
@@ -108,29 +129,43 @@ jobs:
           EV_DIR="outputs/ci_evidence"
           mkdir -p "$EV_DIR"
 
-          echo "=== [1/8] doctor ==="
+          echo "=== [1/9] doctor ==="
           "$PY" -m character_pixel doctor --json | tee "$EV_DIR/doctor.json"
 
-          echo "=== [2/8] pytest -q ==="
+          echo "=== [2/9] pytest -q ==="
           "$PY" -m pytest -q --junitxml="$EV_DIR/pytest-junit.xml"
 
-          echo "=== [3/8] demo ==="
+          echo "=== [3/9] demo ==="
           "$PY" -m character_pixel demo --output-dir outputs/ci_demo --json | tee "$EV_DIR/demo.json"
 
-          echo "=== [4/8] validate ==="
+          echo "=== [4/9] validate ==="
           "$PY" -m character_pixel validate outputs/ci_demo/manifest.json --json | tee "$EV_DIR/validate.json"
 
-          echo "=== [5/8] export --target generic ==="
+          echo "=== [5/9] export --target generic ==="
           "$PY" -m character_pixel export outputs/ci_demo/manifest.json --target generic --output-dir outputs/ci_export_generic --json | tee "$EV_DIR/export_generic.json"
 
-          echo "=== [6/8] export --target roblox ==="
+          echo "=== [6/9] export --target roblox ==="
           "$PY" -m character_pixel export outputs/ci_demo/manifest.json --target roblox --output-dir outputs/ci_export_roblox --json | tee "$EV_DIR/export_roblox.json"
 
-          echo "=== [7/8] headless UI smoke ==="
+          echo "=== [7/9] headless UI smoke ==="
           "$PY" scripts/ui_smoke.py outputs/ci_demo "$EV_DIR/ui_smoke.json"
 
-          echo "=== [8/8] dump cross-OS atlas pixel hashes ==="
+          echo "=== [8/9] dump cross-OS atlas pixel hashes ==="
           "$PY" scripts/compare_cross_os.py --dump-hashes outputs/ci_demo "$EV_DIR/atlas_pixel_hashes.json"
+
+          echo "=== [9/9] APL bridge synthetic dry-run ==="
+          APL_WORK="${RUNNER_TEMP:-/tmp}/ci_apl_synthetic"
+          rm -rf "$APL_WORK"
+          mkdir -p "$APL_WORK/sandbox" "$APL_WORK/plan" "$APL_WORK/receipts"
+          cp -r tests/fixtures/apl_contract_synthetic/. "$APL_WORK/sandbox/"
+          printf '{"sandbox": true}\n' > "$APL_WORK/sandbox/.character_pixel_sandbox.json"
+          printf '{"character_id":"gate_warden","content_id":"enemy_ci_01","ast_art_id":"ast_ci_01","sprite_key":"ci_warden","entity_id":"ci_warden","filename_stem":"ci_warden","owner_approved":false,"production_ready":false}\n' > "$APL_WORK/mapping.json"
+          "$PY" -m character_pixel apl inspect --game-root "$APL_WORK/sandbox" --json | tee "$EV_DIR/apl_inspect.json"
+          "$PY" -m character_pixel apl plan --bundle outputs/ci_demo/manifest.json --game-root "$APL_WORK/sandbox" --profile apl_legacy_9state --mapping "$APL_WORK/mapping.json" --output-dir "$APL_WORK/plan" --json | tee "$EV_DIR/apl_plan.json"
+          "$PY" -m character_pixel apl verify --plan "$APL_WORK/plan/plan.json" --game-root "$APL_WORK/sandbox" --json | tee "$EV_DIR/apl_verify.json"
+          "$PY" -m character_pixel apl apply --plan "$APL_WORK/plan/plan.json" --sandbox-root "$APL_WORK/sandbox" --confirm-sandbox --receipt-dir "$APL_WORK/receipts" --json | tee "$EV_DIR/apl_apply.json"
+          RCPT="$(ls "$APL_WORK/receipts"/*.json | head -n 1)"
+          "$PY" -m character_pixel apl rollback --receipt "$RCPT" --sandbox-root "$APL_WORK/sandbox" --json | tee "$EV_DIR/apl_rollback.json"
 
           cp outputs/ci_demo/manifest.json "$EV_DIR/demo_manifest.json"
           cp outputs/ci_demo/build_report.json "$EV_DIR/demo_build_report.json"

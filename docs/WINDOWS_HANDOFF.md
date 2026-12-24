@@ -42,7 +42,7 @@ py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m character_pixel doctor
 .\.venv\Scripts\python.exe -m character_pixel demo --output-dir outputs/smoke
 .\.venv\Scripts\python.exe -m character_pixel validate outputs/smoke/manifest.json
-.\.venv\Scripts\python.exe -m character_pixel export outputs/smoke/manifest.json --target roblox --output-dir outputs/smoke/roblox
+.\.venv\Scripts\python.exe -m character_pixel export outputs/smoke/manifest.json --target roblox --output-dir outputs/smoke/roblox --allow-overwrite
 ```
 
 ## 4. Run the Full Offline Demo

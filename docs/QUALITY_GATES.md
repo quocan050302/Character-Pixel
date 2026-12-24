@@ -14,10 +14,21 @@ be promoted to a production game.
      debugging)
    - `total_residual_chroma_pixels == 0` for the declared `--key-color` (default `#00FF00`)
 
+## Decoupled Gate Fields (Fail-Closed)
+
+Validation and export separate four independent status fields rather than auto-promoting from
+non-alias art alone:
+
+- `technical_export_valid` — schema, checksums, geometry, page ordering, case-collision, and pixel QC pass.
+- `contract_compatible` — matches the declared target profile (see [`docs/PROFILE_MATRIX.md`](PROFILE_MATRIX.md)).
+- `owner_approved` — explicit owner visual/IP sign-off recorded (defaults to `false`).
+- `production_ready` — fail-closed; requires all three above plus zero unresolved `vfx_separation_required` blockers.
+
 ## Test Suite Gate
 
-- Run `pytest` on both macOS and Windows.
-- Smoke scripts (`./scripts/smoke.sh` and `.\scripts\smoke.ps1`) must exit `0`.
+- Run `pytest` on both macOS and Windows (`requirements.lock`, Python 3.11 & 3.12).
+- Smoke scripts (`./scripts/smoke.sh` and `.\scripts\smoke.ps1`) must exit `0` (repeat runs safe via `--allow-overwrite`).
+- Cross-OS CI compares decoded RGBA pixel hashes, canonical JSON manifests, and export `SHA256SUMS.txt` across all 4 matrix jobs (`scripts/compare_cross_os.py --min-jobs 4`).
 
 ## Manual / Release Gates
 

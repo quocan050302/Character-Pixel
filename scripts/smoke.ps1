@@ -24,7 +24,7 @@ Write-Host "[3/4] validate"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "[4/4] export --target roblox"
-& $py -m character_pixel export outputs/smoke/manifest.json --target roblox --output-dir outputs/smoke/roblox
+& $py -m character_pixel export outputs/smoke/manifest.json --target roblox --output-dir outputs/smoke/roblox --allow-overwrite
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "Smoke checks passed. Preview with: $py -m character_pixel preview outputs/smoke --open"

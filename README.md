@@ -5,6 +5,17 @@ Takes raw chroma-keyed sprite sheets and produces validated, nearest-neighbor no
 packed atlas pages, SHA-256 manifests, animated GIF/contact-sheet previews, a local browser preview
 UI, and Roblox/generic export bundles.
 
+## Target Profiles & Downstream Bridge
+
+- **Versioned profiles** ([`docs/PROFILE_MATRIX.md`](docs/PROFILE_MATRIX.md)): `authoring_highres`,
+  `apl_legacy_9state` (63 frames, exact 9-row order), and `apl_a85_candidate` (`48/64/80/160` px
+  candidates, `BLOCKED_RUNTIME_CONTRACT`).
+- **Safe downstream adapter** ([`docs/APL_BRIDGE.md`](docs/APL_BRIDGE.md)):
+  `character-pixel apl {inspect,plan,verify,apply,rollback}` (read-only plan/verify, sandbox-only
+  atomic apply with rollback).
+- **Decoupled gates** ([`docs/QUALITY_GATES.md`](docs/QUALITY_GATES.md)): `technical_export_valid`,
+  `contract_compatible`, `owner_approved`, and `production_ready` (fail-closed).
+
 ## Two Modes
 
 - **Offline Mode (default, no AI/network/Studio required):** Runs `doctor`, `demo`, `build`,

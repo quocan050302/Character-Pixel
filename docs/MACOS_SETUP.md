@@ -26,7 +26,7 @@ This runs:
 1. `doctor`
 2. `demo --output-dir outputs/smoke`
 3. `validate outputs/smoke/manifest.json`
-4. `export outputs/smoke/manifest.json --target roblox --output-dir outputs/smoke/roblox`
+4. `export outputs/smoke/manifest.json --target roblox --output-dir outputs/smoke/roblox --allow-overwrite`
 
 ## 4. Run Tests and Local Preview
 

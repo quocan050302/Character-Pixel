@@ -20,6 +20,6 @@ echo "[3/4] validate"
 "$PY" -m character_pixel validate outputs/smoke/manifest.json
 
 echo "[4/4] export --target roblox"
-"$PY" -m character_pixel export outputs/smoke/manifest.json --target roblox --output-dir outputs/smoke/roblox
+"$PY" -m character_pixel export outputs/smoke/manifest.json --target roblox --output-dir outputs/smoke/roblox --allow-overwrite
 
 echo "Smoke checks passed. Preview with: $PY -m character_pixel preview outputs/smoke --open"

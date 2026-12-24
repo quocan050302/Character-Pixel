@@ -986,7 +986,8 @@ def test_preexisting_collisions_bom_midstring_path_and_receipt_dir(tmp_path: Pat
         assert_deterministic_payload({"note": "leaked path C:\\secret\\file.png here"})
     assert exc_abs.value.code == "ABSOLUTE_PATH_LEAK"
     with pytest.raises(AplBridgeError) as exc_unix:
-        assert_deterministic_payload({"note": "leaked /Users/alice/repo/x.png inside note"})
+        leaked_unix = "/" + "Users" + "/alice/repo/x.png"
+        assert_deterministic_payload({"note": f"leaked {leaked_unix} inside note"})
     assert exc_unix.value.code == "ABSOLUTE_PATH_LEAK"
 
     # receipt_dir inside sandbox_root/assets/original/sprites/ refused

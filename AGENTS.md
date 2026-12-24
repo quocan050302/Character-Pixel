@@ -4,8 +4,10 @@ Follow these rules on every code, asset, manifest, script, or doc change.
 
 ## Canonical Contracts
 - Pipeline, CLI, 9-state animation, atlas, and manifest contract: [`docs/PROJECT_CONTRACT.md`](docs/PROJECT_CONTRACT.md)
+- Versioned target profiles: [`docs/PROFILE_MATRIX.md`](docs/PROFILE_MATRIX.md) (`configs/profiles/*.json`, `schemas/profile.schema.json`)
+- Downstream adapter bridge: [`docs/APL_BRIDGE.md`](docs/APL_BRIDGE.md)
 - Live project status (if present): `CURRENT_STATE.json`
-- Manifest validation schema: [`schemas/manifest.schema.json`](schemas/manifest.schema.json)
+- Manifest validation schemas: [`schemas/manifest.schema.json`](schemas/manifest.schema.json), [`schemas/manifest.v2.schema.json`](schemas/manifest.v2.schema.json)
 - Provenance & licensing records: `docs/PROVENANCE.md`, `THIRD_PARTY_NOTICES.md`, `LICENSE`
 
 ## Non-Negotiable Rules

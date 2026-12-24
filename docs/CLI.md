@@ -74,7 +74,16 @@ Export a built bundle to a target engine layout.
 - `--target {generic,roblox}` (required)
 - `-o`, `--output-dir DIR` (required)
 - `--allow-aliases` — allow explicit aliased missing states
+- `--allow-overwrite` — permit overwriting an existing non-empty export directory (defaults to fail-closed)
 - `--json`
+
+### `apl {inspect,plan,verify,apply,rollback}`
+Safe, fail-closed downstream adapter bridge (see [`docs/APL_BRIDGE.md`](APL_BRIDGE.md)).
+- `apl inspect --game-root <COPY> [--ref <sha>] [--json]` (read-only)
+- `apl plan --bundle <manifest> --game-root <COPY> --profile <profile> --mapping <mapping.json> --output-dir <dir> [--ref <sha>] [--allow-overwrite] [--allow-delete] [--allow-aliases] [--production-ready] [--json]` (read-only on target)
+- `apl verify --plan <plan.json> --game-root <COPY> [--json]` (read-only)
+- `apl apply --plan <plan.json> --sandbox-root <COPY> --confirm-sandbox [--run-packer] [--receipt-dir <dir>] [--json]` (sandbox only; requires `.character_pixel_sandbox.json`)
+- `apl rollback --receipt <receipt.json> --sandbox-root <COPY> [--json]` (restores exact pre-apply hashes)
 
 ### `demo`
 Run offline end-to-end Gate Warden sample build (9 states, 63 frames, 3 atlas pages).

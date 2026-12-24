@@ -3,13 +3,17 @@
 ## Current Status
 
 - Branch: `master`
-- Tested payload commit (prior to R8 docs update): `9c018e7`
+- Tested payload commit (merged R1+R2, R3, R6+R7 prior to closeout docs update): `e8c3d4d`
 - Sample asset: **Gate Warden** (`elite`) — **9 states / 63 real frames / 3 atlas pages**
-  (`gate_warden.png`, `gate_warden_1.png`, `gate_warden_2.png`)
-- `PRODUCTION_GAME_INTEGRATION_APPROVED=false`
+  (`gate_warden.png`, `gate_warden_1.png`, `gate_warden_2.png`); Ultimate 0..7 flagged
+  `vfx_separation_required=true` / `qc_status=WARN`
+- `PRODUCTION_GAME_INTEGRATION_APPROVED=false` (all owner/production/APL write gates remain `false`)
 - Owner visual acceptance: **pending** for the 42 new frames (`run`, `cast`, `ultimate`, `victory`,
-  `awaken`)
+  `awaken`) and separate VFX authoring for Ultimate 0..7
 - CI Roblox Studio status: `WINDOWS_STUDIO_NOT_RUN`
+- New capabilities: versioned profiles (`docs/PROFILE_MATRIX.md`), safe downstream bridge
+  (`docs/APL_BRIDGE.md`, `character-pixel apl {inspect,plan,verify,apply,rollback}`),
+  `requirements.lock` unified CI + cross-OS RGBA comparator (`scripts/compare_cross_os.py`).
 
 ## Exact Re-Verification Commands
 

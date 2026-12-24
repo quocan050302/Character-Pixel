@@ -32,8 +32,11 @@ Entry point: `character-pixel = "character_pixel.cli:main"` (also runnable via `
 | `build` | Extract, chroma-clean, align, pivot-register, and pack all character states into `1024x1024` atlas pages + deterministic manifest. |
 | `validate` | Validate a built manifest and atlas pages against `schemas/manifest.schema.json`, SHA-256 checksums, frame bounds, events, and determinism rules. |
 | `preview` | Render animated preview artifacts (e.g., GIF/contact sheets) inside `outputs/` without mutating built atlas pages. |
-| `export` | Export validated assets to target engine layouts (e.g., `--target roblox`). |
+| `export` | Export validated assets to target engine layouts (e.g., `--target roblox`, fail-closed without `--allow-overwrite`). |
+| `apl` | Safe downstream adapter subcommands: `inspect`, `plan`, `verify`, `apply --confirm-sandbox`, `rollback` (see [`docs/APL_BRIDGE.md`](APL_BRIDGE.md)). |
 | `demo` | Run a self-contained offline end-to-end sample build into `outputs/` for smoke verification. |
+
+Target profiles (`authoring_highres`, `apl_legacy_9state`, `apl_a85_candidate`) are config-driven under `configs/profiles/` and documented in [`docs/PROFILE_MATRIX.md`](PROFILE_MATRIX.md). Gate fields (`technical_export_valid`, `contract_compatible`, `owner_approved`, `production_ready`) are decoupled and fail-closed.
 
 ---
 

@@ -49,7 +49,9 @@ The Roblox exporter enforces the canonical 9-state contract from [`docs/PROJECT_
 ### Strict Guarantees
 - **Actor ID == filename stem:** ASCII `snake_case` ID matching `<id>.json`, `<id>.png`, `<id>_1.png`, `<id>_2.png`.
 - **0-based page indices:** Mapped cleanly to page keys `"0"`, `"1"`, `"2"`, etc.
-- **Dimension cap:** Every atlas page PNG is validated `<= 1024x1024`. Every frame rectangle `[x, y, w, h, page_index]` is validated inside its page bounds.
+- **Dimension cap:** Every atlas page PNG is validated `<= 1024x1024` (with `>=1px` gutter check). Every frame rectangle `[x, y, w, h, page_index]` is validated inside its page bounds.
+- **Overwrite protection:** `export` fails closed on non-empty target directories unless `--allow-overwrite` is explicitly passed.
+- **Downstream bridge:** Use the fail-closed `character-pixel apl {inspect,plan,verify,apply,rollback}` commands documented in [`docs/APL_BRIDGE.md`](APL_BRIDGE.md) and versioned target profiles in [`docs/PROFILE_MATRIX.md`](PROFILE_MATRIX.md). Never place `catalog_mapping.json` or `manifest.json` inside `assets/original/sprites/`, and never replace a game's `Rects.luau` with `RectsPreview.luau`.
 - **Fail-closed on missing states:** Exporting fewer than 9 states fails with an error by default. When explicitly invoked with `--allow-aliases` (e.g., for previewing a 4-state POC bundle), every aliased state is tagged:
   ```json
   {
