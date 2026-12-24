@@ -17,6 +17,15 @@ from character_pixel.config import (
     find_repo_root,
     normalize_hex_color,
 )
+from character_pixel.integrations.apl import (
+    SUPPORTED_PROFILES as APL_SUPPORTED_PROFILES,
+    apply_apl_plan,
+    inspect_game_repo,
+    plan_apl_integration,
+    rollback_apl_receipt,
+    verify_apl_plan,
+)
+from character_pixel.integrations.apl.security import AplBridgeError
 from character_pixel.pipeline import (
     BuildError,
     ExtractionError,
@@ -290,22 +299,98 @@ def _cmd_export(args: argparse.Namespace) -> int:
 
     out_dir = Path(args.output_dir).resolve()
     sig = inspect.signature(export_bundle)
+    kwargs: dict[str, Any] = {
+        "bundle_dir": bundle_dir,
+        "target": args.target,
+        "out_dir": out_dir,
+    }
     if "allow_aliases" in sig.parameters:
-        result = export_bundle(
-            bundle_dir=bundle_dir,
-            target=args.target,
-            out_dir=out_dir,
-            allow_aliases=args.allow_aliases,
-        )
-    else:
-        result = export_bundle(
-            bundle_dir=bundle_dir,
-            target=args.target,
-            out_dir=out_dir,
-        )
+        kwargs["allow_aliases"] = args.allow_aliases
+    if "allow_overwrite" in sig.parameters:
+        kwargs["allow_overwrite"] = args.allow_overwrite
+    result = export_bundle(**kwargs)
 
     lines = [f"Exported '{args.target}' bundle -> {out_dir.name}"]
     _emit(result if isinstance(result, dict) else {"ok": True, "result": result}, args.json, lines)
+    return 0
+
+
+def _cmd_apl_inspect(args: argparse.Namespace) -> int:
+    res = inspect_game_repo(Path(args.game_root), expected_ref=args.ref)
+    lines = [
+        f"APL inspect {'PASS' if res['ok'] else 'FAIL'} "
+        f"(branch={res['target']['branch']}, sha={res['target']['head_sha'][:12]}, "
+        f"dirty={res['target']['is_dirty']})",
+        f"  sprites={len(res['inventory']['sprite_jsons'])} json / {len(res['inventory']['sprite_pngs'])} png "
+        f"| ui={len(res['inventory']['ui_pngs'])} png | audio={len(res['inventory']['audio_wavs'])} wav",
+    ]
+    for err in res["errors"]:
+        lines.append(f"  ERROR [{err['code']}] {err['message']}")
+    _emit(res, args.json, lines)
+    return 0 if res["ok"] else 1
+
+
+def _cmd_apl_plan(args: argparse.Namespace) -> int:
+    res = plan_apl_integration(
+        bundle_path=Path(args.bundle),
+        game_root=Path(args.game_root),
+        profile=args.profile,
+        mapping_path=Path(args.mapping),
+        output_dir=Path(args.output_dir),
+        expected_ref=args.ref,
+        allow_overwrite=args.allow_overwrite,
+        allow_delete=args.allow_delete,
+        allow_aliases=args.allow_aliases,
+        production_ready=args.production_ready,
+    )
+    lines = [
+        f"APL plan PASS: id={res['plan_id']} -> {res['plan_path']}",
+        f"  add={len(res['proposed_add'])} replace={len(res['proposed_replace'])} "
+        f"delete={len(res['proposed_delete'])} production_ready={res['production_ready']}",
+    ]
+    _emit(res, args.json, lines)
+    return 0
+
+
+def _cmd_apl_verify(args: argparse.Namespace) -> int:
+    res = verify_apl_plan(Path(args.plan), Path(args.game_root))
+    lines = [
+        f"APL verify {'PASS' if res['ok'] else 'FAIL'}: "
+        f"plan_id={res['plan_id']} state={res['state']}",
+    ]
+    for err in res["errors"]:
+        lines.append(f"  ERROR [{err['code']}] {err['message']}")
+    _emit(res, args.json, lines)
+    return 0 if res["ok"] else 1
+
+
+def _cmd_apl_apply(args: argparse.Namespace) -> int:
+    res = apply_apl_plan(
+        plan_path=Path(args.plan),
+        sandbox_root=Path(args.sandbox_root),
+        confirm_sandbox=args.confirm_sandbox,
+        run_packer=args.run_packer,
+        receipt_dir=Path(args.receipt_dir) if args.receipt_dir else None,
+    )
+    lines = [
+        f"APL apply {res['status'].upper()}: plan_id={res['plan_id']} "
+        f"applied={res['applied_count']} idempotent={res['idempotent']}",
+    ]
+    _emit(res, args.json, lines)
+    return 0
+
+
+def _cmd_apl_rollback(args: argparse.Namespace) -> int:
+    res = rollback_apl_receipt(
+        receipt_path=Path(args.receipt),
+        sandbox_root=Path(args.sandbox_root),
+        confirm_sandbox=True,
+    )
+    lines = [
+        f"APL rollback {res['status'].upper()}: plan_id={res['plan_id']} "
+        f"restored={res['restored_count']} idempotent={res['idempotent']}",
+    ]
+    _emit(res, args.json, lines)
     return 0
 
 
@@ -426,6 +511,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_exp.add_argument("--target", required=True, choices=("generic", "roblox"), help="Export target")
     p_exp.add_argument("-o", "--output-dir", required=True, help="Export output directory")
     p_exp.add_argument("--allow-aliases", action="store_true", help="Allow explicit aliased missing states")
+    p_exp.add_argument("--allow-overwrite", action="store_true", help="Allow overwriting existing export files")
     p_exp.add_argument("--json", action="store_true")
     p_exp.set_defaults(func=_cmd_export)
 
@@ -437,6 +523,51 @@ def build_parser() -> argparse.ArgumentParser:
     p_demo.add_argument("--json", action="store_true")
     p_demo.set_defaults(func=_cmd_demo)
 
+    # apl bridge
+    p_apl = sub.add_parser("apl", help="Reusable APL integration bridge (plan/verify/sandbox-apply/rollback)")
+    apl_sub = p_apl.add_subparsers(dest="apl_command", required=True)
+
+    p_apl_ins = apl_sub.add_parser("inspect", help="Read-only inspection of an APL repository copy")
+    p_apl_ins.add_argument("--game-root", required=True, help="Path to APL repository copy")
+    p_apl_ins.add_argument("--ref", help="Optional expected branch name or commit SHA prefix")
+    p_apl_ins.add_argument("--json", action="store_true")
+    p_apl_ins.set_defaults(func=_cmd_apl_inspect)
+
+    p_apl_plan = apl_sub.add_parser("plan", help="Generate deterministic read-only integration plan")
+    p_apl_plan.add_argument("--bundle", required=True, help="Path to bundle manifest.json or directory")
+    p_apl_plan.add_argument("--game-root", required=True, help="Path to APL repository copy")
+    p_apl_plan.add_argument("--profile", required=True, choices=APL_SUPPORTED_PROFILES, help="Target runtime profile")
+    p_apl_plan.add_argument("--mapping", required=True, help="Path to identity/approval mapping JSON")
+    p_apl_plan.add_argument("--output-dir", required=True, help="Output directory for plan, staged files, and patches")
+    p_apl_plan.add_argument("--ref", help="Optional expected branch name or commit SHA prefix")
+    p_apl_plan.add_argument("--allow-overwrite", action="store_true", help="Allow replacing existing actor files")
+    p_apl_plan.add_argument("--allow-delete", action="store_true", help="Allow delete operations")
+    p_apl_plan.add_argument("--allow-aliases", action="store_true", help="Allow non-production aliased states")
+    p_apl_plan.add_argument("--production-ready", action="store_true", help="Require production_ready approvals & non-alias states")
+    p_apl_plan.add_argument("--json", action="store_true")
+    p_apl_plan.set_defaults(func=_cmd_apl_plan)
+
+    p_apl_ver = apl_sub.add_parser("verify", help="Read-only verification of plan against target game root")
+    p_apl_ver.add_argument("--plan", required=True, help="Path to plan.json")
+    p_apl_ver.add_argument("--game-root", required=True, help="Path to APL repository copy")
+    p_apl_ver.add_argument("--json", action="store_true")
+    p_apl_ver.set_defaults(func=_cmd_apl_verify)
+
+    p_apl_app = apl_sub.add_parser("apply", help="Atomically apply plan into a marked disposable sandbox")
+    p_apl_app.add_argument("--plan", required=True, help="Path to plan.json")
+    p_apl_app.add_argument("--sandbox-root", required=True, help="Path to marked disposable sandbox copy")
+    p_apl_app.add_argument("--confirm-sandbox", action="store_true", help="Explicit confirmation for sandbox mutation")
+    p_apl_app.add_argument("--run-packer", action="store_true", help="Run tools/ui/pack.py isolation check inside sandbox")
+    p_apl_app.add_argument("--receipt-dir", help="Optional directory for backups and receipt.json")
+    p_apl_app.add_argument("--json", action="store_true")
+    p_apl_app.set_defaults(func=_cmd_apl_apply)
+
+    p_apl_rb = apl_sub.add_parser("rollback", help="Verify and roll back a sandbox using receipt.json")
+    p_apl_rb.add_argument("--receipt", required=True, help="Path to receipt.json")
+    p_apl_rb.add_argument("--sandbox-root", required=True, help="Path to marked disposable sandbox copy")
+    p_apl_rb.add_argument("--json", action="store_true")
+    p_apl_rb.set_defaults(func=_cmd_apl_rollback)
+
     return parser
 
 
@@ -447,12 +578,40 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         return int(args.func(args))
+    except AplBridgeError as exc:
+        if getattr(args, "json", False):
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "code": exc.code,
+                        "message": exc.message,
+                        "details": exc.details,
+                    },
+                    indent=2,
+                    sort_keys=True,
+                    ensure_ascii=True,
+                )
+            )
+        else:
+            logger.error("%s", exc)
+        return 2
     except (ConfigError, ExtractionError, NormalizationError, PackError) as exc:
         logger.error("%s", exc)
         return 2
-    except (BuildError, ValueError, FileNotFoundError) as exc:
+    except (BuildError, ValueError, FileNotFoundError, FileExistsError) as exc:
+        if getattr(args, "json", False) and isinstance(exc, FileExistsError):
+            print(
+                json.dumps(
+                    {"ok": False, "code": "FILE_EXISTS", "message": str(exc)},
+                    indent=2,
+                    sort_keys=True,
+                    ensure_ascii=True,
+                )
+            )
+            return 2
         logger.error("%s", exc)
-        return 1
+        return 2 if isinstance(exc, FileExistsError) else 1
     except KeyboardInterrupt:
         return 130
 

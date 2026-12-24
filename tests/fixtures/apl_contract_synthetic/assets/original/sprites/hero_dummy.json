@@ -1,0 +1,32 @@
+{
+  "cell": [
+    16,
+    16
+  ],
+  "gutter": 1,
+  "id": "hero_dummy",
+  "license": "MIT-SYNTHETIC-TEST",
+  "pages": {
+    "hero_dummy.png": "c036b52a825e0c85848f59cc7aba87f14f081acdeb82d871dce292e49aefa894"
+  },
+  "pivot": [
+    8,
+    15
+  ],
+  "states": {
+    "idle": {
+      "events": {},
+      "fps": 8,
+      "frames": [
+        [
+          0,
+          0,
+          16,
+          16,
+          0
+        ]
+      ],
+      "loop": true
+    }
+  }
+}
