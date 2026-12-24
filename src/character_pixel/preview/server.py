@@ -2670,13 +2670,89 @@ class PreviewState:
                 with self._lock:
                     res = skills_mod.remove_skill(self.projects_root, safe_cid, sid)
                 return {"ok": True, "character_id": safe_cid, "action": action, "result": res, "source": "factory.skills"}
+            if action == "reorder":
+                order = body.get("order") or []
+                if not isinstance(order, list):
+                    raise ValueError("reorder requires 'order' list of skill_id strings.")
+                with self._lock:
+                    load_fn = getattr(skills_mod, "load_skill_set", None)
+                    save_fn = getattr(skills_mod, "save_skill_set", None)
+                    path = self._skill_set_path(pdir)
+                    doc = load_fn(self.projects_root, safe_cid) if callable(load_fn) else (_read_json_file(path) if path.is_file() else {})
+                    raw_skills = doc.get("skills")
+                    if isinstance(raw_skills, dict):
+                        reordered_dict: dict[str, Any] = {}
+                        remaining = dict(raw_skills)
+                        for sid in order:
+                            key = str(sid)
+                            if key in remaining:
+                                reordered_dict[key] = remaining.pop(key)
+                        reordered_dict.update(remaining)
+                        doc["skills"] = reordered_dict
+                        doc["order"] = list(reordered_dict.keys())
+                        if callable(save_fn):
+                            save_fn(self.projects_root, safe_cid, doc)
+                        else:
+                            _atomic_write_json(path, doc)
+                        return {
+                            "ok": True,
+                            "character_id": safe_cid,
+                            "action": action,
+                            "order": list(reordered_dict.keys()),
+                            "skills": list(reordered_dict.values()),
+                            "source": "factory.skills",
+                        }
+                    elif isinstance(raw_skills, list):
+                        by_id = {str(s.get("skill_id")): s for s in raw_skills if isinstance(s, dict)}
+                        reordered_list = [by_id.pop(str(sid)) for sid in order if str(sid) in by_id]
+                        reordered_list.extend(by_id.values())
+                        doc["skills"] = reordered_list
+                        if callable(save_fn):
+                            save_fn(self.projects_root, safe_cid, doc)
+                        else:
+                            _atomic_write_json(path, doc)
+                        return {
+                            "ok": True,
+                            "character_id": safe_cid,
+                            "action": action,
+                            "order": [str(s.get("skill_id")) for s in reordered_list],
+                            "skills": reordered_list,
+                            "source": "factory.skills",
+                        }
+                return {"ok": True, "character_id": safe_cid, "action": action, "order": [], "skills": [], "source": "factory.skills"}
         except ImportError:
             pass
 
         with self._lock:
             path = self._skill_set_path(pdir)
             doc = _read_json_file(path) if path.is_file() else self._default_skill_set(safe_cid, pdir)
-            items = list(doc.get("skills") or [])
+            raw_skills = doc.get("skills")
+            if isinstance(raw_skills, dict):
+                if action == "reorder":
+                    order = body.get("order") or []
+                    if not isinstance(order, list):
+                        raise ValueError("reorder requires 'order' list of skill_id strings.")
+                    reordered_dict = {}
+                    remaining = dict(raw_skills)
+                    for sid in order:
+                        key = str(sid)
+                        if key in remaining:
+                            reordered_dict[key] = remaining.pop(key)
+                    reordered_dict.update(remaining)
+                    doc["skills"] = reordered_dict
+                    doc["order"] = list(reordered_dict.keys())
+                    _atomic_write_json(path, doc)
+                    return {
+                        "ok": True,
+                        "character_id": safe_cid,
+                        "action": action,
+                        "order": list(reordered_dict.keys()),
+                        "skills": list(reordered_dict.values()),
+                        "source": "ui_fallback",
+                    }
+                items = list(raw_skills.values())
+            else:
+                items = list(raw_skills or [])
 
             if action == "reorder":
                 order = body.get("order") or []
@@ -2972,7 +3048,31 @@ class PreviewState:
                 with self._lock:
                     res = exp_fn(self.projects_root, safe_cid, out_dir, allow_overwrite=allow_overwrite)
                 if isinstance(res, dict):
-                    return {"ok": True, "character_id": safe_cid, "source": "factory.unified_export", **res}
+                    payload: dict[str, Any] = {"ok": True, "character_id": safe_cid, "source": "factory.unified_export", **res}
+                    if "manifest" not in payload:
+                        manifest_obj: dict[str, Any] | None = None
+                        m_rel = res.get("manifest_path")
+                        candidates: list[Path] = []
+                        if isinstance(m_rel, str) and m_rel.strip():
+                            p_cand = Path(m_rel)
+                            candidates.append(p_cand if p_cand.is_absolute() else (out_dir / m_rel))
+                        candidates.append(out_dir / "unified_manifest.json")
+                        for cand in candidates:
+                            try:
+                                resolved = cand.resolve()
+                                if _is_within(resolved, out_dir) and resolved.is_file():
+                                    manifest_obj = _read_json_file(resolved)
+                                    break
+                            except Exception:
+                                continue
+                        if manifest_obj is None:
+                            gates = res.get("gates") if isinstance(res.get("gates"), dict) else {}
+                            manifest_obj = {
+                                "game_integration_ready": bool(gates.get("game_integration_ready", res.get("game_integration_ready", False))),
+                                "production_ready": bool(gates.get("production_ready", False)),
+                            }
+                        payload["manifest"] = manifest_obj
+                    return payload
                 return {"ok": True, "character_id": safe_cid, "result": str(res), "source": "factory.unified_export"}
         except ImportError:
             pass

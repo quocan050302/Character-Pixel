@@ -640,12 +640,15 @@ def test_cp05_skills_vfx_phases_unified_export_and_executor_honesty(isolated_ui_
         assert st == 200
 
         ids_rev = [s["skill_id"] for s in reversed(skills)]
-        st, _, _ = _http_request(
+        st, _, body = _http_request(
             f"{base_url}/api/projects/boss_titan/skills",
             method="POST",
             json_body={"action": "reorder", "order": ids_rev},
         )
         assert st == 200
+        reordered = json.loads(body.decode("utf-8"))["skills"]
+        assert len(reordered) == len(skills)
+        assert [s["skill_id"] for s in reordered] == ids_rev
 
         st, _, _ = _http_request(
             f"{base_url}/api/projects/boss_titan/skills",
