@@ -46,6 +46,15 @@
 
   const $ = (id) => document.getElementById(id);
 
+  function escapeHtml(value) {
+    return String(value ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
   function setStatus(text, kind) {
     const pill = $("statusPill");
     if (!pill) return;
@@ -216,18 +225,18 @@
         body.className = "project-body";
         body.innerHTML = `
           <div class="project-title-row">
-            <span class="project-title">${p.display_name}</span>
-            <span class="pill pill-${statusPillClass(p.status)}">${p.status}</span>
+            <span class="project-title">${escapeHtml(p.display_name)}</span>
+            <span class="pill pill-${escapeHtml(statusPillClass(p.status))}">${escapeHtml(p.status)}</span>
           </div>
           <div class="project-meta">
-            <span>id: ${p.character_id}</span>
-            <span>tier: ${p.tier}</span>
-            <span>profile: ${p.profile}</span>
+            <span>id: ${escapeHtml(p.character_id)}</span>
+            <span>tier: ${escapeHtml(p.tier)}</span>
+            <span>profile: ${escapeHtml(p.profile)}</span>
           </div>
           <div class="project-meta">
-            <span>states: ${p.completed_states}/${p.total_states}</span>
-            <span>canonical: ${p.approval_status}</span>
-            <span>v${p.version}</span>
+            <span>states: ${escapeHtml(p.completed_states)}/${escapeHtml(p.total_states)}</span>
+            <span>canonical: ${escapeHtml(p.approval_status)}</span>
+            <span>v${escapeHtml(p.version)}</span>
           </div>
         `;
         const actions = document.createElement("div");
@@ -415,15 +424,16 @@
 
       const tr = document.createElement("tr");
       const job = (p.jobs || []).slice().reverse().find((j) => j.job_id === r.job_id);
+      const genLabel = r.raw_present ? (r.generated_count > 0 ? String(r.generated_count) : "raw") : "0";
       tr.innerHTML = `
-        <td><input type="checkbox" class="fac-state-cb" value="${r.state}" /></td>
-        <td class="mono"><strong>${r.state}</strong></td>
-        <td class="mono">${r.grid}</td>
-        <td class="mono">${r.frame_target}</td>
-        <td class="mono">${r.generated_count}</td>
-        <td class="mono">${r.attempt}</td>
-        <td><span class="pill pill-${statusPillClass(r.status)}">${r.status}</span></td>
-        <td class="mono">${r.error || (r.latest_rev ? r.latest_rev : "—")}</td>
+        <td><input type="checkbox" class="fac-state-cb" value="${escapeHtml(r.state)}" /></td>
+        <td class="mono"><strong>${escapeHtml(r.state)}</strong></td>
+        <td class="mono">${escapeHtml(r.grid)}</td>
+        <td class="mono">${escapeHtml(r.frame_target)}</td>
+        <td class="mono">${escapeHtml(genLabel)}</td>
+        <td class="mono">${escapeHtml(r.attempt)}</td>
+        <td><span class="pill pill-${escapeHtml(statusPillClass(r.status))}">${escapeHtml(r.status)}</span></td>
+        <td class="mono">${escapeHtml(r.error || (r.latest_rev ? r.latest_rev : "—"))}</td>
       `;
       const tdAct = document.createElement("td");
       tdAct.className = "row-actions";
@@ -558,13 +568,13 @@
         const activeStr = p.active_job ? `${p.active_job.state} (a${p.active_job.attempt}, ${p.active_job.status})` : "—";
         const missingStr = (p.missing_states || []).length ? p.missing_states.join(", ") : "none";
         tr.innerHTML = `
-          <td class="mono"><strong>${p.character_id}</strong></td>
-          <td class="mono">${p.tier}</td>
-          <td class="mono">${p.profile}</td>
-          <td><span class="pill pill-${statusPillClass(p.status)}">${p.status}</span></td>
-          <td class="mono">${p.completed_states} / ${p.total_states}</td>
-          <td class="mono">${missingStr}</td>
-          <td class="mono">${activeStr}</td>
+          <td class="mono"><strong>${escapeHtml(p.character_id)}</strong></td>
+          <td class="mono">${escapeHtml(p.tier)}</td>
+          <td class="mono">${escapeHtml(p.profile)}</td>
+          <td><span class="pill pill-${escapeHtml(statusPillClass(p.status))}">${escapeHtml(p.status)}</span></td>
+          <td class="mono">${escapeHtml(p.completed_states)} / ${escapeHtml(p.total_states)}</td>
+          <td class="mono">${escapeHtml(missingStr)}</td>
+          <td class="mono">${escapeHtml(activeStr)}</td>
         `;
         const td = document.createElement("td");
         td.className = "row-actions";
@@ -864,11 +874,11 @@
       btn.className = "state-item";
       btn.dataset.state = name;
       btn.innerHTML = `
-        <span class="state-name">${name}</span>
+        <span class="state-name">${escapeHtml(name)}</span>
         <span class="state-meta">
           ${st.events.length ? '<span class="ev-dot" title="Has events"></span>' : ""}
-          <span>${st.frames.length}f</span>
-          <span>${st.fps}</span>
+          <span>${escapeHtml(st.frames.length)}f</span>
+          <span>${escapeHtml(st.fps)}</span>
         </span>
       `;
       btn.onclick = () => selectState(name);

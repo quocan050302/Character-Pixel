@@ -37,6 +37,7 @@ ALLOWED_SERVE_EXTENSIONS = frozenset(
 )
 STATIC_EXTENSIONS = frozenset({".html", ".js", ".css", ".png", ".svg", ".ico"})
 SNAKE_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+SAFE_JOB_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
 HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 REV_RE = re.compile(r"^rev_\d{3,}$")
 WINDOWS_RESERVED_NAMES = frozenset(
@@ -964,6 +965,28 @@ class PreviewState:
             return f"projects/{_to_rel_posix(res, self.projects_root)}"
         return path.name
 
+    def _find_job_file(self, p_dir: Path, job_id: str) -> Path | None:
+        if not SAFE_JOB_ID_RE.match(job_id) or ".." in job_id:
+            raise ValueError("Invalid job_id format.")
+        direct = (p_dir / "jobs" / f"{job_id}.json").resolve()
+        if _is_within(direct, p_dir.resolve()) and direct.is_file():
+            return direct
+        raw_dir = p_dir / "raw"
+        if raw_dir.is_dir():
+            for rf in raw_dir.rglob(f"{job_id}.request.json"):
+                res = rf.resolve()
+                if _is_within(res, raw_dir.resolve()) and res.is_file():
+                    return res
+        return None
+
+    def _update_job_record(self, p_dir: Path, job: dict[str, Any]) -> None:
+        jid = str(job.get("job_id") or "")
+        target = self._find_job_file(p_dir, jid) if jid else None
+        if target is None:
+            target = p_dir / "jobs" / f"{jid}.json"
+        clean = {k: v for k, v in job.items() if not k.startswith("_")}
+        _atomic_write_json(target, clean)
+
     def _load_jobs(self, p_dir: Path) -> list[dict[str, Any]]:
         jobs: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
@@ -1062,7 +1085,8 @@ class PreviewState:
                 {
                     "state": s_name,
                     "frame_target": int(spec.get("frames", 6)),
-                    "generated_count": int(spec.get("frames", 6)) if raw_file is not None else 0,
+                    "raw_present": raw_file is not None,
+                    "generated_count": int(job.get("sliced_frame_count", 0)) if job else 0,
                     "fps": float(spec.get("fps", 8)),
                     "loop": bool(spec.get("loop", False)),
                     "hold": bool(spec.get("hold", False)),
@@ -1460,16 +1484,15 @@ class PreviewState:
             identity["updated_at"] = now
             _atomic_write_json(id_path, identity)
 
-            # Changing canonical revision marks downstream existing jobs STALE honestly.
+            # Changing canonical revision marks downstream existing jobs STALE honestly (in-place, no shadow files).
             if had_prior:
-                for jf in (p_dir / "jobs").glob("*.json"):
+                for job in self._load_jobs(p_dir):
                     try:
-                        job = _read_json_file(jf)
                         if job.get("canonical_rev") != rev and job.get("status") not in ("CANCELLED",):
                             job["status"] = "STALE"
                             job["error"] = f"Canonical changed to {rev}; re-author or re-verify required."
                             job["updated_at"] = now
-                            _atomic_write_json(jf, job)
+                            self._update_job_record(p_dir, job)
                     except Exception:
                         continue
 
@@ -1527,13 +1550,15 @@ class PreviewState:
                 identity["approved_at"] = now
                 identity["approved_by"] = reviewer
                 review["approval_status"] = "APPROVED"
-                # Sync meta.json for current canonical rev
-                meta_p = p_dir / "canonical" / str(identity["canonical_rev"]) / "meta.json"
-                if meta_p.is_file():
-                    meta = _read_json_file(meta_p)
-                    meta["approval_status"] = "APPROVED"
-                    meta["approved_at"] = now
-                    _atomic_write_json(meta_p, meta)
+                # Sync meta.json and/or metadata.json (interop with factory-core #58)
+                can_rev_dir = p_dir / "canonical" / str(identity["canonical_rev"])
+                for meta_name in ("meta.json", "metadata.json"):
+                    meta_p = can_rev_dir / meta_name
+                    if meta_p.is_file():
+                        meta = _read_json_file(meta_p)
+                        meta["approval_status"] = "APPROVED"
+                        meta["approved_at"] = now
+                        _atomic_write_json(meta_p, meta)
             elif decision in ("REJECTED", "NEEDS_REPAIR"):
                 identity["approval_status"] = decision
                 identity["approved_at"] = None
@@ -1666,8 +1691,8 @@ class PreviewState:
 
             target_job: dict[str, Any] | None = None
             if job_id:
-                jf = (p_dir / "jobs" / f"{job_id}.json").resolve()
-                if not _is_within(jf, (p_dir / "jobs").resolve()) or not jf.is_file():
+                jf = self._find_job_file(p_dir, job_id)
+                if jf is None:
                     raise FileNotFoundError(f"Job '{job_id}' not found.")
                 target_job = _read_json_file(jf)
             elif state_name:
@@ -1732,7 +1757,7 @@ class PreviewState:
             }
             target_job["status"] = status_map[action]
             target_job["updated_at"] = now
-            _atomic_write_json(p_dir / "jobs" / f"{target_job['job_id']}.json", target_job)
+            self._update_job_record(p_dir, target_job)
             return {"ok": True, "action": action, "job": target_job}
 
     def upload_raw_sheet(self, character_id: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -1767,7 +1792,7 @@ class PreviewState:
                     "imported_at": now,
                 },
             )
-            # Mark latest job for this state as GENERATED if present
+            # Mark latest job for this state as GENERATED if present (in-place, no shadow file)
             jobs = [j for j in self._load_jobs(p_dir) if j.get("state") == s_name]
             if jobs:
                 latest = jobs[-1]
@@ -1775,7 +1800,7 @@ class PreviewState:
                 latest["output_rel_path"] = f"raw/{s_name}/{rev}/{s_name}.{ext}"
                 latest["output_sha256"] = sha
                 latest["updated_at"] = now
-                _atomic_write_json(p_dir / "jobs" / f"{latest['job_id']}.json", latest)
+                self._update_job_record(p_dir, latest)
 
             proj = _read_json_file(p_dir / "project.json")
             proj["updated_at"] = now
@@ -1808,8 +1833,7 @@ class PreviewState:
             state_rows = summary.pop("_state_rows", [])
             identity = _read_json_file(p_dir / "identity.json") if (p_dir / "identity.json").is_file() else {}
 
-            missing_states = [r["state"] for r in state_rows if r["generated_count"] == 0]
-            technical_valid = len(missing_states) == 0 and len(state_rows) > 0
+            missing_states = [r["state"] for r in state_rows if not r.get("raw_present")]
             owner_approved = str(identity.get("approval_status", "PROVISIONAL")) == "APPROVED"
 
             rev = _next_rev(p_dir / "builds")
@@ -1829,18 +1853,21 @@ class PreviewState:
                             checksums[f"raw/{r['state']}/{r['latest_rev']}/{r['state']}.{ext}"] = _sha256_file(cand)
                             break
 
+            # Honest fail-closed gates: raw snapshot alone NEVER marks technical_export_valid or contract_compatible True.
             gates = {
-                "technical_export_valid": technical_valid,
+                "technical_export_valid": False,
                 "visual_reviewer_pass": False,
                 "owner_approved": owner_approved,
-                "contract_compatible": technical_valid and variant == "apl_legacy_9state",
-                "production_ready": False,  # Always fail-closed until full pipeline & owner signoff
+                "contract_compatible": False,
+                "production_ready": False,
             }
             meta = {
                 "rev": rev,
                 "character_id": character_id,
                 "variant": variant,
                 "target": target,
+                "snapshot_mode": "raw_snapshot_only",
+                "raw_complete": len(missing_states) == 0 and len(state_rows) > 0,
                 "missing_states": missing_states,
                 "checksums": checksums,
                 "gates": gates,
@@ -1988,6 +2015,11 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
             return data
 
         def do_GET(self) -> None:  # noqa: N802
+            host_hdr = self.headers.get("Host", "")
+            if host_hdr and not _is_loopback_host(host_hdr):
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "Forbidden Host header (loopback only)."})
+                return
+
             parsed = urllib.parse.urlsplit(self.path)
             route = parsed.path
             params = urllib.parse.parse_qs(parsed.query)

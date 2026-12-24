@@ -170,6 +170,14 @@ def test_ui_server_endpoints_and_traversal_security(isolated_ui_sandbox: Path) -
         )
         assert status == 403
 
+        # DNS-rebinding defense: spoofed Host on GET MUST also return 403
+        status, _, _ = _http_request(
+            f"{base_url}/api/health",
+            method="GET",
+            extra_headers={"Host": "evil.example"},
+        )
+        assert status == 403
+
 
 def test_factory_ui_project_lifecycle_jobs_batch_and_restart_persistence(isolated_ui_sandbox: Path) -> None:
     """Exercise project create/upload, canonical review, WAITING_FOR_AGENT jobs, raw upload, build, batch, and restart."""
@@ -304,6 +312,13 @@ def test_factory_ui_project_lifecycle_jobs_batch_and_restart_persistence(isolate
         st, _, b = _http_request(
             f"{base_url}/api/projects/storm_knight/jobs/action",
             method="POST",
+            json_body={"job_id": "../../evil", "action": "pause"},
+        )
+        assert st == 400
+
+        st, _, b = _http_request(
+            f"{base_url}/api/projects/storm_knight/jobs/action",
+            method="POST",
             json_body={
                 "state": "idle",
                 "action": "retry",
@@ -354,6 +369,9 @@ def test_factory_ui_project_lifecycle_jobs_batch_and_restart_persistence(isolate
         assert st == 200
         bld = json.loads(b.decode("utf-8"))["build"]
         assert bld["rev"] == "rev_001"
+        assert bld["snapshot_mode"] == "raw_snapshot_only"
+        assert bld["gates"]["technical_export_valid"] is False
+        assert bld["gates"]["contract_compatible"] is False
         assert bld["gates"]["production_ready"] is False
         assert (projects_root / "storm_knight" / "builds" / "rev_001" / "SHA256SUMS.txt").is_file()
 
