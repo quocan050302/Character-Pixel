@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Character-Pixel — Local Sprite Authoring &amp; Preview</title>
+  <title>Character-Pixel — Local Character Factory Studio</title>
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
@@ -11,201 +11,618 @@
     <div class="brand">
       <span class="brand-mark" aria-hidden="true"></span>
       <span class="brand-title">CHARACTER-PIXEL</span>
-      <span class="brand-tag">LOCAL STUDIO</span>
+      <span class="brand-tag">FACTORY STUDIO</span>
     </div>
 
     <div class="topbar-controls">
+      <span id="activeProjectPill" class="pill pill-muted">PROJECT: NONE</span>
       <label class="inline-field" for="bundleSelect">
         <span>Bundle</span>
         <select id="bundleSelect" aria-label="Select sprite bundle"></select>
       </label>
       <span id="statusPill" class="pill pill-muted">LOADING</span>
-      <button id="refreshBtn" class="btn btn-secondary" type="button" title="Reload bundles and manifest">Refresh</button>
+      <button id="refreshBtn" class="btn btn-secondary" type="button" title="Reload projects, bundles, and queue">Refresh</button>
     </div>
   </header>
 
-  <main class="workbench">
-    <!-- Left Sidebar: Actions & Contact Sheets -->
-    <aside class="panel panel-left">
-      <section class="panel-section">
-        <div class="section-head">
-          <h2>Actions</h2>
-          <span id="stateCountBadge" class="badge">0</span>
-        </div>
-        <div id="stateList" class="state-list" role="listbox" aria-label="Animation states"></div>
-      </section>
+  <div class="shell">
+    <nav class="sidenav" aria-label="Factory views">
+      <button class="nav-tab active" data-view="library" type="button">
+        <span class="nav-num">1</span><span>Project Library</span>
+      </button>
+      <button class="nav-tab" data-view="new" type="button">
+        <span class="nav-num">2</span><span>New Character</span>
+      </button>
+      <button class="nav-tab" data-view="canonical" type="button">
+        <span class="nav-num">3</span><span>Canonical Review</span>
+      </button>
+      <button class="nav-tab" data-view="factory" type="button">
+        <span class="nav-num">4</span><span>Animation Factory</span>
+      </button>
+      <button class="nav-tab" data-view="review" type="button">
+        <span class="nav-num">5</span><span>Animation Review</span>
+      </button>
+      <button class="nav-tab" data-view="export" type="button">
+        <span class="nav-num">6</span><span>Build / Export</span>
+      </button>
+      <button class="nav-tab" data-view="batch" type="button">
+        <span class="nav-num">7</span><span>Batch Queue</span>
+      </button>
 
-      <section class="panel-section" id="contactSheetsSection" hidden>
-        <div class="section-head">
-          <h2>Contact Sheets</h2>
-        </div>
-        <div id="contactSheetList" class="sheet-list"></div>
-      </section>
-    </aside>
-
-    <!-- Center Stage: Viewport + Transport -->
-    <section class="stage-column">
-      <div class="stage-toolbar">
-        <div class="tool-group" role="group" aria-label="Background mode">
-          <span class="tool-label">BG</span>
-          <button class="chip active" data-bg="checker" type="button">Checker</button>
-          <button class="chip" data-bg="battle" type="button">Battle #060418</button>
-          <button class="chip" data-bg="light" type="button">Light</button>
-        </div>
-
-        <div class="tool-group" role="group" aria-label="Pixel zoom">
-          <span class="tool-label">Zoom</span>
-          <button class="chip" data-zoom="1" type="button">1x</button>
-          <button class="chip active" data-zoom="2" type="button">2x</button>
-          <button class="chip" data-zoom="4" type="button">4x</button>
-        </div>
-
-        <div class="tool-group" role="group" aria-label="Overlays">
-          <button id="toggleGridBtn" class="chip active" type="button">Grid</button>
-          <button id="togglePivotBtn" class="chip active" type="button">Pivot</button>
-          <button id="toggleCanonicalBtn" class="chip active" type="button">Canonical</button>
+      <div class="sidenav-footer">
+        <div class="honesty-note">
+          <strong>Offline Local Mode</strong><br />
+          Bound to <code>127.0.0.1</code> only. AI generation jobs emit <code>WAITING_FOR_AGENT</code> dispatch specs — never faked in Python.
         </div>
       </div>
+    </nav>
 
-      <div class="viewport-grid" id="viewportGrid">
-        <div class="viewport-card">
-          <div class="viewport-head">
-            <span id="activeStateTitle">No State Selected</span>
-            <span id="eventFlashBadge" class="event-flash" aria-live="polite"></span>
+    <main class="main-area">
+      <!-- (1) Project Library -->
+      <section class="view active" id="view-library">
+        <div class="view-head">
+          <div>
+            <h1>Project Library</h1>
+            <p class="view-sub">Real character projects persisted under <code>--projects-root</code> (default <code>projects/</code>).</p>
           </div>
-          <div id="spriteStage" class="canvas-stage bg-checker">
-            <canvas id="spriteCanvas" width="192" height="192" aria-label="Sprite frame canvas"></canvas>
-          </div>
-        </div>
-
-        <div class="viewport-card" id="canonicalCard">
-          <div class="viewport-head">
-            <span>Canonical Reference</span>
-            <span id="canonicalMeta" class="meta-dim">—</span>
-          </div>
-          <div class="canvas-stage bg-battle" id="canonicalStage">
-            <img id="canonicalImg" class="pixel-img" alt="Canonical character reference" hidden />
-            <div id="canonicalEmpty" class="empty-note">No canonical image found</div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Playback & Scrubber -->
-      <div class="transport">
-        <div class="transport-row">
-          <div class="playback-btns">
-            <button id="prevBtn" class="btn btn-secondary" type="button" title="Previous frame">&laquo; Prev</button>
-            <button id="playBtn" class="btn btn-gold" type="button">Play</button>
-            <button id="nextBtn" class="btn btn-secondary" type="button" title="Next frame">Next &raquo;</button>
-          </div>
-
-          <div class="speed-group" role="group" aria-label="Playback speed">
-            <span class="tool-label">Speed</span>
-            <button class="chip" data-speed="0.25" type="button">0.25x</button>
-            <button class="chip" data-speed="0.5" type="button">0.5x</button>
-            <button class="chip active" data-speed="1" type="button">1x</button>
-            <button class="chip" data-speed="2" type="button">2x</button>
-            <button class="chip" data-speed="4" type="button">4x</button>
-          </div>
-
-          <div class="frame-counter">
-            <span id="frameCounterText">0 / 0</span>
+          <div class="view-head-actions">
+            <button class="btn btn-gold" id="libNewBtn" type="button">+ New Character</button>
           </div>
         </div>
 
-        <div class="scrubber-wrap">
-          <input id="frameScrubber" type="range" min="0" max="0" value="0" aria-label="Frame scrubber" />
-          <div id="scrubberTicks" class="scrubber-ticks" aria-hidden="true"></div>
+        <div class="filter-bar">
+          <input id="libSearch" type="text" placeholder="Search character ID or name..." />
+          <select id="libTierFilter" aria-label="Filter by tier">
+            <option value="">All Tiers</option>
+            <option value="standard">standard</option>
+            <option value="elite">elite</option>
+            <option value="boss">boss</option>
+          </select>
+          <select id="libStatusFilter" aria-label="Filter by status">
+            <option value="">All Statuses</option>
+            <option value="PROVISIONAL">PROVISIONAL</option>
+            <option value="PENDING">PENDING</option>
+            <option value="WAITING_FOR_AGENT">WAITING_FOR_AGENT</option>
+            <option value="REVIEW_PENDING">REVIEW_PENDING</option>
+            <option value="NEEDS_REPAIR">NEEDS_REPAIR</option>
+            <option value="BLOCKED">BLOCKED</option>
+            <option value="PAUSED">PAUSED</option>
+            <option value="CANCELLED">CANCELLED</option>
+            <option value="APPROVED">APPROVED</option>
+          </select>
+          <select id="libProfileFilter" aria-label="Filter by profile">
+            <option value="">All Profiles</option>
+            <option value="apl_legacy_9state">apl_legacy_9state</option>
+            <option value="authoring_highres">authoring_highres</option>
+            <option value="apl_a85_candidate">apl_a85_candidate</option>
+          </select>
+          <span id="libCountBadge" class="badge">0 projects</span>
         </div>
-      </div>
 
-      <!-- Event Trigger Log (proves frame-crossing never misses hit/charge) -->
-      <div class="event-log-bar">
-        <span class="tool-label">Event Log</span>
-        <div id="eventLogList" class="event-log-list"></div>
-        <button id="clearLogBtn" class="chip" type="button">Clear</button>
-      </div>
-    </section>
-
-    <!-- Right Sidebar: Live Inspector + Authoring Controls -->
-    <aside class="panel panel-right">
-      <section class="panel-section">
-        <div class="section-head">
-          <h2>Live Inspector</h2>
-          <span id="qcBadge" class="pill pill-muted">QC</span>
-        </div>
-        <dl class="kv-grid" id="inspectorKv">
-          <dt>Actor ID</dt><dd id="insActor">—</dd>
-          <dt>Action</dt><dd id="insState">—</dd>
-          <dt>Frame</dt><dd id="insFrame">—</dd>
-          <dt>Rect [x,y,w,h]</dt><dd id="insRect">—</dd>
-          <dt>Page</dt><dd id="insPage">—</dd>
-          <dt>FPS / Mode</dt><dd id="insFps">—</dd>
-          <dt>Cell</dt><dd id="insCell">—</dd>
-          <dt>Pivot [x,y]</dt><dd id="insPivot">—</dd>
-          <dt>Events</dt><dd id="insEvents">—</dd>
-          <dt>Semi-Alpha</dt><dd id="insSemiAlpha">—</dd>
-        </dl>
+        <div id="libGrid" class="project-grid"></div>
       </section>
 
-      <section class="panel-section">
-        <div class="section-head">
-          <h2>QC Violations &amp; Warnings</h2>
-          <span id="qcSourceBadge" class="meta-dim">—</span>
+      <!-- (2) New Character -->
+      <section class="view" id="view-new">
+        <div class="view-head">
+          <div>
+            <h1>New Character</h1>
+            <p class="view-sub">Upload a PNG, JPEG, or WebP reference image (validated magic bytes, content-type, size) to create a real project on disk.</p>
+          </div>
         </div>
-        <ul id="qcList" class="qc-list"></ul>
-      </section>
 
-      <section class="panel-section">
-        <div class="section-head">
-          <h2>Authoring Controls</h2>
-        </div>
-        <div class="form-grid">
-          <label class="field">
-            <span>Cell Width</span>
-            <input id="ctrlCellW" type="number" min="16" max="512" step="1" value="192" />
-          </label>
-          <label class="field">
-            <span>Cell Height</span>
-            <input id="ctrlCellH" type="number" min="16" max="512" step="1" value="192" />
-          </label>
-          <label class="field">
-            <span>Pivot X</span>
-            <input id="ctrlPivotX" type="number" min="0" max="512" step="1" value="96" />
-          </label>
-          <label class="field">
-            <span>Pivot Y</span>
-            <input id="ctrlPivotY" type="number" min="0" max="512" step="1" value="184" />
-          </label>
-          <label class="field">
-            <span>Chroma Key</span>
-            <div class="color-row">
-              <input id="ctrlKeyPicker" type="color" value="#00ff00" aria-label="Chroma key color picker" />
-              <input id="ctrlKeyHex" type="text" value="#00FF00" maxlength="7" aria-label="Chroma key hex" />
+        <div class="two-col">
+          <form id="newCharForm" class="card form-card">
+            <div class="form-grid">
+              <label class="field">
+                <span>Character ID (snake_case)</span>
+                <input id="ncId" type="text" required placeholder="e.g. storm_knight" pattern="^[a-z][a-z0-9_]{0,63}$" />
+              </label>
+              <label class="field">
+                <span>Display Name</span>
+                <input id="ncName" type="text" placeholder="e.g. Storm Knight" />
+              </label>
+              <label class="field">
+                <span>Tier</span>
+                <select id="ncTier">
+                  <option value="standard">standard (160px)</option>
+                  <option value="elite">elite (192px)</option>
+                  <option value="boss">boss (256px)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Role</span>
+                <select id="ncRole">
+                  <option value="fighter">fighter</option>
+                  <option value="tank">tank</option>
+                  <option value="caster">caster</option>
+                  <option value="assassin">assassin</option>
+                  <option value="support">support</option>
+                  <option value="ranged">ranged</option>
+                  <option value="boss">boss</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Profile</span>
+                <select id="ncProfile"></select>
+              </label>
+              <label class="field">
+                <span>Facing</span>
+                <select id="ncFacing">
+                  <option value="right">right</option>
+                  <option value="left">left</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Chroma Key Color</span>
+                <div class="color-row">
+                  <input id="ncKeyPicker" type="color" value="#00ff00" />
+                  <input id="ncKeyHex" type="text" value="#00FF00" maxlength="7" />
+                </div>
+              </label>
+              <label class="field">
+                <span>Display Scale</span>
+                <input id="ncScale" type="number" min="0.25" max="4" step="0.05" value="1.0" />
+              </label>
             </div>
-          </label>
-          <label class="field">
-            <span>Scale</span>
-            <input id="ctrlScale" type="number" min="0.25" max="4" step="0.05" value="1.0" />
-          </label>
+
+            <label class="field">
+              <span>Reference Image (PNG / JPEG / WebP, max 10 MiB)</span>
+              <input id="ncFile" type="file" accept="image/png,image/jpeg,image/webp" required />
+            </label>
+
+            <div class="crop-grid">
+              <label class="field"><span>Crop X</span><input id="ncCropX" type="number" min="0" placeholder="auto" /></label>
+              <label class="field"><span>Crop Y</span><input id="ncCropY" type="number" min="0" placeholder="auto" /></label>
+              <label class="field"><span>Crop W</span><input id="ncCropW" type="number" min="1" placeholder="auto" /></label>
+              <label class="field"><span>Crop H</span><input id="ncCropH" type="number" min="1" placeholder="auto" /></label>
+            </div>
+
+            <div class="field">
+              <span>Selected States</span>
+              <div id="ncStateChecks" class="check-grid"></div>
+            </div>
+
+            <div class="action-row">
+              <button class="btn btn-gold" type="submit" id="ncSubmitBtn">Create Project on Disk</button>
+              <button class="btn btn-secondary" type="reset" id="ncResetBtn">Reset</button>
+            </div>
+            <pre id="ncOutput" class="output-box">Select a reference image to preview crop bounds.</pre>
+          </form>
+
+          <div class="card">
+            <div class="section-head">
+              <h2>Reference &amp; Crop Preview</h2>
+              <span id="ncImgMeta" class="meta-dim">No image loaded</span>
+            </div>
+            <div class="canvas-stage bg-checker crop-stage">
+              <canvas id="ncPreviewCanvas" width="320" height="320"></canvas>
+            </div>
+          </div>
         </div>
-
-        <label class="check-row">
-          <input id="ctrlAllowAliases" type="checkbox" />
-          <span>Allow explicit aliases on Roblox export</span>
-        </label>
-
-        <div class="action-buttons">
-          <button id="rebuildBtn" class="btn btn-gold" type="button">Rebuild</button>
-          <button id="validateBtn" class="btn btn-cyan" type="button">Validate</button>
-          <button id="exportGenericBtn" class="btn btn-secondary" type="button">Export Generic</button>
-          <button id="exportRobloxBtn" class="btn btn-secondary" type="button">Export Roblox</button>
-        </div>
-
-        <pre id="actionOutput" class="output-box" aria-live="polite">Ready (offline local mode).</pre>
       </section>
-    </aside>
-  </main>
+
+      <!-- (3) Canonical Review -->
+      <section class="view" id="view-canonical">
+        <div class="view-head">
+          <div>
+            <h1>Canonical Review</h1>
+            <p class="view-sub">Compare immutable original reference against canonical candidate. Never auto-approved — remains <code>PROVISIONAL</code> until explicit owner approval.</p>
+          </div>
+          <div class="view-head-actions">
+            <span id="canApprovalBadge" class="pill pill-warn">PROVISIONAL</span>
+            <span id="canRevBadge" class="badge">no rev</span>
+          </div>
+        </div>
+
+        <div id="canEmptyBanner" class="banner banner-warn">Select or create a project in Project Library to review its canonical identity.</div>
+
+        <div id="canWorkspace" hidden>
+          <div class="stage-toolbar">
+            <div class="tool-group">
+              <span class="tool-label">BG</span>
+              <button class="chip active" data-can-bg="checker" type="button">Checker</button>
+              <button class="chip" data-can-bg="battle" type="button">Dark #060418</button>
+              <button class="chip" data-can-bg="light" type="button">Light</button>
+            </div>
+            <div class="tool-group">
+              <span class="tool-label">Zoom</span>
+              <button class="chip" data-can-zoom="1" type="button">1x</button>
+              <button class="chip active" data-can-zoom="2" type="button">2x</button>
+              <button class="chip" data-can-zoom="4" type="button">4x</button>
+            </div>
+            <div class="tool-group">
+              <label class="btn btn-cyan file-btn">
+                Upload Candidate Revision
+                <input id="canUploadInput" type="file" accept="image/png,image/jpeg,image/webp" hidden />
+              </label>
+            </div>
+          </div>
+
+          <div class="viewport-grid can-grid">
+            <div class="viewport-card">
+              <div class="viewport-head"><span>Original Reference (immutable)</span><span id="canRefMeta" class="meta-dim">—</span></div>
+              <div id="canRefStage" class="canvas-stage bg-checker">
+                <img id="canRefImg" class="pixel-img" alt="Original reference" hidden />
+                <div id="canRefEmpty" class="empty-note">No reference image</div>
+              </div>
+            </div>
+            <div class="viewport-card">
+              <div class="viewport-head"><span>Canonical Candidate</span><span id="canCandMeta" class="meta-dim">—</span></div>
+              <div id="canCandStage" class="canvas-stage bg-checker">
+                <img id="canCandImg" class="pixel-img" alt="Canonical candidate" hidden />
+                <div id="canCandEmpty" class="empty-note">Upload a canonical candidate to enable approval</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="two-col mt-12">
+            <div class="card">
+              <div class="section-head"><h2>Identity Lock Checklist</h2></div>
+              <div id="canChecklist" class="checklist"></div>
+              <label class="field mt-8">
+                <span>Reviewer Notes</span>
+                <textarea id="canNotes" rows="3" placeholder="Record silhouette, weapon grip, palette, or revision notes..."></textarea>
+              </label>
+              <div class="action-row mt-8">
+                <button id="canSaveBtn" class="btn btn-secondary" type="button">Save Checklist &amp; Anchors</button>
+                <button id="canApproveBtn" class="btn btn-gold" type="button">Approve Canonical</button>
+                <button id="canRejectBtn" class="btn btn-err" type="button">Mark Needs Repair</button>
+              </div>
+              <pre id="canOutput" class="output-box mt-8">Status: PROVISIONAL (explicit approval required).</pre>
+            </div>
+
+            <div class="card">
+              <div class="section-head"><h2>Foot &amp; Body Anchor Box</h2></div>
+              <div class="form-grid">
+                <label class="field"><span>Foot X</span><input id="ancFootX" type="number" min="0" /></label>
+                <label class="field"><span>Foot Y</span><input id="ancFootY" type="number" min="0" /></label>
+                <label class="field"><span>Body X</span><input id="ancBodyX" type="number" min="0" /></label>
+                <label class="field"><span>Body Y</span><input id="ancBodyY" type="number" min="0" /></label>
+                <label class="field"><span>Body W</span><input id="ancBodyW" type="number" min="1" /></label>
+                <label class="field"><span>Body H</span><input id="ancBodyH" type="number" min="1" /></label>
+              </div>
+              <div class="section-head mt-12"><h2>Revision History</h2></div>
+              <ul id="canRevList" class="qc-list"></ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- (4) Animation Factory -->
+      <section class="view" id="view-factory">
+        <div class="view-head">
+          <div>
+            <h1>Animation Factory</h1>
+            <p class="view-sub">Honest two-mode orchestration: <code>Generate</code> writes deterministic job JSON with <code>WAITING_FOR_AGENT</code> + copyable Antigravity prompt. NEVER fakes AI execution in Python.</p>
+          </div>
+          <div class="view-head-actions">
+            <button id="facGenSelectedBtn" class="btn btn-gold" type="button">Generate Selected</button>
+            <button id="facGenAllBtn" class="btn btn-cyan" type="button">Generate All</button>
+          </div>
+        </div>
+
+        <div id="facEmptyBanner" class="banner banner-warn">Select or create a project in Project Library to manage animation jobs.</div>
+
+        <div id="facWorkspace" hidden>
+          <div class="card">
+            <div class="section-head">
+              <h2>State Production Table</h2>
+              <span id="facSummaryMeta" class="meta-dim">0 states</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th><input id="facSelectAll" type="checkbox" aria-label="Select all states" /></th>
+                    <th>State</th>
+                    <th>Grid</th>
+                    <th>Frames</th>
+                    <th>Generated</th>
+                    <th>Attempt</th>
+                    <th>Status</th>
+                    <th>Error / Notes</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="facTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="two-col mt-12">
+            <div class="card">
+              <div class="section-head">
+                <h2>Antigravity Agent Dispatch Prompt / JSON</h2>
+                <button id="facCopyPromptBtn" class="btn btn-secondary" type="button">Copy Prompt</button>
+              </div>
+              <pre id="facDispatchBox" class="output-box tall-box">Generate a state or click "Prompt" on a WAITING_FOR_AGENT job to copy dispatch instructions.</pre>
+            </div>
+
+            <div class="card">
+              <div class="section-head"><h2>Targeted Retry / Raw Sheet Import</h2></div>
+              <div class="form-grid">
+                <label class="field">
+                  <span>Target State</span>
+                  <select id="facRetryState"></select>
+                </label>
+                <label class="field">
+                  <span>Target Frame (optional)</span>
+                  <input id="facRetryFrame" type="number" min="0" placeholder="all frames" />
+                </label>
+              </div>
+              <label class="field">
+                <span>Repair Note</span>
+                <input id="facRetryNote" type="text" placeholder="e.g. keep shield scale consistent on frame 4" />
+              </label>
+              <div class="action-row mt-8">
+                <button id="facRetryBtn" class="btn btn-warn" type="button">Queue Targeted Retry</button>
+                <label class="btn btn-cyan file-btn">
+                  Import Raw Sheet
+                  <input id="facRawUploadInput" type="file" accept="image/png,image/jpeg,image/webp" hidden />
+                </label>
+              </div>
+              <pre id="facActionOutput" class="output-box mt-8">Ready.</pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- (5) Animation Review -->
+      <section class="view" id="view-review">
+        <div class="workbench">
+          <aside class="panel panel-left">
+            <section class="panel-section">
+              <div class="section-head">
+                <h2>Actions</h2>
+                <span id="stateCountBadge" class="badge">0</span>
+              </div>
+              <div id="stateList" class="state-list" role="listbox" aria-label="Animation states"></div>
+            </section>
+
+            <section class="panel-section" id="contactSheetsSection" hidden>
+              <div class="section-head"><h2>Contact Sheets</h2></div>
+              <div id="contactSheetList" class="sheet-list"></div>
+            </section>
+          </aside>
+
+          <section class="stage-column">
+            <div class="stage-toolbar">
+              <div class="tool-group" role="group" aria-label="Background mode">
+                <span class="tool-label">BG</span>
+                <button class="chip active" data-bg="checker" type="button">Checker</button>
+                <button class="chip" data-bg="battle" type="button">Battle #060418</button>
+                <button class="chip" data-bg="light" type="button">Light</button>
+              </div>
+
+              <div class="tool-group" role="group" aria-label="Pixel zoom">
+                <span class="tool-label">Zoom</span>
+                <button class="chip" data-zoom="1" type="button">1x</button>
+                <button class="chip active" data-zoom="2" type="button">2x</button>
+                <button class="chip" data-zoom="4" type="button">4x</button>
+              </div>
+
+              <div class="tool-group" role="group" aria-label="Overlays">
+                <button id="toggleGridBtn" class="chip active" type="button">Grid</button>
+                <button id="togglePivotBtn" class="chip active" type="button">Pivot</button>
+                <button id="toggleCanonicalBtn" class="chip active" type="button">Canonical</button>
+              </div>
+            </div>
+
+            <div class="viewport-grid" id="viewportGrid">
+              <div class="viewport-card">
+                <div class="viewport-head">
+                  <span id="activeStateTitle">No State Selected</span>
+                  <span id="eventFlashBadge" class="event-flash" aria-live="polite"></span>
+                </div>
+                <div id="spriteStage" class="canvas-stage bg-checker">
+                  <canvas id="spriteCanvas" width="192" height="192" aria-label="Sprite frame canvas"></canvas>
+                </div>
+              </div>
+
+              <div class="viewport-card" id="canonicalCard">
+                <div class="viewport-head">
+                  <span>Canonical Reference</span>
+                  <span id="canonicalMeta" class="meta-dim">—</span>
+                </div>
+                <div class="canvas-stage bg-battle" id="canonicalStage">
+                  <img id="canonicalImg" class="pixel-img" alt="Canonical character reference" hidden />
+                  <div id="canonicalEmpty" class="empty-note">No canonical image found</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="transport">
+              <div class="transport-row">
+                <div class="playback-btns">
+                  <button id="prevBtn" class="btn btn-secondary" type="button">&laquo; Prev</button>
+                  <button id="playBtn" class="btn btn-gold" type="button">Play</button>
+                  <button id="nextBtn" class="btn btn-secondary" type="button">Next &raquo;</button>
+                </div>
+
+                <div class="speed-group" role="group" aria-label="Playback speed">
+                  <span class="tool-label">Speed</span>
+                  <button class="chip" data-speed="0.25" type="button">0.25x</button>
+                  <button class="chip" data-speed="0.5" type="button">0.5x</button>
+                  <button class="chip active" data-speed="1" type="button">1x</button>
+                  <button class="chip" data-speed="2" type="button">2x</button>
+                  <button class="chip" data-speed="4" type="button">4x</button>
+                </div>
+
+                <div class="frame-counter"><span id="frameCounterText">0 / 0</span></div>
+              </div>
+
+              <div class="scrubber-wrap">
+                <input id="frameScrubber" type="range" min="0" max="0" value="0" aria-label="Frame scrubber" />
+                <div id="scrubberTicks" class="scrubber-ticks" aria-hidden="true"></div>
+              </div>
+            </div>
+
+            <div class="event-log-bar">
+              <span class="tool-label">Event Log</span>
+              <div id="eventLogList" class="event-log-list"></div>
+              <button id="clearLogBtn" class="chip" type="button">Clear</button>
+            </div>
+          </section>
+
+          <aside class="panel panel-right">
+            <section class="panel-section">
+              <div class="section-head">
+                <h2>Live Inspector</h2>
+                <span id="qcBadge" class="pill pill-muted">QC</span>
+              </div>
+              <dl class="kv-grid" id="inspectorKv">
+                <dt>Actor ID</dt><dd id="insActor">—</dd>
+                <dt>Action</dt><dd id="insState">—</dd>
+                <dt>Frame</dt><dd id="insFrame">—</dd>
+                <dt>Rect [x,y,w,h]</dt><dd id="insRect">—</dd>
+                <dt>Page</dt><dd id="insPage">—</dd>
+                <dt>FPS / Mode</dt><dd id="insFps">—</dd>
+                <dt>Cell</dt><dd id="insCell">—</dd>
+                <dt>Pivot [x,y]</dt><dd id="insPivot">—</dd>
+                <dt>Events</dt><dd id="insEvents">—</dd>
+                <dt>Semi-Alpha</dt><dd id="insSemiAlpha">—</dd>
+              </dl>
+            </section>
+
+            <section class="panel-section">
+              <div class="section-head">
+                <h2>QC &amp; Repair Hints</h2>
+                <span id="qcSourceBadge" class="meta-dim">—</span>
+              </div>
+              <ul id="qcList" class="qc-list"></ul>
+            </section>
+
+            <section class="panel-section">
+              <div class="section-head"><h2>Authoring Controls</h2></div>
+              <div class="form-grid">
+                <label class="field"><span>Cell Width</span><input id="ctrlCellW" type="number" min="16" max="512" step="1" value="192" /></label>
+                <label class="field"><span>Cell Height</span><input id="ctrlCellH" type="number" min="16" max="512" step="1" value="192" /></label>
+                <label class="field"><span>Pivot X</span><input id="ctrlPivotX" type="number" min="0" max="512" step="1" value="96" /></label>
+                <label class="field"><span>Pivot Y</span><input id="ctrlPivotY" type="number" min="0" max="512" step="1" value="184" /></label>
+                <label class="field">
+                  <span>Chroma Key</span>
+                  <div class="color-row">
+                    <input id="ctrlKeyPicker" type="color" value="#00ff00" />
+                    <input id="ctrlKeyHex" type="text" value="#00FF00" maxlength="7" />
+                  </div>
+                </label>
+                <label class="field"><span>Scale</span><input id="ctrlScale" type="number" min="0.25" max="4" step="0.05" value="1.0" /></label>
+              </div>
+              <label class="check-row">
+                <input id="ctrlAllowAliases" type="checkbox" />
+                <span>Allow explicit aliases on Roblox export</span>
+              </label>
+              <div class="action-buttons">
+                <button id="rebuildBtn" class="btn btn-gold" type="button">Rebuild</button>
+                <button id="validateBtn" class="btn btn-cyan" type="button">Validate</button>
+                <button id="exportGenericBtn" class="btn btn-secondary" type="button">Export Generic</button>
+                <button id="exportRobloxBtn" class="btn btn-secondary" type="button">Export Roblox</button>
+              </div>
+              <pre id="actionOutput" class="output-box" aria-live="polite">Ready (offline local mode).</pre>
+            </section>
+          </aside>
+        </div>
+      </section>
+
+      <!-- (6) Build / Export -->
+      <section class="view" id="view-export">
+        <div class="view-head">
+          <div>
+            <h1>Build / Export</h1>
+            <p class="view-sub">Versioned builds with SHA-256 checksums and strictly decoupled technical vs visual vs owner gates.</p>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="section-head"><h2>Build &amp; Export Controls</h2></div>
+            <div class="form-grid">
+              <label class="field">
+                <span>Profile Variant</span>
+                <select id="expVariant">
+                  <option value="authoring_highres">authoring_highres</option>
+                  <option value="apl_legacy_9state">apl_legacy_9state</option>
+                  <option value="apl_a85_candidate">apl_a85_candidate</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Export Target</span>
+                <select id="expTarget">
+                  <option value="generic">generic</option>
+                  <option value="roblox">roblox</option>
+                </select>
+              </label>
+            </div>
+            <div class="action-row mt-8">
+              <button id="expValidateBundleBtn" class="btn btn-cyan" type="button">Validate Active Bundle</button>
+              <button id="expRunProjectBuildBtn" class="btn btn-gold" type="button">Snapshot Project Build</button>
+              <button id="expExportBundleBtn" class="btn btn-secondary" type="button">Export Active Bundle</button>
+            </div>
+            <pre id="expOutput" class="output-box mt-8">Select a variant and target to validate, build, or export.</pre>
+          </div>
+
+          <div class="card">
+            <div class="section-head"><h2>Decoupled Release Gates</h2></div>
+            <dl id="expGates" class="kv-grid">
+              <dt>technical_export_valid</dt><dd id="gateTech">—</dd>
+              <dt>visual_reviewer_pass</dt><dd id="gateVisual">false (manual review required)</dd>
+              <dt>owner_approved</dt><dd id="gateOwner">—</dd>
+              <dt>contract_compatible</dt><dd id="gateContract">—</dd>
+              <dt>production_ready</dt><dd id="gateProd">false (fail-closed)</dd>
+            </dl>
+          </div>
+        </div>
+
+        <div class="card mt-12">
+          <div class="section-head"><h2>Project Build Version History &amp; Checksums</h2></div>
+          <div id="expBuildsList" class="builds-list">No project builds recorded yet.</div>
+        </div>
+      </section>
+
+      <!-- (7) Batch Queue -->
+      <section class="view" id="view-batch">
+        <div class="view-head">
+          <div>
+            <h1>Batch Queue</h1>
+            <p class="view-sub">Real per-project disk state. No fake ETA or fake progress percentages.</p>
+          </div>
+          <div class="view-head-actions">
+            <button id="batchPauseAllBtn" class="btn btn-secondary" type="button">Pause All</button>
+            <button id="batchResumeAllBtn" class="btn btn-cyan" type="button">Resume All</button>
+            <button id="batchCancelAllBtn" class="btn btn-err" type="button">Cancel All</button>
+          </div>
+        </div>
+
+        <div class="stats-row" id="batchStatsRow">
+          <div class="stat-card"><span class="stat-label">Projects</span><span id="statTotal" class="stat-val">0</span></div>
+          <div class="stat-card"><span class="stat-label">WAITING_FOR_AGENT</span><span id="statWaiting" class="stat-val">0</span></div>
+          <div class="stat-card"><span class="stat-label">PAUSED</span><span id="statPaused" class="stat-val">0</span></div>
+          <div class="stat-card"><span class="stat-label">CANCELLED</span><span id="statCancelled" class="stat-val">0</span></div>
+        </div>
+
+        <div class="card mt-12">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Project</th>
+                  <th>Tier</th>
+                  <th>Profile</th>
+                  <th>Status</th>
+                  <th>Actions Done / Total</th>
+                  <th>Missing Actions</th>
+                  <th>Active Job / Attempt</th>
+                  <th>Controls</th>
+                </tr>
+              </thead>
+              <tbody id="batchTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
 
   <script src="/static/app.js"></script>
 </body>

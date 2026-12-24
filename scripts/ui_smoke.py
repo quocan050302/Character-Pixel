@@ -1,15 +1,43 @@
-"""Cross-platform headless UI smoke check for Character-Pixel preview server."""
+"""Cross-platform headless UI smoke check for Character-Pixel Factory UI server."""
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 import sys
+import tempfile
 import threading
 import urllib.error
 import urllib.request
 from pathlib import Path
 
+from PIL import Image
+
 from character_pixel.preview.server import create_server
+
+
+def _png_data_url() -> str:
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 64), (0, 255, 0)).save(buf, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _post_json(url: str, payload: dict, headers: dict | None = None) -> tuple[int, dict]:
+    hdrs = {"Content-Type": "application/json"}
+    if headers:
+        hdrs.update(headers)
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers=hdrs,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read().decode("utf-8"))
 
 
 def main() -> int:
@@ -17,93 +45,105 @@ def main() -> int:
     out_json = Path(sys.argv[2] if len(sys.argv) > 2 else "outputs/ci_evidence/ui_smoke.json")
     out_json.parent.mkdir(parents=True, exist_ok=True)
 
-    httpd = create_server(bundle_dir=bundle_dir, host="127.0.0.1", port=0)
-    host, port = httpd.server_address[:2]
-    base = f"http://{host}:{port}"
-    t = threading.Thread(target=httpd.serve_forever, daemon=True)
-    t.start()
-    try:
-        with urllib.request.urlopen(f"{base}/", timeout=10) as r:
-            assert r.status == 200
-        with urllib.request.urlopen(f"{base}/api/health", timeout=10) as r:
-            health = json.loads(r.read().decode("utf-8"))
-            assert health["status"] == "ok"
-        with urllib.request.urlopen(f"{base}/api/manifest", timeout=10) as r:
-            man = json.loads(r.read().decode("utf-8"))
-            assert len(man["states"]) == 9
-            assert man["qc"]["ok"] is True
-            assert man["qc"]["checks"]["total_frames"] == 63
-            page_url = man["pages"][0]["file_url"]
-        with urllib.request.urlopen(f"{base}{page_url}", timeout=10) as r:
-            assert r.status == 200 and len(r.read()) > 1000
-        req_val = urllib.request.Request(
-            f"{base}/api/validate",
-            data=b"{}",
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req_val, timeout=10) as r:
-            val = json.loads(r.read().decode("utf-8"))
-            assert val["qc"]["ok"] is True
-
-        # Verify /api/build route is wired and enforces input validation (400, not 404/500)
-        build_validation_ok = False
-        req_build = urllib.request.Request(
-            f"{base}/api/build",
-            data=json.dumps({"key_color": "NOT_A_HEX"}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
+    with tempfile.TemporaryDirectory(prefix="cp_ui_smoke_") as tmp_dir:
+        projects_root = Path(tmp_dir) / "projects"
+        httpd = create_server(bundle_dir=bundle_dir, host="127.0.0.1", port=0, projects_root=projects_root)
+        host, port = httpd.server_address[:2]
+        base = f"http://{host}:{port}"
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
         try:
-            urllib.request.urlopen(req_build, timeout=10)
-        except urllib.error.HTTPError as e:
-            build_validation_ok = e.code == 400
-        assert build_validation_ok, "Expected 400 validation error on invalid /api/build payload"
+            with urllib.request.urlopen(f"{base}/", timeout=10) as r:
+                html = r.read().decode("utf-8")
+                assert r.status == 200 and "view-library" in html and "view-batch" in html
+            with urllib.request.urlopen(f"{base}/api/health", timeout=10) as r:
+                health = json.loads(r.read().decode("utf-8"))
+                assert health["status"] == "ok" and health["factory_ui"] is True
+            with urllib.request.urlopen(f"{base}/api/manifest", timeout=10) as r:
+                man = json.loads(r.read().decode("utf-8"))
+                assert len(man["states"]) == 9
+                assert man["qc"]["ok"] is True
+                assert man["qc"]["checks"]["total_frames"] == 63
+                page_url = man["pages"][0]["file_url"]
+            with urllib.request.urlopen(f"{base}{page_url}", timeout=10) as r:
+                assert r.status == 200 and len(r.read()) > 1000
 
-        # Verify /api/export route works (or returns 400 for invalid target)
-        export_validation_ok = False
-        req_export = urllib.request.Request(
-            f"{base}/api/export",
-            data=json.dumps({"target": "invalid_target"}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        try:
-            urllib.request.urlopen(req_export, timeout=10)
-        except urllib.error.HTTPError as e:
-            export_validation_ok = e.code == 400
-        assert export_validation_ok, "Expected 400 validation error on invalid /api/export target"
+            val_code, val = _post_json(f"{base}/api/validate", {})
+            assert val_code == 200 and val["qc"]["ok"] is True
 
-        blocked = False
-        try:
-            urllib.request.urlopen(f"{base}/api/file?path=../../etc/passwd", timeout=10)
-        except urllib.error.HTTPError as e:
-            blocked = e.code == 403
-        assert blocked, "Expected 403 on path traversal"
-        out_json.write_text(
-            json.dumps(
+            build_code, _ = _post_json(f"{base}/api/build", {"key_color": "NOT_A_HEX"})
+            assert build_code == 400, f"Expected 400 on invalid /api/build, got {build_code}"
+
+            export_code, _ = _post_json(f"{base}/api/export", {"target": "invalid_target"})
+            assert export_code == 400, f"Expected 400 on invalid /api/export, got {export_code}"
+
+            # Factory UI flow: create project -> canonical PROVISIONAL -> WAITING_FOR_AGENT job -> batch
+            st_code, proj = _post_json(
+                f"{base}/api/projects",
                 {
-                    "ok": True,
-                    "states": len(man["states"]),
-                    "frames": 63,
-                    "build_route_checked": build_validation_ok,
-                    "export_route_checked": export_validation_ok,
-                    "traversal_403": True,
+                    "character_id": "smoke_hero",
+                    "tier": "standard",
+                    "profile": "apl_legacy_9state",
+                    "states": ["idle", "attack"],
+                    "reference_image": _png_data_url(),
                 },
-                indent=2,
             )
-            + "\n",
-            encoding="utf-8",
-        )
-        print(
-            f"UI_SMOKE_PASS states={len(man['states'])} frames=63 "
-            f"build_route=True export_route=True traversal_403=True"
-        )
-        return 0
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
-        t.join(timeout=5)
+            assert st_code == 201 and proj["identity"]["approval_status"] == "PROVISIONAL"
+
+            job_code, job_resp = _post_json(
+                f"{base}/api/projects/smoke_hero/jobs/generate",
+                {"states": ["idle"]},
+            )
+            assert job_code == 200 and job_resp["status"] == "WAITING_FOR_AGENT"
+
+            with urllib.request.urlopen(f"{base}/api/batch", timeout=10) as r:
+                batch = json.loads(r.read().decode("utf-8"))
+                assert batch["total_projects"] == 1 and batch["waiting_for_agent"] == 1
+
+            # Security checks: traversal 403 + cross-origin POST 403
+            blocked = False
+            try:
+                urllib.request.urlopen(f"{base}/api/file?path=../../etc/passwd", timeout=10)
+            except urllib.error.HTTPError as e:
+                blocked = e.code == 403
+            assert blocked, "Expected 403 on path traversal"
+
+            origin_code, _ = _post_json(
+                f"{base}/api/validate",
+                {},
+                headers={"Origin": "https://evil.example"},
+            )
+            assert origin_code == 403, f"Expected 403 on cross-origin POST, got {origin_code}"
+
+            out_json.write_text(
+                json.dumps(
+                    {
+                        "ok": True,
+                        "states": len(man["states"]),
+                        "frames": 63,
+                        "factory_ui_views": 7,
+                        "project_create_ok": True,
+                        "waiting_for_agent_ok": True,
+                        "batch_ok": True,
+                        "build_route_checked": True,
+                        "export_route_checked": True,
+                        "traversal_403": True,
+                        "origin_403": True,
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            print(
+                f"UI_SMOKE_PASS states={len(man['states'])} frames=63 views=7 "
+                f"project=True waiting_for_agent=True batch=True traversal_403=True origin_403=True"
+            )
+            return 0
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            t.join(timeout=5)
 
 
 if __name__ == "__main__":

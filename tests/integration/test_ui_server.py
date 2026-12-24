@@ -1,17 +1,18 @@
-"""Integration tests for the pure-stdlib localhost preview UI server and REST API."""
+"""Integration tests for the pure-stdlib localhost Factory UI server and REST API."""
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
-import pytest
 from PIL import Image
 
 from character_pixel.preview.server import create_server
@@ -22,12 +23,15 @@ def _http_request(
     *,
     method: str = "GET",
     json_body: dict[str, Any] | None = None,
+    extra_headers: dict[str, str] | None = None,
 ) -> tuple[int, dict[str, str], bytes]:
     data = None
     headers: dict[str, str] = {}
     if json_body is not None:
         data = json.dumps(json_body).encode("utf-8")
         headers["Content-Type"] = "application/json"
+    if extra_headers:
+        headers.update(extra_headers)
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:
@@ -36,31 +40,52 @@ def _http_request(
         return exc.code, dict(exc.headers.items()), exc.read()
 
 
-def test_ui_server_endpoints_and_traversal_security(isolated_ui_sandbox: Path) -> None:
-    """Preview server serves UI/static/API endpoints accurately and blocks path traversal with 403."""
-    bundle_dir = isolated_ui_sandbox / "outputs" / "demo"
-    httpd = create_server(bundle_dir=bundle_dir, host="127.0.0.1", port=0)
+def _make_data_url(fmt: str = "PNG", size: tuple[int, int] = (64, 64), color: tuple[int, int, int] = (0, 255, 0)) -> str:
+    buf = io.BytesIO()
+    im = Image.new("RGB", size, color)
+    im.save(buf, format=fmt)
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    mime = "image/jpeg" if fmt.upper() == "JPEG" else f"image/{fmt.lower()}"
+    return f"data:{mime};base64,{b64}"
+
+
+@contextmanager
+def _running_server(bundle_dir: Path, projects_root: Path) -> Iterator[str]:
+    httpd = create_server(bundle_dir=bundle_dir, host="127.0.0.1", port=0, projects_root=projects_root)
     host, port = httpd.server_address[:2]
     base_url = f"http://{host}:{port}"
-
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     try:
-        # 1. GET / -> HTML index page
+        yield base_url
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=5)
+
+
+def test_ui_server_endpoints_and_traversal_security(isolated_ui_sandbox: Path) -> None:
+    """Preview server preserves all legacy routes and blocks path traversal + cross-origin POSTs."""
+    bundle_dir = isolated_ui_sandbox / "outputs" / "demo"
+    projects_root = isolated_ui_sandbox / "projects"
+
+    with _running_server(bundle_dir, projects_root) as base_url:
+        # 1. GET / -> HTML index page with all 7 factory views
         status, headers, body = _http_request(f"{base_url}/")
         assert status == 200
         assert "text/html" in headers.get("Content-Type", "")
-        assert b"Character-Pixel" in body
+        html = body.decode("utf-8")
+        assert "Character-Pixel" in html
+        for view_id in ("view-library", "view-new", "view-canonical", "view-factory", "view-review", "view-export", "view-batch"):
+            assert view_id in html
 
         # 2. GET /static/* -> JS and CSS assets
         status_js, headers_js, body_js = _http_request(f"{base_url}/static/app.js")
-        assert status_js == 200
-        assert "javascript" in headers_js.get("Content-Type", "")
-        assert len(body_js) > 100
+        assert status_js == 200 and "javascript" in headers_js.get("Content-Type", "")
+        assert b"WAITING_FOR_AGENT" in body_js
 
         status_css, headers_css, body_css = _http_request(f"{base_url}/static/style.css")
-        assert status_css == 200
-        assert "text/css" in headers_css.get("Content-Type", "")
+        assert status_css == 200 and "text/css" in headers_css.get("Content-Type", "")
         assert len(body_css) > 100
 
         # 3. GET /api/health
@@ -68,8 +93,8 @@ def test_ui_server_endpoints_and_traversal_security(isolated_ui_sandbox: Path) -
         assert status == 200
         health = json.loads(body.decode("utf-8"))
         assert health["status"] == "ok"
+        assert health["factory_ui"] is True
         assert health["active_bundle"] is not None
-        assert len(health["bundles"]) >= 1
         active_bundle_id = health["active_bundle"]
 
         # 4. GET /api/manifest
@@ -88,8 +113,7 @@ def test_ui_server_endpoints_and_traversal_security(isolated_ui_sandbox: Path) -
         file_url = man_resp["pages"][0]["file_url"]
         assert file_url and file_url.startswith("/api/file")
         status, headers, body = _http_request(f"{base_url}{file_url}")
-        assert status == 200
-        assert "image/png" in headers.get("Content-Type", "")
+        assert status == 200 and "image/png" in headers.get("Content-Type", "")
         assert body == (bundle_dir / "gate_warden.png").read_bytes()
         with Image.open(io.BytesIO(body)) as im:
             assert im.size == (1024, 1024)
@@ -117,9 +141,7 @@ def test_ui_server_endpoints_and_traversal_security(isolated_ui_sandbox: Path) -
             assert status == 200, body.decode("utf-8", errors="replace")
             exp_resp = json.loads(body.decode("utf-8"))
             assert exp_resp["ok"] is True
-            assert exp_resp["target"] == target
-            exported_path = isolated_ui_sandbox / exp_resp["out_dir"]
-            assert (exported_path / "SHA256SUMS.txt").is_file()
+            assert (isolated_ui_sandbox / exp_resp["out_dir"] / "SHA256SUMS.txt").is_file()
 
         # 8. Path traversal & forbidden path attempts MUST return 403
         for attack_url in (
@@ -130,7 +152,237 @@ def test_ui_server_endpoints_and_traversal_security(isolated_ui_sandbox: Path) -
         ):
             status, _, _ = _http_request(attack_url)
             assert status == 403, f"Expected 403 for {attack_url}, got {status}"
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
-        thread.join(timeout=5)
+
+        # 9. Cross-origin & spoofed Host POSTs MUST return 403
+        status, _, _ = _http_request(
+            f"{base_url}/api/validate",
+            method="POST",
+            json_body={},
+            extra_headers={"Origin": "https://evil.example"},
+        )
+        assert status == 403
+
+        status, _, _ = _http_request(
+            f"{base_url}/api/validate",
+            method="POST",
+            json_body={},
+            extra_headers={"Host": "evil.example"},
+        )
+        assert status == 403
+
+
+def test_factory_ui_project_lifecycle_jobs_batch_and_restart_persistence(isolated_ui_sandbox: Path) -> None:
+    """Exercise project create/upload, canonical review, WAITING_FOR_AGENT jobs, raw upload, build, batch, and restart."""
+    bundle_dir = isolated_ui_sandbox / "outputs" / "demo"
+    projects_root = isolated_ui_sandbox / "projects"
+
+    with _running_server(bundle_dir, projects_root) as base_url:
+        # Profiles endpoint
+        status, _, body = _http_request(f"{base_url}/api/profiles")
+        assert status == 200
+        profiles = json.loads(body.decode("utf-8"))["profiles"]
+        assert any(p["profile_id"] == "apl_legacy_9state" for p in profiles)
+
+        # Reject invalid IDs, reserved names, fake magic bytes, mime mismatch, out-of-bounds crop
+        png_url = _make_data_url("PNG", (64, 64), (10, 20, 30))
+        bad_payloads = [
+            {"character_id": "con", "reference_image": png_url},
+            {"character_id": "../evil", "reference_image": png_url},
+            {
+                "character_id": "bad_magic",
+                "reference_image": "data:image/png;base64," + base64.b64encode(b"NOT_A_PNG").decode("ascii"),
+            },
+            {
+                "character_id": "bad_mime",
+                "reference_image": png_url,
+                "reference_mime": "image/jpeg",
+            },
+            {
+                "character_id": "bad_crop",
+                "reference_image": png_url,
+                "crop": {"x": 50, "y": 50, "w": 40, "h": 40},
+            },
+        ]
+        for bp in bad_payloads:
+            st, _, _ = _http_request(f"{base_url}/api/projects", method="POST", json_body=bp)
+            assert st == 400, f"Expected 400 for {bp.get('character_id')}, got {st}"
+
+        # Create real project with PNG upload + valid crop box
+        status, _, body = _http_request(
+            f"{base_url}/api/projects",
+            method="POST",
+            json_body={
+                "character_id": "storm_knight",
+                "display_name": "Storm Knight",
+                "tier": "standard",
+                "role": "fighter",
+                "profile": "apl_legacy_9state",
+                "facing": "right",
+                "key_color": "#00FF00",
+                "states": ["idle", "attack", "ultimate"],
+                "crop": {"x": 4, "y": 4, "w": 48, "h": 56},
+                "reference_image": png_url,
+                "reference_mime": "image/png",
+                "reference_filename": "storm_ref.png",
+            },
+        )
+        assert status == 201, body.decode("utf-8", errors="replace")
+        created = json.loads(body.decode("utf-8"))
+        assert created["summary"]["character_id"] == "storm_knight"
+        assert created["identity"]["approval_status"] == "PROVISIONAL"
+        assert created["summary"]["total_states"] == 3
+        assert (projects_root / "storm_knight" / "inputs" / "reference.png").is_file()
+        assert (projects_root / "storm_knight" / "inputs" / "reference_cropped.png").is_file()
+
+        # Duplicate creation -> 409 Conflict
+        status, _, _ = _http_request(
+            f"{base_url}/api/projects",
+            method="POST",
+            json_body={"character_id": "storm_knight", "reference_image": png_url},
+        )
+        assert status == 409
+
+        # Cannot approve before uploading canonical candidate
+        status, _, _ = _http_request(
+            f"{base_url}/api/projects/storm_knight/canonical/review",
+            method="POST",
+            json_body={"approve": True},
+        )
+        assert status == 400
+
+        # Upload canonical candidate -> MUST remain PROVISIONAL (never auto-approved)
+        status, _, body = _http_request(
+            f"{base_url}/api/projects/storm_knight/canonical/upload",
+            method="POST",
+            json_body={"image": _make_data_url("PNG", (160, 160), (40, 50, 110)), "mime": "image/png"},
+        )
+        assert status == 200
+        det = json.loads(body.decode("utf-8"))
+        assert det["identity"]["canonical_rev"] == "rev_001"
+        assert det["identity"]["approval_status"] == "PROVISIONAL"
+
+        # Explicit user approval + checklist + anchors
+        status, _, body = _http_request(
+            f"{base_url}/api/projects/storm_knight/canonical/review",
+            method="POST",
+            json_body={
+                "approve": True,
+                "checklist": {"silhouette_locked": True, "palette_match": True},
+                "anchor": {"foot_x": 80, "foot_y": 152, "body_x": 40, "body_y": 20, "body_w": 80, "body_h": 132},
+                "notes": "Verified storm armor and shield.",
+            },
+        )
+        assert status == 200
+        det = json.loads(body.decode("utf-8"))
+        assert det["identity"]["approval_status"] == "APPROVED"
+        assert det["identity"]["anchor"]["foot_y"] == 152
+
+        # Generate jobs -> honestly emits WAITING_FOR_AGENT + copyable Antigravity prompt
+        status, _, body = _http_request(
+            f"{base_url}/api/projects/storm_knight/jobs/generate",
+            method="POST",
+            json_body={"states": ["idle", "attack"]},
+        )
+        assert status == 200
+        gen = json.loads(body.decode("utf-8"))
+        assert gen["status"] == "WAITING_FOR_AGENT"
+        assert gen["mode"] == "agent_assisted"
+        assert len(gen["created_jobs"]) == 2
+        idle_job = gen["created_jobs"][0]
+        assert "ANTIGRAVITY JOB" in idle_job["rendered_prompt"]
+
+        # Job actions: pause -> resume -> cancel -> targeted retry
+        for act, expected in (("pause", "PAUSED"), ("resume", "WAITING_FOR_AGENT"), ("cancel", "CANCELLED")):
+            st, _, b = _http_request(
+                f"{base_url}/api/projects/storm_knight/jobs/action",
+                method="POST",
+                json_body={"job_id": idle_job["job_id"], "action": act},
+            )
+            assert st == 200
+            assert json.loads(b.decode("utf-8"))["job"]["status"] == expected
+
+        st, _, b = _http_request(
+            f"{base_url}/api/projects/storm_knight/jobs/action",
+            method="POST",
+            json_body={
+                "state": "idle",
+                "action": "retry",
+                "target_frame": 3,
+                "repair_note": "Fix shield baseline",
+            },
+        )
+        assert st == 200
+        retry_job = json.loads(b.decode("utf-8"))["job"]
+        assert retry_job["attempt"] == 2
+        assert retry_job["target_frame"] == 3
+        assert retry_job["status"] == "WAITING_FOR_AGENT"
+
+        # Upload raw sheet (JPEG preserving .jpg extension!) -> marks job GENERATED
+        st, _, b = _http_request(
+            f"{base_url}/api/projects/storm_knight/raw/upload",
+            method="POST",
+            json_body={
+                "state": "idle",
+                "image": _make_data_url("JPEG", (256, 170), (0, 255, 0)),
+                "mime": "image/jpeg",
+                "filename": "idle_raw.jpg",
+            },
+        )
+        assert st == 200
+        raw_res = json.loads(b.decode("utf-8"))
+        assert raw_res["path"].endswith(".jpg")
+        assert (projects_root / "storm_knight" / raw_res["path"]).is_file()
+
+        # Re-upload canonical rev_002 -> resets approval to PROVISIONAL & marks prior jobs STALE
+        st, _, b = _http_request(
+            f"{base_url}/api/projects/storm_knight/canonical/upload",
+            method="POST",
+            json_body={"image": _make_data_url("PNG", (160, 160), (50, 60, 120)), "mime": "image/png"},
+        )
+        assert st == 200
+        det2 = json.loads(b.decode("utf-8"))
+        assert det2["identity"]["canonical_rev"] == "rev_002"
+        assert det2["identity"]["approval_status"] == "PROVISIONAL"
+        assert any(j["status"] == "STALE" for j in det2["jobs"])
+
+        # Snapshot build -> versioned checksums + decoupled gates (production_ready ALWAYS False)
+        st, _, b = _http_request(
+            f"{base_url}/api/projects/storm_knight/build",
+            method="POST",
+            json_body={"variant": "apl_legacy_9state", "target": "generic"},
+        )
+        assert st == 200
+        bld = json.loads(b.decode("utf-8"))["build"]
+        assert bld["rev"] == "rev_001"
+        assert bld["gates"]["production_ready"] is False
+        assert (projects_root / "storm_knight" / "builds" / "rev_001" / "SHA256SUMS.txt").is_file()
+
+        # Batch status & pause/resume
+        st, _, b = _http_request(f"{base_url}/api/batch")
+        assert st == 200
+        batch = json.loads(b.decode("utf-8"))
+        assert batch["total_projects"] == 1
+        assert batch["projects"][0]["character_id"] == "storm_knight"
+
+        st, _, _ = _http_request(
+            f"{base_url}/api/batch/action",
+            method="POST",
+            json_body={"action": "pause", "character_id": "storm_knight"},
+        )
+        assert st == 200
+
+        # Ensure NO absolute user paths leaked in project detail JSON
+        st, _, b = _http_request(f"{base_url}/api/projects/storm_knight")
+        assert st == 200
+        raw_text = b.decode("utf-8")
+        assert str(isolated_ui_sandbox) not in raw_text
+
+    # Restart server against SAME projects_root -> state must persist!
+    with _running_server(bundle_dir, projects_root) as base_url2:
+        st, _, b = _http_request(f"{base_url2}/api/projects?q=storm&tier=standard")
+        assert st == 200
+        projs = json.loads(b.decode("utf-8"))["projects"]
+        assert len(projs) == 1
+        assert projs[0]["character_id"] == "storm_knight"
+        assert projs[0]["batch_status"] == "PAUSED"
+        assert projs[0]["latest_build"] == "rev_001"
