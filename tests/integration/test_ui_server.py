@@ -770,13 +770,17 @@ def test_cp05_skills_vfx_phases_unified_export_and_executor_honesty(isolated_ui_
         assert rexp_prod["production_ok"] is False
         assert isinstance(rexp_prod.get("blocker_codes"), list) and len(rexp_prod["blocker_codes"]) >= 1
 
-        # 10. Verify UI exposes mode selector and runtime export button
+        # 10. Verify UI exposes mode selector, runtime export, coverage panel, and normalize buttons
         st, _, html_bytes = _http_request(f"{base_url}/")
         assert st == 200
         html_text = html_bytes.decode("utf-8")
         assert 'id="expMode"' in html_text
         assert 'id="expRuntimeExportBtn"' in html_text
         assert 'id="expVerifyRuntimeBtn"' in html_text
+        assert 'id="expRuntimeCoverage"' in html_text
+        assert 'id="covSkills"' in html_text
+        assert 'id="covComposites"' in html_text
+        assert 'id="skNormalizeBtn"' in html_text
         assert 'id="vfxNormalizeBtn"' in html_text
         assert 'id="phNormalizeBtn"' in html_text
 
@@ -930,6 +934,41 @@ def test_cp052_ui_error_status_mapping_and_normalize_verify_routes(isolated_ui_s
         vr = json.loads(b.decode("utf-8"))
         assert vr["production_ok"] is False and vr["blocker_codes"] == ["RAW_JPEG_IN_RUNTIME"]
 
+        # 6b. CP-05.2.1: 12 skills / 0 composites must fail closed (422) even if mock returns ok=True
+        monkeypatch.setattr(
+            factory_mod,
+            "verify_runtime_only_playback",
+            lambda p, max_opaque_key_ratio=0.02: {
+                "ok": True,
+                "production_ok": True,
+                "raw_jpeg_count": 0,
+                "skills_expected": 12,
+                "skills_rendered": 0,
+                "phase_variants_expected": 12,
+                "phase_variants_rendered": 0,
+                "timeline_samples_expected": 72,
+                "timeline_samples_rendered": 0,
+                "composites_checked": 0,
+                "events_checked": 0,
+                "missing_or_skipped": ["slash_arc"],
+                "blocker_codes": [],
+            },
+            raising=False,
+        )
+        st, _, b = _http_request(
+            f"{base_url}/api/projects/t22_boss/export/verify-runtime",
+            method="POST",
+            json_body={},
+        )
+        assert st == 422, b.decode("utf-8", errors="replace")
+        vr_empty = json.loads(b.decode("utf-8"))
+        assert vr_empty["ok"] is False and vr_empty["production_ok"] is False
+        assert "SKILL_PLAYBACK_EMPTY" in vr_empty["blocker_codes"]
+        assert "SKILL_COVERAGE_INCOMPLETE" in vr_empty["blocker_codes"]
+        assert vr_empty["skills_expected"] == 12 and vr_empty["composites_checked"] == 0
+        assert vr_empty["missing_or_skipped"] == ["slash_arc"]
+
+        # 6c. CP-05.2.1: full coverage ledger returns 200 and exposes all fields
         monkeypatch.setattr(
             factory_mod,
             "verify_runtime_only_playback",
@@ -938,6 +977,17 @@ def test_cp052_ui_error_status_mapping_and_normalize_verify_routes(isolated_ui_s
                 "production_ok": True,
                 "raw_jpeg_count": 0,
                 "opaque_key_ratio_max": 0.0,
+                "skills_expected": 12,
+                "skills_rendered": 12,
+                "phase_variants_expected": 12,
+                "phase_variants_rendered": 12,
+                "layers_expected": 24,
+                "layers_rendered": 24,
+                "timeline_samples_expected": 72,
+                "timeline_samples_rendered": 72,
+                "composites_checked": 12,
+                "events_checked": 24,
+                "missing_or_skipped": [],
                 "blocker_codes": [],
             },
             raising=False,
@@ -950,3 +1000,105 @@ def test_cp052_ui_error_status_mapping_and_normalize_verify_routes(isolated_ui_s
         assert st == 200, b.decode("utf-8", errors="replace")
         vr_ok = json.loads(b.decode("utf-8"))
         assert vr_ok["ok"] is True and vr_ok["production_ok"] is True and vr_ok["raw_jpeg_count"] == 0
+        for key, expected in (
+            ("skills_expected", 12),
+            ("skills_rendered", 12),
+            ("phase_variants_expected", 12),
+            ("phase_variants_rendered", 12),
+            ("layers_expected", 24),
+            ("layers_rendered", 24),
+            ("timeline_samples_expected", 72),
+            ("timeline_samples_rendered", 72),
+            ("composites_checked", 12),
+            ("events_checked", 24),
+            ("missing_or_skipped", []),
+        ):
+            assert vr_ok[key] == expected, f"Mismatch for {key}: {vr_ok.get(key)} != {expected}"
+
+        # 7. CP-05.2.1: new strict blocker codes map to HTTP 422
+        for err_code in (
+            "SKILL_PLAYBACK_EMPTY",
+            "SKILL_BINDING_MISSING",
+            "SKILL_COVERAGE_INCOMPLETE",
+            "PHASE_SKILL_CLIP_MISSING",
+            "PHASE_FALLBACK_TO_PHASE1",
+            "RUNTIME_REF_UNRESOLVED",
+        ):
+            def _raise_422(*args: Any, _code: str = err_code, **kwargs: Any) -> Any:
+                raise sec_mod.FactoryError(_code, f"Simulated {_code}")
+
+            monkeypatch.setattr(rexp_mod, "export_minimal_runtime_package", _raise_422)
+            st, _, b = _http_request(
+                f"{base_url}/api/projects/t22_boss/export/runtime",
+                method="POST",
+                json_body={"allow_overwrite": True, "mode": "production"},
+            )
+            assert st == 422, f"Expected 422 for {err_code}, got {st}: {b.decode('utf-8', errors='replace')}"
+            assert json.loads(b.decode("utf-8"))["code"] == err_code
+
+        # 8. CP-05.2.1: POST /api/projects/<id>/skills/normalize delegates cleanly and rejects bad inputs
+        captured_skill_norm: dict[str, Any] = {}
+
+        def _fake_skill_norm(root: Any, cid_arg: str, sid_arg: str, **kw: Any) -> dict[str, Any]:
+            captured_skill_norm.update({"cid": cid_arg, "sid": sid_arg, **kw})
+            return {"ok": True, "skill_id": sid_arg, "grid": kw.get("grid")}
+
+        monkeypatch.setattr(factory_mod, "normalize_skill_body_sheet", _fake_skill_norm, raising=False)
+        st, _, b = _http_request(
+            f"{base_url}/api/projects/t22_boss/skills/normalize",
+            method="POST",
+            json_body={
+                "skill_id": "warding_slash",
+                "grid": "2x3",
+                "fps": 12,
+                "phase_id": "phase_1",
+                "loop": False,
+                "hold": True,
+                "key_color": "#00FF00",
+            },
+        )
+        assert st == 200, b.decode("utf-8", errors="replace")
+        sk_n = json.loads(b.decode("utf-8"))
+        assert sk_n["ok"] is True and sk_n["skill_id"] == "warding_slash"
+        assert sk_n["source"] == "factory.normalize_skill_body_sheet"
+        assert captured_skill_norm["cid"] == "t22_boss" and captured_skill_norm["grid"] == "2x3"
+        assert captured_skill_norm["phase_id"] == "phase_1" and captured_skill_norm["hold"] is True
+
+        # Invalid skill_id or missing skill_id -> 400
+        st, _, _ = _http_request(
+            f"{base_url}/api/projects/t22_boss/skills/normalize",
+            method="POST",
+            json_body={"skill_id": "../bad"},
+        )
+        assert st == 400
+        st, _, _ = _http_request(
+            f"{base_url}/api/projects/t22_boss/skills/normalize",
+            method="POST",
+            json_body={},
+        )
+        assert st == 400
+        st, _, _ = _http_request(
+            f"{base_url}/api/projects/t22_boss/skills/normalize",
+            method="POST",
+            json_body={"skill_id": "warding_slash", "key_color": "green"},
+        )
+        assert st == 400
+
+        # ok=False from normalize_skill_body_sheet -> 422
+        monkeypatch.setattr(
+            factory_mod,
+            "normalize_skill_body_sheet",
+            lambda root, cid_arg, sid_arg, **kw: {
+                "ok": False,
+                "skill_id": sid_arg,
+                "blocker_codes": ["SKILL_PLAYBACK_EMPTY"],
+            },
+            raising=False,
+        )
+        st, _, b = _http_request(
+            f"{base_url}/api/projects/t22_boss/skills/normalize",
+            method="POST",
+            json_body={"skill_id": "warding_slash"},
+        )
+        assert st == 422, b.decode("utf-8", errors="replace")
+        assert json.loads(b.decode("utf-8"))["blocker_codes"] == ["SKILL_PLAYBACK_EMPTY"]

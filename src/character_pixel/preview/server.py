@@ -231,13 +231,36 @@ FORBIDDEN_CODE_TOKENS = (
 )
 
 
+PRODUCTION_BLOCKER_HTTP422_CODES = frozenset(
+    {
+        "SKILL_PLAYBACK_EMPTY",
+        "SKILL_BINDING_MISSING",
+        "SKILL_COVERAGE_INCOMPLETE",
+        "PHASE_SKILL_CLIP_MISSING",
+        "PHASE_FALLBACK_TO_PHASE1",
+        "RUNTIME_REF_UNRESOLVED",
+        "RAW_JPEG_IN_RUNTIME",
+        "OPAQUE_KEY_FLOOD",
+        "PHASE_CLIPS_INCOMPLETE",
+        "PORTFOLIO_INCOMPLETE",
+        "AUTHORING_REF_IN_RUNTIME",
+        "STALE_NORMALIZATION_QA",
+        "VFX_NOT_NORMALIZED",
+        "VFX_QA_FAILED",
+        "VFX_CLIPPED",
+    }
+)
+
+
 def _factory_error_http_status(code: str) -> HTTPStatus:
-    """Map factory error codes consistently across all UI POST routes (CP-05.2)."""
+    """Map factory error codes consistently across all UI POST routes (CP-05.2/05.2.1)."""
     upper = str(code or "").strip().upper()
     if upper == "OVERWRITE_REFUSED":
         return HTTPStatus.CONFLICT
     if upper in FORBIDDEN_ERROR_CODES or any(tok in upper for tok in FORBIDDEN_CODE_TOKENS):
         return HTTPStatus.FORBIDDEN
+    if upper in PRODUCTION_BLOCKER_HTTP422_CODES:
+        return HTTPStatus.UNPROCESSABLE_ENTITY
     return HTTPStatus.BAD_REQUEST
 
 
@@ -3363,7 +3386,66 @@ class PreviewState:
                 "source": "ui_fallback",
             }
 
-    # ---- CP-05.2: VFX/Phase normalization & runtime-only playback verification ----
+    # ---- CP-05.2 / CP-05.2.1: Skill/VFX/Phase normalization & runtime-only playback verification ----
+
+    def normalize_skill(self, cid: str, body: dict[str, Any]) -> dict[str, Any]:
+        safe_cid, pdir = self._project_root_check(cid)
+        skill_id_raw = body.get("skill_id")
+        if skill_id_raw is None or not str(skill_id_raw).strip():
+            raise ValueError("skill_id is required.")
+        skill_id = _validate_safe_id(str(skill_id_raw), "skill_id")
+
+        kwargs: dict[str, Any] = {}
+        if body.get("source_path") is not None and str(body.get("source_path")).strip():
+            allowed_src_roots = [pdir, self.projects_root, self.project_root / "outputs"]
+            src_resolved = _resolve_confined(
+                str(body["source_path"]).strip(),
+                allowed_src_roots,
+                allowed_extensions=frozenset({".png", ".jpg", ".jpeg", ".webp"}),
+            )
+            kwargs["source_path"] = src_resolved
+        if body.get("grid") is not None:
+            kwargs["grid"] = body["grid"]
+        if body.get("fps") is not None:
+            kwargs["fps"] = float(body["fps"])
+        if body.get("phase_id") is not None and str(body.get("phase_id")).strip():
+            kwargs["phase_id"] = _validate_safe_id(str(body["phase_id"]), "phase_id")
+        if body.get("loop") is not None:
+            kwargs["loop"] = bool(body["loop"])
+        if body.get("hold") is not None:
+            kwargs["hold"] = bool(body["hold"])
+        if body.get("key_color") is not None and str(body.get("key_color")).strip():
+            kc = str(body["key_color"]).strip()
+            if not HEX_COLOR_RE.match(kc):
+                raise ValueError("key_color must be #RRGGBB hex.")
+            kwargs["key_color"] = kc
+
+        try:
+            from character_pixel import factory as factory_mod  # type: ignore[attr-defined]
+
+            norm_fn = getattr(factory_mod, "normalize_skill_body_sheet", None)
+            if callable(norm_fn):
+                with self._lock:
+                    res = norm_fn(self.projects_root, safe_cid, skill_id, **kwargs)
+                payload = res if isinstance(res, dict) else {"ok": True, "skill_id": skill_id, "result": res}
+                return {
+                    **payload,
+                    "ok": bool(payload.get("ok", True)),
+                    "character_id": payload.get("character_id", safe_cid),
+                    "skill_id": payload.get("skill_id", skill_id),
+                    "source": "factory.normalize_skill_body_sheet",
+                }
+        except ImportError:
+            pass
+
+        return {
+            "ok": False,
+            "character_id": safe_cid,
+            "skill_id": skill_id,
+            "blocker_codes": ["SKILL_PLAYBACK_EMPTY"],
+            "error": "factory.normalize_skill_body_sheet is not available (fallback mode).",
+            "source": "ui_fallback",
+        }
 
     def normalize_vfx(self, cid: str, body: dict[str, Any]) -> dict[str, Any]:
         safe_cid, pdir = self._project_root_check(cid)
@@ -3535,27 +3617,86 @@ class PreviewState:
                 res = verify_fn(target_path, max_opaque_key_ratio=max_ratio)
                 if isinstance(res, dict):
                     blocker_codes = list(res.get("blocker_codes") or res.get("blockers") or [])
+                    coverage_fields = {
+                        "skills_expected": int(res.get("skills_expected", 0) or 0),
+                        "skills_rendered": int(res.get("skills_rendered", 0) or 0),
+                        "phase_variants_expected": int(res.get("phase_variants_expected", 0) or 0),
+                        "phase_variants_rendered": int(res.get("phase_variants_rendered", 0) or 0),
+                        "layers_expected": int(res.get("layers_expected", 0) or 0),
+                        "layers_rendered": int(res.get("layers_rendered", 0) or 0),
+                        "timeline_samples_expected": int(res.get("timeline_samples_expected", 0) or 0),
+                        "timeline_samples_rendered": int(res.get("timeline_samples_rendered", 0) or 0),
+                        "composites_checked": int(res.get("composites_checked", 0) or 0),
+                        "events_checked": int(res.get("events_checked", 0) or 0),
+                        "missing_or_skipped": list(res.get("missing_or_skipped") or []),
+                    }
+                    # Fail-closed guard: 12 skills / 0 composites or incomplete coverage can never look green.
+                    skills_exp = coverage_fields["skills_expected"]
+                    if skills_exp > 0:
+                        if coverage_fields["composites_checked"] == 0 and "SKILL_PLAYBACK_EMPTY" not in blocker_codes:
+                            blocker_codes.append("SKILL_PLAYBACK_EMPTY")
+                        if (
+                            coverage_fields["skills_rendered"] < skills_exp
+                            or coverage_fields["phase_variants_rendered"] < coverage_fields["phase_variants_expected"]
+                            or coverage_fields["timeline_samples_rendered"] < coverage_fields["timeline_samples_expected"]
+                        ) and "SKILL_COVERAGE_INCOMPLETE" not in blocker_codes:
+                            blocker_codes.append("SKILL_COVERAGE_INCOMPLETE")
+
                     prod_ok = res.get("production_ok")
                     is_ok = bool(res.get("ok", True))
-                    if not is_ok or prod_ok is False:
+                    has_coverage_failure = skills_exp > 0 and (
+                        coverage_fields["composites_checked"] == 0
+                        or coverage_fields["skills_rendered"] < skills_exp
+                        or coverage_fields["phase_variants_rendered"] < coverage_fields["phase_variants_expected"]
+                        or coverage_fields["timeline_samples_rendered"] < coverage_fields["timeline_samples_expected"]
+                    )
+                    if not is_ok or prod_ok is False or has_coverage_failure:
                         err_payload: dict[str, Any] = {
                             **res,
+                            **coverage_fields,
                             "ok": False,
                             "production_ok": False,
                             "character_id": res.get("character_id", safe_cid),
                             "blocker_codes": blocker_codes or ["RUNTIME_PLAYBACK_FAILED"],
                             "source": "factory.verify_runtime_only_playback",
-                            "error": str(res.get("error") or "Runtime-only playback verification failed."),
+                            "error": str(
+                                res.get("error")
+                                or (
+                                    "Runtime playback coverage empty or incomplete."
+                                    if has_coverage_failure
+                                    else "Runtime-only playback verification failed."
+                                )
+                            ),
                         }
                         raise ProductionValidationError(err_payload["error"], payload=err_payload)
                     return {
+                        **res,
+                        **coverage_fields,
                         "ok": True,
                         "production_ok": bool(prod_ok) if prod_ok is not None else True,
                         "character_id": res.get("character_id", safe_cid),
+                        "blocker_codes": blocker_codes,
                         "source": "factory.verify_runtime_only_playback",
-                        **res,
                     }
-                return {"ok": True, "production_ok": True, "character_id": safe_cid, "result": str(res), "source": "factory.verify_runtime_only_playback"}
+                return {
+                    "ok": True,
+                    "production_ok": True,
+                    "character_id": safe_cid,
+                    "result": str(res),
+                    "skills_expected": 0,
+                    "skills_rendered": 0,
+                    "phase_variants_expected": 0,
+                    "phase_variants_rendered": 0,
+                    "layers_expected": 0,
+                    "layers_rendered": 0,
+                    "timeline_samples_expected": 0,
+                    "timeline_samples_rendered": 0,
+                    "composites_checked": 0,
+                    "events_checked": 0,
+                    "missing_or_skipped": [],
+                    "blocker_codes": [],
+                    "source": "factory.verify_runtime_only_playback",
+                }
         except ImportError:
             pass
 
@@ -3563,6 +3704,17 @@ class PreviewState:
             "ok": False,
             "production_ok": False,
             "character_id": safe_cid,
+            "skills_expected": 0,
+            "skills_rendered": 0,
+            "phase_variants_expected": 0,
+            "phase_variants_rendered": 0,
+            "layers_expected": 0,
+            "layers_rendered": 0,
+            "timeline_samples_expected": 0,
+            "timeline_samples_rendered": 0,
+            "composites_checked": 0,
+            "events_checked": 0,
+            "missing_or_skipped": [],
             "blocker_codes": ["FALLBACK_EXPORTER_NOT_PRODUCTION_VERIFIED"],
             "source": "ui_fallback",
             "error": "factory.verify_runtime_only_playback is not available (fallback mode).",
@@ -3967,6 +4119,11 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
                         return
                     if sub == "skills/propose":
                         self._send_json(HTTPStatus.OK, state.propose_skills(cid, body))
+                        return
+                    if sub == "skills/normalize":
+                        res = state.normalize_skill(cid, body)
+                        status = HTTPStatus.OK if res.get("ok", True) else HTTPStatus.UNPROCESSABLE_ENTITY
+                        self._send_json(status, res)
                         return
                     if sub == "vfx":
                         self._send_json(HTTPStatus.OK, state.mutate_vfx_component(cid, body))

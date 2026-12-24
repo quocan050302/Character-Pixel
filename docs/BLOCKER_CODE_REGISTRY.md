@@ -1,4 +1,4 @@
-# Blocker & Error Code Registry (CP-05.2)
+# Blocker & Error Code Registry (CP-05.2 / CP-05.2.1)
 
 Canonical reference for strict production validation blockers, safe-export protection codes, and exact **CLI exit code** / **UI HTTP status** mappings across Character-Pixel.
 
@@ -33,10 +33,16 @@ Canonical reference for strict production validation blockers, safe-export prote
 
 ---
 
-## 3. CP-05.2 Art Normalization & Runtime Integrity Blockers (HTTP 422 / Exit 1)
+## 3. CP-05.2 / CP-05.2.1 Art Normalization & Runtime Integrity Blockers (HTTP 422 / Exit 1)
 
 | Blocker Code | Section | Meaning |
 | --- | --- | --- |
+| `SKILL_PLAYBACK_EMPTY` | `runtime` / `skill` | Runtime verification checked zero composites (`composites_checked == 0`) while expecting skills (`skills_expected > 0`), preventing `12/0` fail-open passes. |
+| `SKILL_BINDING_MISSING` | `skill` / `runtime` | Skill lacks both a valid body clip and dedicated `animation_ref`, or declares `uses_vfx` without executable `vfx_layers` (unless marked `body_only_skill: true` / `vfx_applicable: false` / `vfx_not_applicable: true`). |
+| `SKILL_COVERAGE_INCOMPLETE` | `runtime` / `skill` | Rendered skills, phase variants, or timeline samples are less than expected counts in the runtime playback coverage ledger. |
+| `PHASE_SKILL_CLIP_MISSING` | `phase` / `skill` | Non-base boss phase skill lacks both an explicit `phase_body_clips[phase_id]` / `phase_clip_map[phase_id]` entry and its own normalized phase combat clip. |
+| `PHASE_FALLBACK_TO_PHASE1` | `phase` / `skill` | Non-base boss phase skill attempted to silently fall back to `phase_1` or base `character/manifest.json`. |
+| `RUNTIME_REF_UNRESOLVED` | `runtime` | Runtime manifest, skill, VFX layer, or phase entry references an asset path that cannot be resolved inside the extracted minimal runtime package. |
 | `OPAQUE_KEY_FLOOD` | `vfx` / `phase` / `composite` | Normalized sprite frame or composite still contains excessive opaque chroma-key pixels (e.g. raw `#00FF00` background leaked into runtime). |
 | `RAW_JPEG_IN_RUNTIME` | `runtime` | Minimal runtime package contains raw `.jpg`/`.jpeg` animation assets instead of normalized transparent RGBA `.png` atlases (`RAW_JPEG_ANIMATION_ASSETS_IN_RUNTIME == 0` required in production). |
 | `PHASE_CLIPS_INCOMPLETE` | `phase` | Boss phase lacks required normalized Phase 2 combat clips (`idle`, `attack`, `cast`, `ultimate`, `hit`, `defeat` minimum) or normalized appearance/transition RGBA sheets. |
@@ -76,7 +82,8 @@ Canonical reference for strict production validation blockers, safe-export prote
 
 ## 5. Related Contracts
 
+- [`RUNTIME_PLAYBACK_GATE.md`](RUNTIME_PLAYBACK_GATE.md) — Full-timeline multi-layer runtime verification, coverage ledger, and zero Phase 1 fallback
 - [`EXPORT_SCHEMA.md`](EXPORT_SCHEMA.md) — Export modes, managed export marker, minimal runtime vs portable v2 bundle
 - [`CP05_VFX_COMPONENT_CONTRACT.md`](CP05_VFX_COMPONENT_CONTRACT.md) — Role-aware normalization and `FRAME_NORMALIZATION_QA`
 - [`CP05_BOSS_PHASE_CONTRACT.md`](CP05_BOSS_PHASE_CONTRACT.md) — Boss Phase 2 clip requirements and `PHASE_RUNTIME_VERIFIED`
-- [`CLI.md`](CLI.md) — Exact CLI flags for `factory vfx normalize`, `factory phase normalize`, and `factory verify-runtime`
+- [`CLI.md`](CLI.md) — Exact CLI flags for `factory skill normalize`, `factory vfx normalize`, `factory phase normalize`, `factory verify-runtime`, and `factory render-runtime-previews`
