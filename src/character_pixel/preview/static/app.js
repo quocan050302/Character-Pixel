@@ -1,719 +1,1308 @@
-/* Character-Pixel Offline Preview & Authoring Studio (vanilla ES2020, zero deps) */
 (() => {
   "use strict";
 
+  const CHECKLIST_LABELS = {
+    silhouette_locked: "Silhouette matches reference character",
+    weapon_grip_match: "Weapon / shield design and grip locked",
+    armor_motifs_match: "Armor motifs and accessories preserved",
+    palette_match: "Color palette consistent",
+    facing_correct: "Facing direction correct",
+    proportions_consistent: "Head/body proportions consistent",
+  };
+
   const state = {
+    view: "library",
+    profiles: [],
+    defaultStates: {},
+    projects: [],
+    activeProjectId: null,
+    activeProject: null,
+    canBg: "checker",
+    canZoom: 2,
+    ncImageObj: null,
+    ncImageDataUrl: null,
+    ncFileMime: null,
+    ncFileName: null,
+
+    // Animation review state
     bundles: [],
     activeBundleId: null,
-    payload: null,
-    pageImages: new Map(), // pageIndex -> HTMLImageElement
-    pageMeta: new Map(),   // pageIndex -> page descriptor
-    activeStateName: null,
+    data: null,
+    pageImages: new Map(),
+    activeState: null,
     frameIndex: 0,
-    playing: true,
+    playing: false,
     speed: 1,
     zoom: 2,
-    bg: "checker",
+    bgMode: "checker",
     showGrid: true,
     showPivot: true,
     showCanonical: true,
-    accumulatedSec: 0,
-    lastRafMs: null,
     rafId: null,
+    lastTs: 0,
+    accumSec: 0,
     flashTimer: null,
-    eventLog: [],
   };
 
-  const el = {
-    bundleSelect: document.getElementById("bundleSelect"),
-    statusPill: document.getElementById("statusPill"),
-    refreshBtn: document.getElementById("refreshBtn"),
-    stateList: document.getElementById("stateList"),
-    stateCountBadge: document.getElementById("stateCountBadge"),
-    contactSheetsSection: document.getElementById("contactSheetsSection"),
-    contactSheetList: document.getElementById("contactSheetList"),
-    viewportGrid: document.getElementById("viewportGrid"),
-    spriteStage: document.getElementById("spriteStage"),
-    spriteCanvas: document.getElementById("spriteCanvas"),
-    activeStateTitle: document.getElementById("activeStateTitle"),
-    eventFlashBadge: document.getElementById("eventFlashBadge"),
-    canonicalCard: document.getElementById("canonicalCard"),
-    canonicalImg: document.getElementById("canonicalImg"),
-    canonicalEmpty: document.getElementById("canonicalEmpty"),
-    canonicalMeta: document.getElementById("canonicalMeta"),
-    prevBtn: document.getElementById("prevBtn"),
-    playBtn: document.getElementById("playBtn"),
-    nextBtn: document.getElementById("nextBtn"),
-    frameCounterText: document.getElementById("frameCounterText"),
-    frameScrubber: document.getElementById("frameScrubber"),
-    scrubberTicks: document.getElementById("scrubberTicks"),
-    eventLogList: document.getElementById("eventLogList"),
-    clearLogBtn: document.getElementById("clearLogBtn"),
-    toggleGridBtn: document.getElementById("toggleGridBtn"),
-    togglePivotBtn: document.getElementById("togglePivotBtn"),
-    toggleCanonicalBtn: document.getElementById("toggleCanonicalBtn"),
-    qcBadge: document.getElementById("qcBadge"),
-    qcSourceBadge: document.getElementById("qcSourceBadge"),
-    qcList: document.getElementById("qcList"),
-    insActor: document.getElementById("insActor"),
-    insState: document.getElementById("insState"),
-    insFrame: document.getElementById("insFrame"),
-    insRect: document.getElementById("insRect"),
-    insPage: document.getElementById("insPage"),
-    insFps: document.getElementById("insFps"),
-    insCell: document.getElementById("insCell"),
-    insPivot: document.getElementById("insPivot"),
-    insEvents: document.getElementById("insEvents"),
-    insSemiAlpha: document.getElementById("insSemiAlpha"),
-    ctrlCellW: document.getElementById("ctrlCellW"),
-    ctrlCellH: document.getElementById("ctrlCellH"),
-    ctrlPivotX: document.getElementById("ctrlPivotX"),
-    ctrlPivotY: document.getElementById("ctrlPivotY"),
-    ctrlKeyPicker: document.getElementById("ctrlKeyPicker"),
-    ctrlKeyHex: document.getElementById("ctrlKeyHex"),
-    ctrlScale: document.getElementById("ctrlScale"),
-    ctrlAllowAliases: document.getElementById("ctrlAllowAliases"),
-    rebuildBtn: document.getElementById("rebuildBtn"),
-    validateBtn: document.getElementById("validateBtn"),
-    exportGenericBtn: document.getElementById("exportGenericBtn"),
-    exportRobloxBtn: document.getElementById("exportRobloxBtn"),
-    actionOutput: document.getElementById("actionOutput"),
-  };
+  const $ = (id) => document.getElementById(id);
+
+  function escapeHtml(value) {
+    return String(value ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
 
   function setStatus(text, kind) {
-    el.statusPill.textContent = text;
-    el.statusPill.className = `pill pill-${kind}`;
+    const pill = $("statusPill");
+    if (!pill) return;
+    pill.textContent = text;
+    pill.className = `pill pill-${kind || "muted"}`;
   }
 
-  function setOutput(data) {
-    el.actionOutput.textContent = typeof data === "string"
-      ? data
-      : JSON.stringify(data, null, 2);
+  function statusPillClass(status) {
+    const s = String(status || "").toUpperCase();
+    if (s === "APPROVED" || s === "TECHNICAL_PASS" || s === "GENERATED") return "ok";
+    if (s === "WAITING_FOR_AGENT" || s === "RUNNING") return "cyan";
+    if (s === "PROVISIONAL" || s === "REVIEW_PENDING" || s === "PAUSED" || s === "NEEDS_REPAIR" || s === "STALE") return "warn";
+    if (s === "BLOCKED" || s === "CANCELLED" || s === "REJECTED") return "err";
+    return "muted";
   }
 
-  function getActiveState() {
-    if (!state.payload || !state.activeStateName) return null;
-    return state.payload.states[state.activeStateName] || null;
-  }
-
-  function eventsAtFrame(st, frameIdx) {
-    if (!st || !Array.isArray(st.events)) return [];
-    return st.events.filter((ev) => Number(ev.frame) === Number(frameIdx));
-  }
-
-  function triggerEventBadge(st, frameIdx) {
-    const hits = eventsAtFrame(st, frameIdx);
-    if (hits.length === 0) return;
-
-    const label = hits.map((h) => `${h.name}@${h.frame}`).join(" • ");
-    el.eventFlashBadge.textContent = `EVENT: ${label.toUpperCase()}`;
-    el.eventFlashBadge.classList.add("show");
-    if (state.flashTimer) clearTimeout(state.flashTimer);
-    state.flashTimer = setTimeout(() => {
-      el.eventFlashBadge.classList.remove("show");
-    }, 650);
-
-    for (const h of hits) {
-      state.eventLog.unshift({
-        state: st.name,
-        name: h.name,
-        frame: h.frame,
-        speed: state.speed,
-      });
-    }
-    if (state.eventLog.length > 8) {
-      state.eventLog.length = 8;
-    }
-    renderEventLog();
-  }
-
-  function renderEventLog() {
-    el.eventLogList.innerHTML = "";
-    if (state.eventLog.length === 0) {
-      const span = document.createElement("span");
-      span.className = "meta-dim";
-      span.textContent = "Waiting for frame-crossing event cue…";
-      el.eventLogList.appendChild(span);
-      return;
-    }
-    for (const item of state.eventLog) {
-      const pill = document.createElement("span");
-      pill.className = "event-pill";
-      pill.textContent = `${item.state} ${item.name}@${item.frame} (${item.speed}x)`;
-      el.eventLogList.appendChild(pill);
-    }
-  }
-
-  function loadImage(url) {
-    return new Promise((resolve, reject) => {
-      const img = new Image();
-      img.onload = () => resolve(img);
-      img.onerror = () => reject(new Error(`Failed to load ${url}`));
-      img.src = url;
-    });
-  }
-
-  async function fetchJson(url, opts) {
-    const res = await fetch(url, opts);
-    const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-    if (!res.ok) {
-      const msg = data.error || `HTTP ${res.status}`;
-      throw new Error(msg);
-    }
+  async function apiGet(url) {
+    const res = await fetch(url, { cache: "no-store" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
     return data;
   }
 
-  async function loadHealth(preferredBundle) {
-    setStatus("LOADING", "muted");
+  async function apiPost(url, payload) {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload || {}),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  }
+
+  function readFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("Failed to read file."));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function switchView(viewName) {
+    state.view = viewName;
+    document.querySelectorAll(".nav-tab").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.view === viewName);
+    });
+    document.querySelectorAll(".view").forEach((sec) => {
+      sec.classList.toggle("active", sec.id === `view-${viewName}`);
+    });
+    if (viewName === "library") loadProjects();
+    if (viewName === "batch") loadBatch();
+    if (viewName === "canonical") renderCanonicalReview();
+    if (viewName === "factory") renderFactoryView();
+    if (viewName === "export") renderExportView();
+    if (viewName === "review") renderFrame();
+  }
+
+  // ---- Profiles & New Character ----
+  async function loadProfiles() {
     try {
-      const data = await fetchJson("/api/health");
-      state.bundles = data.bundles || [];
-      el.bundleSelect.innerHTML = "";
-      for (const b of state.bundles) {
+      const res = await apiGet("/api/profiles");
+      state.profiles = res.profiles || [];
+      state.defaultStates = res.default_states || {};
+      const sel = $("ncProfile");
+      sel.innerHTML = "";
+      state.profiles.forEach((p) => {
         const opt = document.createElement("option");
-        opt.value = b.id;
-        opt.textContent = b.label;
-        el.bundleSelect.appendChild(opt);
-      }
-      if (state.bundles.length === 0) {
-        setStatus("NO BUNDLES", "warn");
-        setOutput("No sprite bundles found under outputs/ or assets/fixtures/.");
+        opt.value = p.profile_id;
+        opt.textContent = `${p.profile_id} (${p.total_frames || "?"}f)`;
+        sel.appendChild(opt);
+      });
+      renderNewCharStates();
+    } catch (err) {
+      $("ncOutput").textContent = `Profile load error: ${err.message}`;
+    }
+  }
+
+  function renderNewCharStates() {
+    const pid = $("ncProfile").value;
+    const prof = state.profiles.find((p) => p.profile_id === pid);
+    const statesObj = (prof && prof.states) || state.defaultStates || {};
+    const wrap = $("ncStateChecks");
+    wrap.innerHTML = "";
+    Object.keys(statesObj).forEach((name) => {
+      const lbl = document.createElement("label");
+      lbl.className = "check-chip";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = true;
+      cb.value = name;
+      lbl.appendChild(cb);
+      lbl.appendChild(document.createTextNode(`${name} (${statesObj[name].frames || statesObj[name].frame_count || 6}f)`));
+      wrap.appendChild(lbl);
+    });
+  }
+
+  function drawCropPreview() {
+    const canvas = $("ncPreviewCanvas");
+    const ctx = canvas.getContext("2d");
+    const img = state.ncImageObj;
+    if (!img) {
+      canvas.width = 320;
+      canvas.height = 240;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
+    const maxW = 420;
+    const scale = Math.min(1, maxW / img.width);
+    canvas.width = Math.max(1, Math.round(img.width * scale));
+    canvas.height = Math.max(1, Math.round(img.height * scale));
+    ctx.imageSmoothingEnabled = false;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+    const cx = parseInt($("ncCropX").value, 10);
+    const cy = parseInt($("ncCropY").value, 10);
+    const cw = parseInt($("ncCropW").value, 10);
+    const ch = parseInt($("ncCropH").value, 10);
+    if (!Number.isNaN(cx) || !Number.isNaN(cy) || !Number.isNaN(cw) || !Number.isNaN(ch)) {
+      const x = (Number.isNaN(cx) ? 0 : cx) * scale;
+      const y = (Number.isNaN(cy) ? 0 : cy) * scale;
+      const w = (Number.isNaN(cw) ? img.width : cw) * scale;
+      const h = (Number.isNaN(ch) ? img.height : ch) * scale;
+      ctx.strokeStyle = "#e6b84c";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x, y, w, h);
+    }
+  }
+
+  // ---- (1) Project Library ----
+  async function loadProjects() {
+    const params = new URLSearchParams();
+    if ($("libSearch").value.trim()) params.set("q", $("libSearch").value.trim());
+    if ($("libTierFilter").value) params.set("tier", $("libTierFilter").value);
+    if ($("libStatusFilter").value) params.set("status", $("libStatusFilter").value);
+    if ($("libProfileFilter").value) params.set("profile", $("libProfileFilter").value);
+
+    try {
+      const res = await apiGet(`/api/projects?${params.toString()}`);
+      state.projects = res.projects || [];
+      $("libCountBadge").textContent = `${state.projects.length} project${state.projects.length === 1 ? "" : "s"}`;
+      const grid = $("libGrid");
+      grid.innerHTML = "";
+      if (!state.projects.length) {
+        const empty = document.createElement("div");
+        empty.className = "card empty-note";
+        empty.textContent = "No projects yet. Click '+ New Character' to upload a reference and create one on disk.";
+        grid.appendChild(empty);
         return;
       }
-      const nextId = preferredBundle && state.bundles.some((b) => b.id === preferredBundle)
-        ? preferredBundle
-        : (data.active_bundle || state.bundles[0].id);
-      el.bundleSelect.value = nextId;
-      await loadBundle(nextId);
+      state.projects.forEach((p) => {
+        const card = document.createElement("article");
+        card.className = "project-card";
+        const thumb = document.createElement("div");
+        thumb.className = "project-thumb bg-checker";
+        const imgUrl = p.canonical_url || p.cropped_url || p.reference_url;
+        if (imgUrl) {
+          const img = document.createElement("img");
+          img.src = imgUrl;
+          img.alt = p.character_id;
+          thumb.appendChild(img);
+        } else {
+          thumb.innerHTML = `<span class="empty-note">No thumbnail</span>`;
+        }
+        const body = document.createElement("div");
+        body.className = "project-body";
+        body.innerHTML = `
+          <div class="project-title-row">
+            <span class="project-title">${escapeHtml(p.display_name)}</span>
+            <span class="pill pill-${escapeHtml(statusPillClass(p.status))}">${escapeHtml(p.status)}</span>
+          </div>
+          <div class="project-meta">
+            <span>id: ${escapeHtml(p.character_id)}</span>
+            <span>tier: ${escapeHtml(p.tier)}</span>
+            <span>profile: ${escapeHtml(p.profile)}</span>
+          </div>
+          <div class="project-meta">
+            <span>states: ${escapeHtml(p.completed_states)}/${escapeHtml(p.total_states)}</span>
+            <span>canonical: ${escapeHtml(p.approval_status)}</span>
+            <span>v${escapeHtml(p.version)}</span>
+          </div>
+        `;
+        const actions = document.createElement("div");
+        actions.className = "project-actions";
+        const openBtn = document.createElement("button");
+        openBtn.className = "btn btn-cyan btn-xs";
+        openBtn.type = "button";
+        openBtn.textContent = "Canonical";
+        openBtn.onclick = () => selectProject(p.character_id, "canonical");
+        const facBtn = document.createElement("button");
+        facBtn.className = "btn btn-gold btn-xs";
+        facBtn.type = "button";
+        facBtn.textContent = "Factory";
+        facBtn.onclick = () => selectProject(p.character_id, "factory");
+        actions.appendChild(openBtn);
+        actions.appendChild(facBtn);
+        body.appendChild(actions);
+        card.appendChild(thumb);
+        card.appendChild(body);
+        grid.appendChild(card);
+      });
     } catch (err) {
-      setStatus("ERROR", "err");
-      setOutput(`Health check failed: ${err.message}`);
+      $("libCountBadge").textContent = "error";
     }
   }
 
-  async function loadBundle(bundleId) {
-    state.activeBundleId = bundleId;
-    state.pageImages.clear();
-    state.pageMeta.clear();
-    setStatus("LOADING", "muted");
-
+  async function selectProject(characterId, targetView) {
     try {
-      const q = encodeURIComponent(bundleId);
-      const payload = await fetchJson(`/api/manifest?bundle=${q}`);
-      state.payload = payload;
-
-      // Sync authoring inputs from loaded manifest.
-      const manifest = payload.manifest || {};
-      const cell = Array.isArray(manifest.cell) ? manifest.cell : [192, 192];
-      const pivot = Array.isArray(manifest.pivot) ? manifest.pivot : [96, 184];
-      el.ctrlCellW.value = String(cell[0]);
-      el.ctrlCellH.value = String(cell[1]);
-      el.ctrlPivotX.value = String(pivot[0]);
-      el.ctrlPivotY.value = String(pivot[1]);
-
-      // Load all atlas page images.
-      const pages = payload.pages || [];
-      await Promise.all(
-        pages.map(async (p) => {
-          state.pageMeta.set(Number(p.index), p);
-          if (p.file_url) {
-            try {
-              const img = await loadImage(p.file_url);
-              state.pageImages.set(Number(p.index), img);
-            } catch (_) {
-              // Handled in QC display.
-            }
-          }
-        })
-      );
-
-      renderCanonical(payload.canonical_url, manifest.id || bundleId);
-      renderContactSheets(payload.contact_sheets || []);
-      renderStateList();
-      renderQc(payload.qc);
-
-      const stateNames = Object.keys(payload.states || {});
-      const preferred = stateNames.includes("attack")
-        ? "attack"
-        : (stateNames.includes("idle") ? "idle" : stateNames[0]);
-      if (preferred) {
-        selectState(preferred, false);
+      const detail = await apiGet(`/api/projects/${encodeURIComponent(characterId)}`);
+      state.activeProjectId = characterId;
+      state.activeProject = detail;
+      const pill = $("activeProjectPill");
+      pill.textContent = `PROJECT: ${characterId}`;
+      pill.className = `pill pill-${statusPillClass(detail.summary.status)}`;
+      if (targetView) switchView(targetView);
+      else {
+        renderCanonicalReview();
+        renderFactoryView();
+        renderExportView();
       }
-
-      if (payload.qc && payload.qc.ok) {
-        setStatus(payload.qc.warnings.length ? "READY (WARN)" : "READY", payload.qc.warnings.length ? "warn" : "ok");
-      } else {
-        setStatus("QC ISSUES", "err");
-      }
-      renderEventLog();
     } catch (err) {
-      setStatus("ERROR", "err");
-      setOutput(`Failed to load bundle: ${err.message}`);
+      setStatus(`ERR: ${err.message}`, "err");
     }
   }
 
-  function renderCanonical(url, label) {
-    if (url) {
-      el.canonicalImg.src = url;
-      el.canonicalImg.hidden = false;
-      el.canonicalEmpty.hidden = true;
-      el.canonicalMeta.textContent = label;
+  // ---- (3) Canonical Review ----
+  function renderCanonicalReview() {
+    const p = state.activeProject;
+    $("canEmptyBanner").hidden = Boolean(p);
+    $("canWorkspace").hidden = !p;
+    if (!p) return;
+
+    const approval = p.identity.approval_status || "PROVISIONAL";
+    const badge = $("canApprovalBadge");
+    badge.textContent = approval;
+    badge.className = `pill pill-${statusPillClass(approval)}`;
+    $("canRevBadge").textContent = p.identity.canonical_rev || "no rev";
+
+    const refUrl = p.summary.cropped_url || p.summary.reference_url;
+    if (refUrl) {
+      $("canRefImg").src = refUrl;
+      $("canRefImg").hidden = false;
+      $("canRefEmpty").hidden = true;
+      const ref = p.project.reference || {};
+      $("canRefMeta").textContent = `${ref.width || "?"}x${ref.height || "?"} (${ref.format || ""})`;
     } else {
-      el.canonicalImg.removeAttribute("src");
-      el.canonicalImg.hidden = true;
-      el.canonicalEmpty.hidden = false;
-      el.canonicalMeta.textContent = "none";
+      $("canRefImg").hidden = true;
+      $("canRefEmpty").hidden = false;
     }
-  }
 
-  function renderContactSheets(sheets) {
-    el.contactSheetList.innerHTML = "";
-    if (!sheets.length) {
-      el.contactSheetsSection.hidden = true;
-      return;
-    }
-    el.contactSheetsSection.hidden = false;
-    for (const s of sheets) {
-      const a = document.createElement("a");
-      a.className = "sheet-link";
-      a.href = s.url;
-      a.target = "_blank";
-      a.rel = "noopener noreferrer";
-      a.textContent = s.name;
-      el.contactSheetList.appendChild(a);
-    }
-  }
-
-  function renderStateList() {
-    const statesObj = (state.payload && state.payload.states) || {};
-    const names = Object.keys(statesObj);
-    el.stateCountBadge.textContent = String(names.length);
-    el.stateList.innerHTML = "";
-
-    for (const name of names) {
-      const st = statesObj[name];
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "state-item" + (name === state.activeStateName ? " active" : "");
-      btn.setAttribute("role", "option");
-      btn.setAttribute("aria-selected", String(name === state.activeStateName));
-
-      const left = document.createElement("span");
-      left.className = "state-name";
-      left.textContent = name;
-
-      const right = document.createElement("span");
-      right.className = "state-meta";
-      if (st.events && st.events.length > 0) {
-        const dot = document.createElement("span");
-        dot.className = "ev-dot";
-        dot.title = st.events.map((e) => `${e.name}@${e.frame}`).join(", ");
-        right.appendChild(dot);
-      }
-      const mode = st.loop ? "L" : (st.hold ? "H" : "1");
-      const metaText = document.createElement("span");
-      metaText.textContent = `${st.frames.length}f·${st.fps}fps·${mode}`;
-      right.appendChild(metaText);
-
-      btn.appendChild(left);
-      btn.appendChild(right);
-      btn.addEventListener("click", () => selectState(name, true));
-      el.stateList.appendChild(btn);
-    }
-  }
-
-  function renderScrubberTicks(st) {
-    el.scrubberTicks.innerHTML = "";
-    const count = st.frames.length;
-    if (count <= 1 || !st.events || !st.events.length) return;
-    for (const ev of st.events) {
-      const pct = (ev.frame / (count - 1)) * 100;
-      const tick = document.createElement("div");
-      tick.className = "scrubber-tick";
-      tick.style.left = `${pct}%`;
-      tick.title = `${ev.name} @ frame ${ev.frame}`;
-      el.scrubberTicks.appendChild(tick);
-    }
-  }
-
-  function selectState(name, resetEventTrigger) {
-    state.activeStateName = name;
-    state.frameIndex = 0;
-    state.accumulatedSec = 0;
-    const st = getActiveState();
-    if (!st) return;
-
-    el.activeStateTitle.textContent = `${name.toUpperCase()} (${st.frames.length}f @ ${st.fps}fps)`;
-    el.frameScrubber.max = String(Math.max(0, st.frames.length - 1));
-    el.frameScrubber.value = "0";
-    renderScrubberTicks(st);
-    renderStateList();
-    renderFrame();
-    if (resetEventTrigger) {
-      triggerEventBadge(st, 0);
-    }
-  }
-
-  function renderQc(qc) {
-    el.qcList.innerHTML = "";
-    if (!qc) {
-      el.qcBadge.textContent = "N/A";
-      el.qcBadge.className = "pill pill-muted";
-      el.qcSourceBadge.textContent = "—";
-      return;
-    }
-    const errCount = (qc.errors || []).length;
-    const warnCount = (qc.warnings || []).length;
-    el.qcSourceBadge.textContent = qc.source || "structural";
-
-    if (errCount > 0) {
-      el.qcBadge.textContent = `${errCount} ERR`;
-      el.qcBadge.className = "pill pill-err";
-    } else if (warnCount > 0) {
-      el.qcBadge.textContent = `${warnCount} WARN`;
-      el.qcBadge.className = "pill pill-warn";
+    const candUrl = p.summary.canonical_url;
+    if (candUrl) {
+      $("canCandImg").src = candUrl;
+      $("canCandImg").hidden = false;
+      $("canCandEmpty").hidden = true;
+      $("canCandMeta").textContent = `${p.identity.canonical_rev} | ${String(p.identity.canonical_sha256 || "").slice(0, 12)}`;
     } else {
-      el.qcBadge.textContent = "PASS";
-      el.qcBadge.className = "pill pill-ok";
+      $("canCandImg").hidden = true;
+      $("canCandEmpty").hidden = false;
+      $("canCandMeta").textContent = "none";
     }
 
-    if (errCount === 0 && warnCount === 0) {
-      const li = document.createElement("li");
-      li.className = "qc-ok";
-      li.textContent = `All checks passed (${qc.checks.total_frames} frames, ${qc.checks.page_count} page(s)).`;
-      el.qcList.appendChild(li);
-      return;
-    }
+    applyCanonicalStageVisuals();
 
-    for (const msg of qc.errors || []) {
-      const li = document.createElement("li");
-      li.className = "qc-err";
-      li.textContent = `ERR: ${msg}`;
-      el.qcList.appendChild(li);
-    }
-    for (const msg of qc.warnings || []) {
+    const clWrap = $("canChecklist");
+    clWrap.innerHTML = "";
+    const currentCl = p.identity.checklist || {};
+    Object.keys(CHECKLIST_LABELS).forEach((k) => {
+      const lbl = document.createElement("label");
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.dataset.checkKey = k;
+      cb.checked = Boolean(currentCl[k]);
+      lbl.appendChild(cb);
+      lbl.appendChild(document.createTextNode(CHECKLIST_LABELS[k]));
+      clWrap.appendChild(lbl);
+    });
+
+    const anc = p.identity.anchor || {};
+    $("ancFootX").value = anc.foot_x ?? "";
+    $("ancFootY").value = anc.foot_y ?? "";
+    $("ancBodyX").value = anc.body_x ?? "";
+    $("ancBodyY").value = anc.body_y ?? "";
+    $("ancBodyW").value = anc.body_w ?? "";
+    $("ancBodyH").value = anc.body_h ?? "";
+    $("canNotes").value = (p.canonical_review && p.canonical_review.notes) || "";
+
+    const revList = $("canRevList");
+    revList.innerHTML = "";
+    const revs = p.canonical_revisions || [];
+    if (!revs.length) {
       const li = document.createElement("li");
       li.className = "qc-warn";
-      li.textContent = `WARN: ${msg}`;
-      el.qcList.appendChild(li);
+      li.textContent = "No canonical revisions uploaded yet (PROVISIONAL).";
+      revList.appendChild(li);
+    } else {
+      revs.forEach((r) => {
+        const li = document.createElement("li");
+        li.className = r.approval_status === "APPROVED" ? "qc-ok" : "qc-warn";
+        li.textContent = `${r.rev} — ${r.approval_status} — sha256=${String(r.sha256 || "").slice(0, 12)}`;
+        revList.appendChild(li);
+      });
     }
+  }
+
+  function applyCanonicalStageVisuals() {
+    const bgCls = state.canBg === "battle" ? "bg-battle" : state.canBg === "light" ? "bg-light" : "bg-checker";
+    $("canRefStage").className = `canvas-stage ${bgCls}`;
+    $("canCandStage").className = `canvas-stage ${bgCls}`;
+    const size = `${state.canZoom * 160}px`;
+    $("canRefImg").style.maxHeight = size;
+    $("canCandImg").style.maxHeight = size;
+  }
+
+  async function submitCanonicalReview(decision, approveFlag) {
+    if (!state.activeProjectId) return;
+    const checklist = {};
+    document.querySelectorAll("#canChecklist input[type=checkbox]").forEach((cb) => {
+      checklist[cb.dataset.checkKey] = cb.checked;
+    });
+    const anchor = {
+      foot_x: parseInt($("ancFootX").value || "0", 10),
+      foot_y: parseInt($("ancFootY").value || "0", 10),
+      body_x: parseInt($("ancBodyX").value || "0", 10),
+      body_y: parseInt($("ancBodyY").value || "0", 10),
+      body_w: parseInt($("ancBodyW").value || "1", 10),
+      body_h: parseInt($("ancBodyH").value || "1", 10),
+    };
+    try {
+      const detail = await apiPost(`/api/projects/${encodeURIComponent(state.activeProjectId)}/canonical/review`, {
+        checklist,
+        anchor,
+        notes: $("canNotes").value,
+        decision,
+        approve: Boolean(approveFlag),
+      });
+      state.activeProject = detail;
+      renderCanonicalReview();
+      $("canOutput").textContent = `Saved! approval_status=${detail.identity.approval_status} rev=${detail.identity.canonical_rev || "none"}`;
+    } catch (err) {
+      $("canOutput").textContent = `ERROR: ${err.message}`;
+    }
+  }
+
+  // ---- (4) Animation Factory ----
+  function renderFactoryView() {
+    const p = state.activeProject;
+    $("facEmptyBanner").hidden = Boolean(p);
+    $("facWorkspace").hidden = !p;
+    if (!p) return;
+
+    const rows = p.states || [];
+    $("facSummaryMeta").textContent = `${p.summary.completed_states}/${p.summary.total_states} generated | ${rows.length} states`;
+    const tbody = $("facTableBody");
+    tbody.innerHTML = "";
+    const retrySel = $("facRetryState");
+    const prevSel = retrySel.value;
+    retrySel.innerHTML = "";
+
+    rows.forEach((r) => {
+      const opt = document.createElement("option");
+      opt.value = r.state;
+      opt.textContent = r.state;
+      retrySel.appendChild(opt);
+
+      const tr = document.createElement("tr");
+      const job = (p.jobs || []).slice().reverse().find((j) => j.job_id === r.job_id);
+      const genLabel = r.raw_present ? (r.generated_count > 0 ? String(r.generated_count) : "raw") : "0";
+      tr.innerHTML = `
+        <td><input type="checkbox" class="fac-state-cb" value="${escapeHtml(r.state)}" /></td>
+        <td class="mono"><strong>${escapeHtml(r.state)}</strong></td>
+        <td class="mono">${escapeHtml(r.grid)}</td>
+        <td class="mono">${escapeHtml(r.frame_target)}</td>
+        <td class="mono">${escapeHtml(genLabel)}</td>
+        <td class="mono">${escapeHtml(r.attempt)}</td>
+        <td><span class="pill pill-${escapeHtml(statusPillClass(r.status))}">${escapeHtml(r.status)}</span></td>
+        <td class="mono">${escapeHtml(r.error || (r.latest_rev ? r.latest_rev : "—"))}</td>
+      `;
+      const tdAct = document.createElement("td");
+      tdAct.className = "row-actions";
+
+      if (job && job.rendered_prompt) {
+        const promptBtn = document.createElement("button");
+        promptBtn.className = "btn btn-cyan btn-xs";
+        promptBtn.type = "button";
+        promptBtn.textContent = "Prompt";
+        promptBtn.onclick = () => {
+          $("facDispatchBox").textContent = `${job.rendered_prompt}\n\n---\n${JSON.stringify(job, null, 2)}`;
+        };
+        tdAct.appendChild(promptBtn);
+      }
+
+      if (r.job_id) {
+        ["pause", "resume", "cancel"].forEach((act) => {
+          const btn = document.createElement("button");
+          btn.className = "btn btn-secondary btn-xs";
+          btn.type = "button";
+          btn.textContent = act[0].toUpperCase() + act.slice(1);
+          btn.onclick = () => runJobAction(r.job_id, r.state, act);
+          tdAct.appendChild(btn);
+        });
+      }
+
+      const retryBtn = document.createElement("button");
+      retryBtn.className = "btn btn-warn btn-xs";
+      retryBtn.type = "button";
+      retryBtn.textContent = "Retry";
+      retryBtn.onclick = () => runJobAction(r.job_id, r.state, "retry");
+      tdAct.appendChild(retryBtn);
+
+      tr.appendChild(tdAct);
+      tbody.appendChild(tr);
+    });
+    if (prevSel) retrySel.value = prevSel;
+  }
+
+  async function generateJobs(allFlag) {
+    if (!state.activeProjectId) return;
+    const selected = Array.from(document.querySelectorAll(".fac-state-cb:checked")).map((el) => el.value);
+    if (!allFlag && !selected.length) {
+      $("facActionOutput").textContent = "Select at least one state checkbox, or click Generate All.";
+      return;
+    }
+    try {
+      const res = await apiPost(`/api/projects/${encodeURIComponent(state.activeProjectId)}/jobs/generate`, {
+        all: allFlag,
+        states: selected,
+      });
+      $("facActionOutput").textContent = `${res.status}: Created ${res.created_jobs.length} job request(s).`;
+      if (res.created_jobs.length) {
+        const first = res.created_jobs[0];
+        $("facDispatchBox").textContent = res.created_jobs
+          .map((j) => j.rendered_prompt)
+          .join("\n\n================================\n\n") + `\n\n--- FIRST JOB JSON ---\n${JSON.stringify(first, null, 2)}`;
+      }
+      await selectProject(state.activeProjectId);
+    } catch (err) {
+      $("facActionOutput").textContent = `ERROR: ${err.message}`;
+    }
+  }
+
+  async function runJobAction(jobId, stateName, action, extra) {
+    if (!state.activeProjectId) return;
+    try {
+      const res = await apiPost(`/api/projects/${encodeURIComponent(state.activeProjectId)}/jobs/action`, {
+        job_id: jobId || undefined,
+        state: stateName || undefined,
+        action,
+        ...(extra || {}),
+      });
+      $("facActionOutput").textContent = `Job action '${action}' -> ${res.job.job_id} (${res.job.status})`;
+      if (res.job && res.job.rendered_prompt && action === "retry") {
+        $("facDispatchBox").textContent = `${res.job.rendered_prompt}\n\n---\n${JSON.stringify(res.job, null, 2)}`;
+      }
+      await selectProject(state.activeProjectId);
+    } catch (err) {
+      $("facActionOutput").textContent = `ERROR: ${err.message}`;
+    }
+  }
+
+  // ---- (6) Build / Export ----
+  function renderExportView() {
+    const p = state.activeProject;
+    const list = $("expBuildsList");
+    list.innerHTML = "";
+    if (!p) {
+      list.textContent = "Select a project in Project Library to view its versioned build history. You can still validate/export the active bundle above.";
+      return;
+    }
+    const builds = p.builds || [];
+    if (!builds.length) {
+      list.textContent = "No project build snapshots recorded yet.";
+      return;
+    }
+    builds.slice().reverse().forEach((b) => {
+      const div = document.createElement("div");
+      div.className = "build-item";
+      const g = b.gates || {};
+      div.textContent = `${b.rev} | variant=${b.variant} | target=${b.target} | tech=${g.technical_export_valid} owner=${g.owner_approved} prod=${g.production_ready} | checksums=${Object.keys(b.checksums || {}).length}`;
+      list.appendChild(div);
+    });
+    if (builds.length) {
+      const latest = builds[builds.length - 1].gates || {};
+      $("gateTech").textContent = String(Boolean(latest.technical_export_valid));
+      $("gateOwner").textContent = String(Boolean(latest.owner_approved));
+      $("gateContract").textContent = String(Boolean(latest.contract_compatible));
+      $("gateProd").textContent = `${Boolean(latest.production_ready)} (fail-closed)`;
+    }
+  }
+
+  // ---- (7) Batch Queue ----
+  async function loadBatch() {
+    try {
+      const data = await apiGet("/api/batch");
+      $("statTotal").textContent = String(data.total_projects || 0);
+      $("statWaiting").textContent = String(data.waiting_for_agent || 0);
+      $("statPaused").textContent = String(data.paused || 0);
+      $("statCancelled").textContent = String(data.cancelled || 0);
+      const tbody = $("batchTableBody");
+      tbody.innerHTML = "";
+      if (!data.projects.length) {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td colspan="8" class="empty-note">No projects in queue yet.</td>`;
+        tbody.appendChild(tr);
+        return;
+      }
+      data.projects.forEach((p) => {
+        const tr = document.createElement("tr");
+        const activeStr = p.active_job ? `${p.active_job.state} (a${p.active_job.attempt}, ${p.active_job.status})` : "—";
+        const missingStr = (p.missing_states || []).length ? p.missing_states.join(", ") : "none";
+        tr.innerHTML = `
+          <td class="mono"><strong>${escapeHtml(p.character_id)}</strong></td>
+          <td class="mono">${escapeHtml(p.tier)}</td>
+          <td class="mono">${escapeHtml(p.profile)}</td>
+          <td><span class="pill pill-${escapeHtml(statusPillClass(p.status))}">${escapeHtml(p.status)}</span></td>
+          <td class="mono">${escapeHtml(p.completed_states)} / ${escapeHtml(p.total_states)}</td>
+          <td class="mono">${escapeHtml(missingStr)}</td>
+          <td class="mono">${escapeHtml(activeStr)}</td>
+        `;
+        const td = document.createElement("td");
+        td.className = "row-actions";
+        ["pause", "resume", "cancel"].forEach((act) => {
+          const btn = document.createElement("button");
+          btn.className = "btn btn-secondary btn-xs";
+          btn.type = "button";
+          btn.textContent = act[0].toUpperCase() + act.slice(1);
+          btn.onclick = () => runBatchAction(act, p.character_id);
+          td.appendChild(btn);
+        });
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+      });
+    } catch (err) {
+      setStatus(`BATCH ERR: ${err.message}`, "err");
+    }
+  }
+
+  async function runBatchAction(action, characterId) {
+    try {
+      await apiPost("/api/batch/action", { action, character_id: characterId || undefined });
+      await loadBatch();
+      await loadProjects();
+      if (state.activeProjectId) await selectProject(state.activeProjectId);
+    } catch (err) {
+      setStatus(`ERR: ${err.message}`, "err");
+    }
+  }
+
+  // ---- (5) Animation Review (preserved playback workbench) ----
+  function getCellSize() {
+    const m = state.data && state.data.manifest;
+    if (m && Array.isArray(m.cell) && m.cell.length === 2) return [Number(m.cell[0]), Number(m.cell[1])];
+    const poc = m && m.poc_meta && m.poc_meta.cell_size;
+    if (Array.isArray(poc) && poc.length === 2) return [Number(poc[0]), Number(poc[1])];
+    return [192, 192];
+  }
+
+  function getPivot() {
+    const m = state.data && state.data.manifest;
+    if (m && Array.isArray(m.pivot) && m.pivot.length === 2) return [Number(m.pivot[0]), Number(m.pivot[1])];
+    const poc = m && m.poc_meta && m.poc_meta.ground_pivot;
+    if (Array.isArray(poc) && poc.length === 2) return [Number(poc[0]), Number(poc[1])];
+    const [cw, ch] = getCellSize();
+    return [Math.floor(cw / 2), Math.max(0, ch - 8)];
+  }
+
+  function getActiveStateObj() {
+    if (!state.data || !state.activeState) return null;
+    return state.data.states[state.activeState] || null;
+  }
+
+  function triggerEventFlash(events, frameIdx) {
+    const matched = events.filter((ev) => ev.frame === frameIdx);
+    if (!matched.length) return;
+    const label = matched.map((ev) => `${ev.name.toUpperCase()}@${frameIdx}`).join(" | ");
+    const badge = $("eventFlashBadge");
+    badge.textContent = label;
+    badge.classList.add("show");
+    clearTimeout(state.flashTimer);
+    state.flashTimer = setTimeout(() => badge.classList.remove("show"), 650);
+
+    const logList = $("eventLogList");
+    const pill = document.createElement("span");
+    pill.className = "event-pill";
+    pill.textContent = `${state.activeState}: ${label}`;
+    logList.prepend(pill);
+    while (logList.children.length > 10) logList.removeChild(logList.lastChild);
+  }
+
+  function updateInspector() {
+    const m = state.data && state.data.manifest;
+    const st = getActiveStateObj();
+    const [cw, ch] = getCellSize();
+    const [px, py] = getPivot();
+    $("insActor").textContent = (m && m.id) || "—";
+    $("insCell").textContent = `${cw} x ${ch}`;
+    $("insPivot").textContent = `[${px}, ${py}]`;
+    const qc = state.data && state.data.qc;
+    $("insSemiAlpha").textContent =
+      qc && qc.checks && qc.checks.semi_alpha_pixels !== null && qc.checks.semi_alpha_pixels !== undefined
+        ? String(qc.checks.semi_alpha_pixels)
+        : "n/a";
+    if (!st) {
+      $("insState").textContent = "—";
+      $("insFrame").textContent = "—";
+      $("insRect").textContent = "—";
+      $("insPage").textContent = "—";
+      $("insFps").textContent = "—";
+      $("insEvents").textContent = "—";
+      $("frameCounterText").textContent = "0 / 0";
+      return;
+    }
+    const total = st.frames.length;
+    const idx = Math.min(Math.max(0, state.frameIndex), Math.max(0, total - 1));
+    const tup = st.frames[idx] || [0, 0, 0, 0, 0];
+    $("insState").textContent = st.name + (st.is_alias ? ` (alias→${st.alias_of || "?"})` : "");
+    $("insFrame").textContent = `${idx} (of ${total})`;
+    $("insRect").textContent = `[${tup[0]}, ${tup[1]}, ${tup[2]}, ${tup[3]}]`;
+    $("insPage").textContent = String(tup[4]);
+    const mode = st.hold ? "hold" : st.loop ? "loop" : "once";
+    $("insFps").textContent = `${st.fps} fps / ${mode}`;
+    $("insEvents").textContent = st.events.length ? st.events.map((e) => `${e.name}@${e.frame}`).join(", ") : "none";
+    $("frameCounterText").textContent = total ? `${idx + 1} / ${total}` : "0 / 0";
+    $("frameScrubber").value = String(idx);
   }
 
   function renderFrame() {
-    const st = getActiveState();
-    if (!st || !state.payload || !st.frames.length) return;
-
-    const manifest = state.payload.manifest || {};
-    const frameTuple = st.frames[state.frameIndex] || st.frames[0];
-    const [fx, fy, fw, fh, pageIdx] = frameTuple.map(Number);
-    const cell = Array.isArray(manifest.cell) ? manifest.cell : [fw, fh];
-    const pivot = Array.isArray(manifest.pivot) ? manifest.pivot : [Math.floor(cell[0] / 2), Math.max(0, cell[1] - 8)];
-
-    const canvas = el.spriteCanvas;
-    canvas.width = fw;
-    canvas.height = fh;
-    canvas.style.width = `${fw * state.zoom}px`;
-    canvas.style.height = `${fh * state.zoom}px`;
-
+    const canvas = $("spriteCanvas");
     const ctx = canvas.getContext("2d");
+    const [cw, ch] = getCellSize();
+    const [px, py] = getPivot();
+    const z = state.zoom;
+    canvas.width = cw * z;
+    canvas.height = ch * z;
     ctx.imageSmoothingEnabled = false;
-    ctx.clearRect(0, 0, fw, fh);
-
-    const img = state.pageImages.get(pageIdx);
-    if (img) {
-      ctx.drawImage(img, fx, fy, fw, fh, 0, 0, fw, fh);
-    } else {
-      ctx.fillStyle = "rgba(255, 93, 115, 0.25)";
-      ctx.fillRect(0, 0, fw, fh);
-      ctx.fillStyle = "#ff5d73";
-      ctx.font = "11px monospace";
-      ctx.fillText(`Missing p${pageIdx}`, 8, 20);
-    }
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
 
     if (state.showGrid) {
       ctx.save();
-      ctx.strokeStyle = "rgba(53, 208, 242, 0.22)";
+      ctx.strokeStyle = state.bgMode === "light" ? "rgba(15,23,42,0.12)" : "rgba(53,208,242,0.18)";
       ctx.lineWidth = 1;
-      const step = 32;
-      for (let gx = step; gx < fw; gx += step) {
-        ctx.beginPath();
-        ctx.moveTo(gx + 0.5, 0);
-        ctx.lineTo(gx + 0.5, fh);
-        ctx.stroke();
+      const step = 16 * z;
+      ctx.beginPath();
+      for (let x = step; x < canvas.width; x += step) {
+        ctx.moveTo(x + 0.5, 0);
+        ctx.lineTo(x + 0.5, canvas.height);
       }
-      for (let gy = step; gy < fh; gy += step) {
-        ctx.beginPath();
-        ctx.moveTo(0, gy + 0.5);
-        ctx.lineTo(fw, gy + 0.5);
-        ctx.stroke();
+      for (let y = step; y < canvas.height; y += step) {
+        ctx.moveTo(0, y + 0.5);
+        ctx.lineTo(canvas.width, y + 0.5);
       }
-      ctx.strokeStyle = "rgba(53, 208, 242, 0.45)";
-      ctx.strokeRect(0.5, 0.5, fw - 1, fh - 1);
+      ctx.stroke();
+      ctx.strokeStyle = "rgba(230,184,76,0.45)";
+      ctx.strokeRect(0.5, 0.5, canvas.width - 1, canvas.height - 1);
       ctx.restore();
+    }
+
+    const st = getActiveStateObj();
+    if (st && st.frames.length) {
+      const tup = st.frames[Math.min(state.frameIndex, st.frames.length - 1)];
+      const [sx, sy, sw, sh, pageIdx] = tup.map(Number);
+      const img = state.pageImages.get(pageIdx);
+      if (img && img.complete && img.naturalWidth > 0) {
+        const dx = Math.round((cw - sw) / 2) * z;
+        const dy = Math.round(py - sh) * z;
+        const drawY = sw === cw && sh === ch ? 0 : Math.max(0, dy);
+        ctx.drawImage(img, sx, sy, sw, sh, sw === cw && sh === ch ? 0 : dx, drawY, sw * z, sh * z);
+      }
     }
 
     if (state.showPivot) {
-      const px = Math.min(fw - 1, Math.max(0, Number(pivot[0])));
-      const py = Math.min(fh - 1, Math.max(0, Number(pivot[1])));
+      const pxs = px * z;
+      const pys = py * z;
       ctx.save();
-      // Foot baseline.
-      ctx.strokeStyle = "rgba(230, 184, 76, 0.85)";
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = "#e6b84c";
+      ctx.lineWidth = Math.max(1, Math.min(2, z));
       ctx.beginPath();
-      ctx.moveTo(0, py + 0.5);
-      ctx.lineTo(fw, py + 0.5);
+      ctx.moveTo(pxs - 10 * z * 0.5, pys + 0.5);
+      ctx.lineTo(pxs + 10 * z * 0.5, pys + 0.5);
+      ctx.moveTo(pxs + 0.5, pys - 10 * z * 0.5);
+      ctx.lineTo(pxs + 0.5, pys + 10 * z * 0.5);
       ctx.stroke();
-      // Vertical center axis.
-      ctx.strokeStyle = "rgba(230, 184, 76, 0.45)";
-      ctx.beginPath();
-      ctx.moveTo(px + 0.5, 0);
-      ctx.lineTo(px + 0.5, fh);
-      ctx.stroke();
-      // Anchor diamond.
-      ctx.fillStyle = "#e6b84c";
-      ctx.beginPath();
-      ctx.moveTo(px, py - 3);
-      ctx.lineTo(px + 3, py);
-      ctx.lineTo(px, py + 3);
-      ctx.lineTo(px - 3, py);
-      ctx.closePath();
-      ctx.fill();
+      ctx.fillStyle = "#35d0f2";
+      ctx.fillRect(pxs - 2, pys - 2, 4, 4);
       ctx.restore();
     }
-
-    // Update scrubber & inspector with REAL values from manifest/QC.
-    el.frameScrubber.value = String(state.frameIndex);
-    el.frameCounterText.textContent = `${state.frameIndex + 1} / ${st.frames.length}`;
-
-    const pageInfo = state.pageMeta.get(pageIdx);
-    const qcChecks = (state.payload.qc && state.payload.qc.checks) || {};
-    el.insActor.textContent = manifest.id || state.activeBundleId || "—";
-    el.insState.textContent = st.name + (st.is_alias ? ` (alias of ${st.alias_of})` : "");
-    el.insFrame.textContent = `${state.frameIndex} (of 0..${st.frames.length - 1})`;
-    el.insRect.textContent = `[${fx}, ${fy}, ${fw}, ${fh}]`;
-    el.insPage.textContent = pageInfo ? `#${pageIdx} (${pageInfo.key})` : `#${pageIdx}`;
-    el.insFps.textContent = `${st.fps} FPS (${st.loop ? "loop" : (st.hold ? "hold" : "once")})`;
-    el.insCell.textContent = `[${cell[0]}, ${cell[1]}]`;
-    el.insPivot.textContent = `[${pivot[0]}, ${pivot[1]}]`;
-    el.insEvents.textContent = st.events && st.events.length
-      ? st.events.map((e) => `${e.name}@${e.frame}`).join(", ")
-      : "none";
-    el.insSemiAlpha.textContent = qcChecks.semi_alpha_pixels === null || qcChecks.semi_alpha_pixels === undefined
-      ? "n/a"
-      : String(qcChecks.semi_alpha_pixels);
+    updateInspector();
   }
 
-  function stepFrame(delta) {
-    const st = getActiveState();
-    if (!st || !st.frames.length) return;
-    const count = st.frames.length;
-    const next = (state.frameIndex + delta + count) % count;
-    state.frameIndex = next;
-    state.accumulatedSec = 0;
-    renderFrame();
-    triggerEventBadge(st, next);
-  }
-
-  function tick(nowMs) {
-    if (state.lastRafMs === null) {
-      state.lastRafMs = nowMs;
+  function advanceOneFrame() {
+    const st = getActiveStateObj();
+    if (!st || !st.frames.length) return false;
+    const total = st.frames.length;
+    if (state.frameIndex + 1 < total) {
+      state.frameIndex += 1;
+      triggerEventFlash(st.events, state.frameIndex);
+      renderFrame();
+      return true;
     }
-    const dt = Math.min(0.25, Math.max(0, (nowMs - state.lastRafMs) / 1000));
-    state.lastRafMs = nowMs;
+    if (st.loop && !st.hold) {
+      state.frameIndex = 0;
+      triggerEventFlash(st.events, state.frameIndex);
+      renderFrame();
+      return true;
+    }
+    setPlaying(false);
+    return false;
+  }
 
-    const st = getActiveState();
-    if (state.playing && st && st.frames.length > 0) {
-      const frameDuration = 1 / Math.max(0.1, st.fps * state.speed);
-      state.accumulatedSec += dt;
-      const steps = Math.floor(state.accumulatedSec / frameDuration);
+  function tick(ts) {
+    if (!state.playing) return;
+    if (!state.lastTs) state.lastTs = ts;
+    const dt = Math.min(0.25, (ts - state.lastTs) / 1000);
+    state.lastTs = ts;
+    const st = getActiveStateObj();
+    const fps = st ? Math.max(1, Number(st.fps || 8)) : 8;
+    const frameDur = 1 / (fps * state.speed);
+    state.accumSec += dt;
+    while (state.accumSec >= frameDur && state.playing) {
+      state.accumSec -= frameDur;
+      if (!advanceOneFrame()) break;
+    }
+    if (state.playing) state.rafId = requestAnimationFrame(tick);
+  }
 
-      if (steps > 0) {
-        state.accumulatedSec -= steps * frameDuration;
-        const count = st.frames.length;
-        // Advance frame-by-frame so high playback speeds (2x / 4x) NEVER skip event cues!
-        for (let s = 0; s < steps; s++) {
-          let nextIdx;
-          if (state.frameIndex + 1 < count) {
-            nextIdx = state.frameIndex + 1;
-          } else if (st.loop) {
-            nextIdx = 0;
-          } else if (st.hold) {
-            nextIdx = count - 1;
-            state.playing = false;
-            el.playBtn.textContent = "Play";
-            break;
-          } else {
-            // Non-loop preview restarts cleanly after a full pass so designers can inspect continuously.
-            nextIdx = 0;
-          }
-          state.frameIndex = nextIdx;
-          triggerEventBadge(st, nextIdx);
-        }
+  function setPlaying(flag) {
+    state.playing = flag;
+    $("playBtn").textContent = flag ? "Pause" : "Play";
+    if (flag) {
+      state.lastTs = 0;
+      state.accumSec = 0;
+      const st = getActiveStateObj();
+      if (st && state.frameIndex >= st.frames.length - 1 && (!st.loop || st.hold)) {
+        state.frameIndex = 0;
         renderFrame();
       }
+      state.rafId = requestAnimationFrame(tick);
+    } else if (state.rafId) {
+      cancelAnimationFrame(state.rafId);
+      state.rafId = null;
     }
-
-    state.rafId = requestAnimationFrame(tick);
   }
 
-  async function postAction(endpoint, body, label) {
-    setOutput(`${label}…`);
+  function selectState(name) {
+    if (!state.data || !state.data.states[name]) return;
+    setPlaying(false);
+    state.activeState = name;
+    state.frameIndex = 0;
+    const st = state.data.states[name];
+    $("activeStateTitle").textContent = `${name} (${st.frames.length}f @ ${st.fps}fps)`;
+    const scrubber = $("frameScrubber");
+    scrubber.max = String(Math.max(0, st.frames.length - 1));
+    scrubber.value = "0";
+    const ticks = $("scrubberTicks");
+    ticks.innerHTML = "";
+    if (st.frames.length > 1) {
+      st.events.forEach((ev) => {
+        const dot = document.createElement("span");
+        dot.className = "scrubber-tick";
+        dot.title = `${ev.name} @ frame ${ev.frame}`;
+        dot.style.left = `${(ev.frame / (st.frames.length - 1)) * 100}%`;
+        ticks.appendChild(dot);
+      });
+    }
+    document.querySelectorAll(".state-item").forEach((el) => {
+      el.classList.toggle("active", el.dataset.state === name);
+    });
+    renderFrame();
+    triggerEventFlash(st.events, 0);
+  }
+
+  function renderQc(qc) {
+    const badge = $("qcBadge");
+    const list = $("qcList");
+    $("qcSourceBadge").textContent = (qc && qc.source) || "—";
+    list.innerHTML = "";
+    if (!qc) {
+      badge.textContent = "N/A";
+      badge.className = "pill pill-muted";
+      return;
+    }
+    badge.textContent = qc.ok ? "PASS" : `FAIL (${qc.errors.length})`;
+    badge.className = `pill ${qc.ok ? "pill-ok" : "pill-err"}`;
+    if (qc.ok && !qc.warnings.length) {
+      const li = document.createElement("li");
+      li.className = "qc-ok";
+      li.textContent = `All checks passed (${qc.checks.total_frames} frames, ${qc.checks.page_count} page(s)).`;
+      list.appendChild(li);
+      return;
+    }
+    qc.errors.forEach((err) => {
+      const li = document.createElement("li");
+      li.className = "qc-err";
+      li.textContent = `ERR: ${err}`;
+      list.appendChild(li);
+    });
+    qc.warnings.forEach((warn) => {
+      const li = document.createElement("li");
+      li.className = "qc-warn";
+      li.textContent = `WARN: ${warn}`;
+      list.appendChild(li);
+    });
+  }
+
+  function renderStateList() {
+    const statesObj = (state.data && state.data.states) || {};
+    const names = Object.keys(statesObj);
+    $("stateCountBadge").textContent = String(names.length);
+    const list = $("stateList");
+    list.innerHTML = "";
+    names.forEach((name) => {
+      const st = statesObj[name];
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "state-item";
+      btn.dataset.state = name;
+      btn.innerHTML = `
+        <span class="state-name">${escapeHtml(name)}</span>
+        <span class="state-meta">
+          ${st.events.length ? '<span class="ev-dot" title="Has events"></span>' : ""}
+          <span>${escapeHtml(st.frames.length)}f</span>
+          <span>${escapeHtml(st.fps)}</span>
+        </span>
+      `;
+      btn.onclick = () => selectState(name);
+      list.appendChild(btn);
+    });
+  }
+
+  function syncAuthoringInputs() {
+    const [cw, ch] = getCellSize();
+    const [px, py] = getPivot();
+    $("ctrlCellW").value = String(cw);
+    $("ctrlCellH").value = String(ch);
+    $("ctrlPivotX").value = String(px);
+    $("ctrlPivotY").value = String(py);
+  }
+
+  function loadPageImages(pages) {
+    state.pageImages.clear();
+    const promises = [];
+    pages.forEach((p) => {
+      if (!p.file_url) return;
+      const img = new Image();
+      const prom = new Promise((resolve) => {
+        img.onload = resolve;
+        img.onerror = resolve;
+      });
+      img.src = p.file_url;
+      state.pageImages.set(p.index, img);
+      promises.push(prom);
+    });
+    return Promise.all(promises);
+  }
+
+  async function loadBundle(bundleId) {
+    setStatus("LOADING", "muted");
+    setPlaying(false);
+    const q = bundleId ? `?bundle=${encodeURIComponent(bundleId)}` : "";
     try {
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+      const data = await apiGet(`/api/manifest${q}`);
+      state.data = data;
+      state.activeBundleId = data.bundle.id;
+      syncAuthoringInputs();
+      renderStateList();
+      renderQc(data.qc);
+
+      const sheets = data.contact_sheets || [];
+      $("contactSheetsSection").hidden = sheets.length === 0;
+      const sList = $("contactSheetList");
+      sList.innerHTML = "";
+      sheets.forEach((s) => {
+        const a = document.createElement("a");
+        a.className = "sheet-link";
+        a.href = s.url;
+        a.target = "_blank";
+        a.rel = "noopener";
+        a.textContent = s.name;
+        sList.appendChild(a);
       });
-      const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-      setOutput(data);
-      return { ok: res.ok, data };
+
+      if (data.canonical_url) {
+        $("canonicalImg").src = data.canonical_url;
+        $("canonicalImg").hidden = false;
+        $("canonicalEmpty").hidden = true;
+        $("canonicalMeta").textContent = data.manifest.id || "";
+      } else {
+        $("canonicalImg").hidden = true;
+        $("canonicalEmpty").hidden = false;
+        $("canonicalMeta").textContent = "none";
+      }
+
+      await loadPageImages(data.pages || []);
+      const names = Object.keys(data.states || {});
+      if (names.length) selectState(names.includes("idle") ? "idle" : names[0]);
+      setStatus(data.qc && data.qc.ok ? "READY / PASS" : "QC FAIL", data.qc && data.qc.ok ? "ok" : "err");
     } catch (err) {
-      setOutput({ ok: false, error: err.message });
-      return { ok: false, data: null };
+      setStatus("NO BUNDLE", "warn");
     }
   }
 
-  function wireEvents() {
-    el.bundleSelect.addEventListener("change", () => loadBundle(el.bundleSelect.value));
-    el.refreshBtn.addEventListener("click", () => loadHealth(state.activeBundleId));
+  async function loadHealthAndBundles() {
+    try {
+      const health = await apiGet("/api/health");
+      state.bundles = health.bundles || [];
+      const sel = $("bundleSelect");
+      sel.innerHTML = "";
+      state.bundles.forEach((b) => {
+        const opt = document.createElement("option");
+        opt.value = b.id;
+        opt.textContent = b.label;
+        sel.appendChild(opt);
+      });
+      if (state.bundles.length) {
+        const pick = state.activeBundleId && state.bundles.some((b) => b.id === state.activeBundleId)
+          ? state.activeBundleId
+          : health.active_bundle;
+        sel.value = pick;
+        await loadBundle(pick);
+      } else {
+        setStatus("NO BUNDLE", "warn");
+      }
+    } catch (err) {
+      setStatus("OFFLINE", "err");
+    }
+  }
 
-    el.playBtn.addEventListener("click", () => {
-      state.playing = !state.playing;
-      el.playBtn.textContent = state.playing ? "Pause" : "Play";
-      state.lastRafMs = null;
+  function showOut(msg, obj) {
+    $("actionOutput").textContent = obj ? `${msg}\n${JSON.stringify(obj, null, 2)}` : msg;
+  }
+
+  // ---- Wire Events ----
+  function initEvents() {
+    document.querySelectorAll(".nav-tab").forEach((btn) => {
+      btn.addEventListener("click", () => switchView(btn.dataset.view));
     });
-    el.prevBtn.addEventListener("click", () => {
-      state.playing = false;
-      el.playBtn.textContent = "Play";
-      stepFrame(-1);
+    $("libNewBtn").addEventListener("click", () => switchView("new"));
+    $("refreshBtn").addEventListener("click", async () => {
+      await loadHealthAndBundles();
+      await loadProjects();
+      if (state.view === "batch") await loadBatch();
+      if (state.activeProjectId) await selectProject(state.activeProjectId);
     });
-    el.nextBtn.addEventListener("click", () => {
-      state.playing = false;
-      el.playBtn.textContent = "Play";
-      stepFrame(1);
+    $("bundleSelect").addEventListener("change", (e) => loadBundle(e.target.value));
+
+    // Library filters
+    ["libSearch", "libTierFilter", "libStatusFilter", "libProfileFilter"].forEach((id) => {
+      $(id).addEventListener("input", () => loadProjects());
+      $(id).addEventListener("change", () => loadProjects());
     });
 
-    el.frameScrubber.addEventListener("input", () => {
-      state.playing = false;
-      el.playBtn.textContent = "Play";
-      const idx = Number(el.frameScrubber.value);
-      state.frameIndex = idx;
-      renderFrame();
-      const st = getActiveState();
-      if (st) triggerEventBadge(st, idx);
+    // New Character
+    $("ncProfile").addEventListener("change", renderNewCharStates);
+    $("ncKeyPicker").addEventListener("input", (e) => { $("ncKeyHex").value = e.target.value.toUpperCase(); });
+    $("ncKeyHex").addEventListener("input", (e) => {
+      if (/^#[0-9a-fA-F]{6}$/.test(e.target.value)) $("ncKeyPicker").value = e.target.value;
+    });
+    ["ncCropX", "ncCropY", "ncCropW", "ncCropH"].forEach((id) => $(id).addEventListener("input", drawCropPreview));
+    $("ncFile").addEventListener("change", async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      state.ncFileMime = file.type || "";
+      state.ncFileName = file.name || "";
+      try {
+        const dataUrl = await readFileAsDataUrl(file);
+        state.ncImageDataUrl = dataUrl;
+        const img = new Image();
+        img.onload = () => {
+          state.ncImageObj = img;
+          $("ncImgMeta").textContent = `${img.width}x${img.height} (${file.type || file.name})`;
+          drawCropPreview();
+        };
+        img.src = dataUrl;
+      } catch (err) {
+        $("ncOutput").textContent = `ERROR: ${err.message}`;
+      }
+    });
+    $("newCharForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!state.ncImageDataUrl) {
+        $("ncOutput").textContent = "Please choose a reference PNG/JPEG/WebP image.";
+        return;
+      }
+      const states = Array.from(document.querySelectorAll("#ncStateChecks input[type=checkbox]:checked")).map((c) => c.value);
+      const crop = {};
+      if ($("ncCropX").value !== "") crop.x = parseInt($("ncCropX").value, 10);
+      if ($("ncCropY").value !== "") crop.y = parseInt($("ncCropY").value, 10);
+      if ($("ncCropW").value !== "") crop.w = parseInt($("ncCropW").value, 10);
+      if ($("ncCropH").value !== "") crop.h = parseInt($("ncCropH").value, 10);
+      try {
+        const detail = await apiPost("/api/projects", {
+          character_id: $("ncId").value.trim(),
+          display_name: $("ncName").value.trim() || $("ncId").value.trim(),
+          tier: $("ncTier").value,
+          role: $("ncRole").value,
+          profile: $("ncProfile").value,
+          facing: $("ncFacing").value,
+          key_color: $("ncKeyHex").value.trim(),
+          display_scale: parseFloat($("ncScale").value || "1"),
+          states,
+          crop: Object.keys(crop).length ? crop : undefined,
+          reference_image: state.ncImageDataUrl,
+          reference_mime: state.ncFileMime,
+          reference_filename: state.ncFileName,
+        });
+        $("ncOutput").textContent = `Created project '${detail.summary.character_id}' on disk! Approval status: ${detail.identity.approval_status}`;
+        await loadProjects();
+        await selectProject(detail.summary.character_id, "canonical");
+      } catch (err) {
+        $("ncOutput").textContent = `ERROR: ${err.message}`;
+      }
     });
 
-    document.querySelectorAll("[data-speed]").forEach((btn) => {
+    // Canonical Review
+    document.querySelectorAll("[data-can-bg]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        state.speed = Number(btn.dataset.speed);
-        document.querySelectorAll("[data-speed]").forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
+        state.canBg = btn.dataset.canBg;
+        document.querySelectorAll("[data-can-bg]").forEach((b) => b.classList.toggle("active", b === btn));
+        applyCanonicalStageVisuals();
       });
     });
+    document.querySelectorAll("[data-can-zoom]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.canZoom = Number(btn.dataset.canZoom);
+        document.querySelectorAll("[data-can-zoom]").forEach((b) => b.classList.toggle("active", b === btn));
+        applyCanonicalStageVisuals();
+      });
+    });
+    $("canUploadInput").addEventListener("change", async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file || !state.activeProjectId) return;
+      try {
+        const dataUrl = await readFileAsDataUrl(file);
+        const detail = await apiPost(`/api/projects/${encodeURIComponent(state.activeProjectId)}/canonical/upload`, {
+          image: dataUrl,
+          mime: file.type,
+          filename: file.name,
+        });
+        state.activeProject = detail;
+        renderCanonicalReview();
+        $("canOutput").textContent = `Uploaded ${detail.identity.canonical_rev} (PROVISIONAL — explicit approval required).`;
+      } catch (err) {
+        $("canOutput").textContent = `ERROR: ${err.message}`;
+      }
+      e.target.value = "";
+    });
+    $("canSaveBtn").addEventListener("click", () => submitCanonicalReview("PROVISIONAL", false));
+    $("canApproveBtn").addEventListener("click", () => submitCanonicalReview("APPROVED", true));
+    $("canRejectBtn").addEventListener("click", () => submitCanonicalReview("NEEDS_REPAIR", false));
 
+    // Animation Factory
+    $("facSelectAll").addEventListener("change", (e) => {
+      document.querySelectorAll(".fac-state-cb").forEach((cb) => { cb.checked = e.target.checked; });
+    });
+    $("facGenSelectedBtn").addEventListener("click", () => generateJobs(false));
+    $("facGenAllBtn").addEventListener("click", () => generateJobs(true));
+    $("facCopyPromptBtn").addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText($("facDispatchBox").textContent);
+        $("facActionOutput").textContent = "Dispatch prompt copied to clipboard.";
+      } catch {
+        $("facActionOutput").textContent = "Clipboard unavailable — select and copy text from the box.";
+      }
+    });
+    $("facRetryBtn").addEventListener("click", () => {
+      const st = $("facRetryState").value;
+      const frame = $("facRetryFrame").value;
+      const note = $("facRetryNote").value;
+      runJobAction(null, st, "retry", { target_frame: frame === "" ? null : Number(frame), repair_note: note });
+    });
+    $("facRawUploadInput").addEventListener("change", async (e) => {
+      const file = e.target.files && e.target.files[0];
+      const st = $("facRetryState").value;
+      if (!file || !state.activeProjectId || !st) return;
+      try {
+        const dataUrl = await readFileAsDataUrl(file);
+        const res = await apiPost(`/api/projects/${encodeURIComponent(state.activeProjectId)}/raw/upload`, {
+          state: st,
+          image: dataUrl,
+          mime: file.type,
+          filename: file.name,
+        });
+        $("facActionOutput").textContent = `Imported raw sheet for '${st}': ${res.path} (sha256=${res.sha256.slice(0, 12)})`;
+        await selectProject(state.activeProjectId);
+      } catch (err) {
+        $("facActionOutput").textContent = `ERROR: ${err.message}`;
+      }
+      e.target.value = "";
+    });
+
+    // Build / Export view
+    $("expValidateBundleBtn").addEventListener("click", async () => {
+      try {
+        const res = await apiPost("/api/validate", { bundle: state.activeBundleId });
+        $("expOutput").textContent = JSON.stringify(res, null, 2);
+        $("gateTech").textContent = String(Boolean(res.qc && res.qc.ok));
+      } catch (err) {
+        $("expOutput").textContent = `ERROR: ${err.message}`;
+      }
+    });
+    $("expRunProjectBuildBtn").addEventListener("click", async () => {
+      if (!state.activeProjectId) {
+        $("expOutput").textContent = "Select a project first to record a project build snapshot.";
+        return;
+      }
+      try {
+        const res = await apiPost(`/api/projects/${encodeURIComponent(state.activeProjectId)}/build`, {
+          variant: $("expVariant").value,
+          target: $("expTarget").value,
+        });
+        $("expOutput").textContent = JSON.stringify(res, null, 2);
+        await selectProject(state.activeProjectId);
+      } catch (err) {
+        $("expOutput").textContent = `ERROR: ${err.message}`;
+      }
+    });
+    $("expExportBundleBtn").addEventListener("click", async () => {
+      try {
+        const res = await apiPost("/api/export", {
+          bundle: state.activeBundleId,
+          target: $("expTarget").value,
+          allow_aliases: $("ctrlAllowAliases").checked,
+        });
+        $("expOutput").textContent = JSON.stringify(res, null, 2);
+      } catch (err) {
+        $("expOutput").textContent = `ERROR: ${err.message}`;
+      }
+    });
+
+    // Batch Queue
+    $("batchPauseAllBtn").addEventListener("click", () => runBatchAction("pause"));
+    $("batchResumeAllBtn").addEventListener("click", () => runBatchAction("resume"));
+    $("batchCancelAllBtn").addEventListener("click", () => runBatchAction("cancel"));
+
+    // Animation Review controls
+    document.querySelectorAll("[data-bg]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.bgMode = btn.dataset.bg;
+        document.querySelectorAll("[data-bg]").forEach((b) => b.classList.toggle("active", b === btn));
+        $("spriteStage").className = `canvas-stage bg-${state.bgMode}`;
+        renderFrame();
+      });
+    });
     document.querySelectorAll("[data-zoom]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.zoom = Number(btn.dataset.zoom);
-        document.querySelectorAll("[data-zoom]").forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
+        document.querySelectorAll("[data-zoom]").forEach((b) => b.classList.toggle("active", b === btn));
         renderFrame();
       });
     });
-
-    document.querySelectorAll("[data-bg]").forEach((btn) => {
+    document.querySelectorAll("[data-speed]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        state.bg = btn.dataset.bg;
-        document.querySelectorAll("[data-bg]").forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
-        el.spriteStage.className = `canvas-stage bg-${state.bg}`;
+        state.speed = Number(btn.dataset.speed);
+        document.querySelectorAll("[data-speed]").forEach((b) => b.classList.toggle("active", b === btn));
       });
     });
-
-    el.toggleGridBtn.addEventListener("click", () => {
+    $("toggleGridBtn").addEventListener("click", (e) => {
       state.showGrid = !state.showGrid;
-      el.toggleGridBtn.classList.toggle("active", state.showGrid);
+      e.currentTarget.classList.toggle("active", state.showGrid);
       renderFrame();
     });
-    el.togglePivotBtn.addEventListener("click", () => {
+    $("togglePivotBtn").addEventListener("click", (e) => {
       state.showPivot = !state.showPivot;
-      el.togglePivotBtn.classList.toggle("active", state.showPivot);
+      e.currentTarget.classList.toggle("active", state.showPivot);
       renderFrame();
     });
-    el.toggleCanonicalBtn.addEventListener("click", () => {
+    $("toggleCanonicalBtn").addEventListener("click", (e) => {
       state.showCanonical = !state.showCanonical;
-      el.toggleCanonicalBtn.classList.toggle("active", state.showCanonical);
-      el.canonicalCard.hidden = !state.showCanonical;
-      el.viewportGrid.classList.toggle("single", !state.showCanonical);
+      e.currentTarget.classList.toggle("active", state.showCanonical);
+      $("canonicalCard").hidden = !state.showCanonical;
+      $("viewportGrid").classList.toggle("single", !state.showCanonical);
     });
-
-    el.clearLogBtn.addEventListener("click", () => {
-      state.eventLog = [];
-      renderEventLog();
+    $("playBtn").addEventListener("click", () => setPlaying(!state.playing));
+    $("prevBtn").addEventListener("click", () => {
+      setPlaying(false);
+      const st = getActiveStateObj();
+      if (!st || !st.frames.length) return;
+      state.frameIndex = (state.frameIndex - 1 + st.frames.length) % st.frames.length;
+      renderFrame();
+      triggerEventFlash(st.events, state.frameIndex);
     });
-
-    el.ctrlKeyPicker.addEventListener("input", () => {
-      el.ctrlKeyHex.value = el.ctrlKeyPicker.value.toUpperCase();
+    $("nextBtn").addEventListener("click", () => {
+      setPlaying(false);
+      const st = getActiveStateObj();
+      if (!st || !st.frames.length) return;
+      state.frameIndex = (state.frameIndex + 1) % st.frames.length;
+      renderFrame();
+      triggerEventFlash(st.events, state.frameIndex);
     });
-    el.ctrlKeyHex.addEventListener("input", () => {
-      if (/^#[0-9a-fA-F]{6}$/.test(el.ctrlKeyHex.value)) {
-        el.ctrlKeyPicker.value = el.ctrlKeyHex.value.toLowerCase();
+    $("frameScrubber").addEventListener("input", (e) => {
+      setPlaying(false);
+      state.frameIndex = Number(e.target.value);
+      const st = getActiveStateObj();
+      renderFrame();
+      if (st) triggerEventFlash(st.events, state.frameIndex);
+    });
+    $("clearLogBtn").addEventListener("click", () => { $("eventLogList").innerHTML = ""; });
+    $("ctrlKeyPicker").addEventListener("input", (e) => { $("ctrlKeyHex").value = e.target.value.toUpperCase(); });
+    $("ctrlKeyHex").addEventListener("input", (e) => {
+      if (/^#[0-9a-fA-F]{6}$/.test(e.target.value)) $("ctrlKeyPicker").value = e.target.value;
+    });
+    $("validateBtn").addEventListener("click", async () => {
+      try {
+        const res = await apiPost("/api/validate", { bundle: state.activeBundleId });
+        renderQc(res.qc);
+        showOut("Validation complete:", res.qc);
+      } catch (err) {
+        showOut(`Validate error: ${err.message}`);
       }
     });
-
-    el.rebuildBtn.addEventListener("click", async () => {
-      const charId = ((state.payload && state.payload.manifest && state.payload.manifest.id) || "gate_warden")
-        .replace(/_poc03$/, "");
-      const body = {
-        character_id: charId,
-        cell_w: Number(el.ctrlCellW.value),
-        cell_h: Number(el.ctrlCellH.value),
-        pivot_x: Number(el.ctrlPivotX.value),
-        pivot_y: Number(el.ctrlPivotY.value),
-        key_color: el.ctrlKeyHex.value.trim(),
-        scale: Number(el.ctrlScale.value),
-      };
-      const res = await postAction("/api/build", body, "Running offline build");
-      if (res.ok) await loadHealth(state.activeBundleId);
-    });
-
-    el.validateBtn.addEventListener("click", async () => {
-      const res = await postAction(
-        "/api/validate",
-        { bundle: state.activeBundleId },
-        "Validating active bundle"
-      );
-      if (res.ok && res.data && res.data.qc) {
-        renderQc(res.data.qc);
+    $("rebuildBtn").addEventListener("click", async () => {
+      try {
+        const res = await apiPost("/api/build", {
+          character_id: (state.data && state.data.manifest && state.data.manifest.id) || "gate_warden",
+          cell_w: Number($("ctrlCellW").value),
+          cell_h: Number($("ctrlCellH").value),
+          pivot_x: Number($("ctrlPivotX").value),
+          pivot_y: Number($("ctrlPivotY").value),
+          key_color: $("ctrlKeyHex").value.trim(),
+          scale: Number($("ctrlScale").value),
+        });
+        showOut("Rebuild complete:", res);
+        await loadHealthAndBundles();
+      } catch (err) {
+        showOut(`Rebuild error: ${err.message}`);
       }
     });
-
-    el.exportGenericBtn.addEventListener("click", () => {
-      postAction(
-        "/api/export",
-        { bundle: state.activeBundleId, target: "generic" },
-        "Exporting generic bundle"
-      );
-    });
-
-    el.exportRobloxBtn.addEventListener("click", () => {
-      postAction(
-        "/api/export",
-        {
-          bundle: state.activeBundleId,
-          target: "roblox",
-          allow_aliases: el.ctrlAllowAliases.checked,
-        },
-        "Exporting Roblox bundle"
-      );
+    ["generic", "roblox"].forEach((target) => {
+      const btn = target === "generic" ? $("exportGenericBtn") : $("exportRobloxBtn");
+      btn.addEventListener("click", async () => {
+        try {
+          const res = await apiPost("/api/export", {
+            bundle: state.activeBundleId,
+            target,
+            allow_aliases: $("ctrlAllowAliases").checked,
+          });
+          showOut(`Export (${target}) complete:`, res);
+        } catch (err) {
+          showOut(`Export (${target}) error: ${err.message}`);
+        }
+      });
     });
   }
 
-  function init() {
-    el.playBtn.textContent = state.playing ? "Pause" : "Play";
-    wireEvents();
-    loadHealth(null);
-    state.rafId = requestAnimationFrame(tick);
-  }
-
-  init();
+  initEvents();
+  loadProfiles();
+  loadProjects();
+  loadHealthAndBundles();
 })();

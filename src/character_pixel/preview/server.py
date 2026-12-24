@@ -1,33 +1,109 @@
-"""Pure-stdlib offline preview server and REST API for Character-Pixel.
+"""Pure-stdlib offline preview & Character Factory UI server and REST API.
 
 Binds strictly to 127.0.0.1 by default, enforces Path.resolve() containment on
-all file serving, makes zero external network calls, and never runs shell eval.
+all file serving, validates Host/Origin on POST writes, validates uploaded image
+magic bytes/content-type/size via Pillow, persists project/job state atomically
+under --projects-root (default projects/), makes zero external network calls,
+and never runs shell eval.
 """
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import inspect
+import io
 import json
 import mimetypes
+import os
 import re
 import threading
 import urllib.parse
 import webbrowser
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from PIL import Image
+
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-MAX_REQUEST_BODY_BYTES = 1024 * 1024  # 1 MiB
+MAX_REQUEST_BODY_BYTES = 15 * 1024 * 1024  # 15 MiB (allows base64-encoded 10 MiB uploads)
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MiB decoded binary limit
 ALLOWED_SERVE_EXTENSIONS = frozenset(
     {".png", ".jpg", ".jpeg", ".webp", ".gif", ".json", ".txt", ".md"}
 )
 STATIC_EXTENSIONS = frozenset({".html", ".js", ".css", ".png", ".svg", ".ico"})
-SNAKE_ID_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+SNAKE_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+SAFE_JOB_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
 HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+REV_RE = re.compile(r"^rev_\d{3,}$")
+WINDOWS_RESERVED_NAMES = frozenset(
+    {
+        "con",
+        "prn",
+        "aux",
+        "nul",
+        *(f"com{i}" for i in range(1, 10)),
+        *(f"lpt{i}" for i in range(1, 10)),
+    }
+)
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+ALLOWED_TIERS = ("standard", "elite", "boss")
+ALLOWED_FACINGS = ("right", "left")
+ALLOWED_ROLES = ("fighter", "tank", "caster", "assassin", "support", "ranged", "boss", "custom")
+ALLOWED_UPLOAD_MIMES = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/jpg": "jpg",
+    "image/webp": "webp",
+}
+
+DEFAULT_LEGACY_STATES: dict[str, dict[str, Any]] = {
+    "idle": {"row": 0, "frames": 6, "fps": 8, "loop": True, "hold": False, "grid": "2x3"},
+    "run": {"row": 1, "frames": 6, "fps": 10, "loop": True, "hold": False, "grid": "2x3"},
+    "attack": {"row": 2, "frames": 6, "fps": 12, "loop": False, "hold": False, "grid": "2x3"},
+    "cast": {"row": 3, "frames": 8, "fps": 12, "loop": False, "hold": False, "grid": "2x4"},
+    "ultimate": {"row": 4, "frames": 10, "fps": 12, "loop": False, "hold": False, "grid": "2x5"},
+    "hit": {"row": 5, "frames": 3, "fps": 12, "loop": False, "hold": False, "grid": "1x3"},
+    "defeat": {"row": 6, "frames": 6, "fps": 10, "loop": False, "hold": True, "grid": "2x3"},
+    "victory": {"row": 7, "frames": 6, "fps": 8, "loop": True, "hold": False, "grid": "2x3"},
+    "awaken": {"row": 8, "frames": 12, "fps": 8, "loop": False, "hold": False, "grid": "3x4"},
+}
+
+TIER_DEFAULT_CELL: dict[str, int] = {
+    "standard": 160,
+    "elite": 192,
+    "boss": 256,
+}
+
+DEFAULT_IDENTITY_CHECKLIST: dict[str, bool] = {
+    "silhouette_locked": False,
+    "weapon_grip_match": False,
+    "armor_motifs_match": False,
+    "palette_match": False,
+    "facing_correct": False,
+    "proportions_consistent": False,
+}
+
+JOB_STATUSES = (
+    "PENDING",
+    "WAITING_FOR_AGENT",
+    "RUNNING",
+    "GENERATED",
+    "TECHNICAL_PASS",
+    "REVIEW_PENDING",
+    "NEEDS_REPAIR",
+    "BLOCKED",
+    "CANCELLED",
+    "PAUSED",
+    "STALE",
+    "APPROVED",
+)
+
+PROJECT_ROUTE_RE = re.compile(r"^/api/projects/([^/]+)(?:/(.*))?$")
 
 
 @dataclass(frozen=True)
@@ -43,6 +119,14 @@ class BundleEntry:
 
 class PathSecurityError(ValueError):
     """Raised when a requested path escapes allowed roots or uses forbidden syntax."""
+
+
+class UploadValidationError(ValueError):
+    """Raised when an uploaded image fails content-type, magic-byte, size, or PIL checks."""
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _find_project_root(hint: Path | None = None) -> Path:
@@ -75,19 +159,31 @@ def _is_within(candidate: Path, root: Path) -> bool:
         return False
 
 
+def _validate_safe_id(value: str, label: str = "character_id") -> str:
+    cleaned = str(value or "").strip()
+    if not SNAKE_ID_RE.match(cleaned):
+        raise ValueError(f"{label} must be ASCII snake_case (^[a-z][a-z0-9_]{{0,63}}$).")
+    if cleaned.lower() in WINDOWS_RESERVED_NAMES:
+        raise ValueError(f"{label} cannot be a reserved Windows device name.")
+    return cleaned
+
+
 def _validate_raw_rel_path(raw: str) -> str:
     if not raw or "\x00" in raw:
         raise PathSecurityError("Empty or invalid path.")
     decoded = urllib.parse.unquote(raw)
     if "\x00" in decoded:
         raise PathSecurityError("Null byte in path.")
-    # Reject Windows drive letters and backslashes used to bypass POSIX checks.
     if "\\" in decoded or re.match(r"^[A-Za-z]:", decoded):
         raise PathSecurityError("Invalid path syntax.")
     normalized = decoded.replace("\\", "/")
     parts = [p for p in normalized.split("/") if p not in ("", ".")]
     if any(p == ".." for p in parts):
         raise PathSecurityError("Path traversal is forbidden.")
+    for part in parts:
+        stem = part.split(".")[0].lower()
+        if stem in WINDOWS_RESERVED_NAMES:
+            raise PathSecurityError("Reserved path segment is forbidden.")
     return "/".join(parts)
 
 
@@ -108,8 +204,6 @@ def _resolve_confined(
     if "\\" in decoded or re.match(r"^[A-Za-z]:", decoded):
         raise PathSecurityError("Absolute or backslash paths are forbidden.")
 
-    # Reject explicit absolute paths (including POSIX leading '/' on Windows)
-    # unless they resolve safely inside an allowed root.
     raw_obj = Path(decoded)
     if raw_obj.is_absolute() or decoded.startswith("/"):
         resolved = raw_obj.resolve()
@@ -138,8 +232,51 @@ def _resolve_confined(
     raise FileNotFoundError(clean_rel)
 
 
+def _extract_host_only(host_header: str) -> str:
+    h = (host_header or "").strip().lower()
+    if not h:
+        return ""
+    if h.startswith("["):
+        end = h.find("]")
+        return h[1:end] if end != -1 else h
+    if ":" in h:
+        return h.rsplit(":", 1)[0]
+    return h
+
+
+def _is_loopback_host(host_header: str) -> bool:
+    host = _extract_host_only(host_header)
+    return host in LOOPBACK_HOSTS
+
+
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.parent / f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        with tmp_path.open("wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    raw = (json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
+    _atomic_write_bytes(path, raw)
+
+
 def _read_json_file(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
 
 
 def _sha256_file(path: Path) -> str:
@@ -150,7 +287,181 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def _discover_bundles(project_root: Path, explicit_bundle: Path | None = None) -> list[BundleEntry]:
+def _sniff_image_format(data: bytes) -> str | None:
+    if len(data) >= 8 and data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "png"
+    if len(data) >= 3 and data[:3] == b"\xff\xd8\xff":
+        return "jpg"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+def _decode_and_validate_image_upload(
+    data_b64: str,
+    declared_mime: str | None = None,
+    filename: str | None = None,
+) -> tuple[bytes, str, int, int]:
+    """Validate base64 image upload (content-type, magic bytes, size, Pillow decode).
+
+    Returns ``(raw_bytes, ext, width, height)``.
+    """
+    if not isinstance(data_b64, str) or not data_b64.strip():
+        raise UploadValidationError("Image data is required.")
+
+    raw_b64 = data_b64.strip()
+    data_url_mime: str | None = None
+    if raw_b64.startswith("data:"):
+        header, _, b64_part = raw_b64.partition(",")
+        if not b64_part or ";base64" not in header.lower():
+            raise UploadValidationError("Data URL must be base64-encoded.")
+        data_url_mime = header[5:].split(";", 1)[0].strip().lower()
+        raw_b64 = b64_part
+
+    effective_mime = (declared_mime or data_url_mime or "").strip().lower()
+    if effective_mime and effective_mime not in ALLOWED_UPLOAD_MIMES:
+        raise UploadValidationError(
+            f"Unsupported image content-type '{effective_mime}'. Allowed: PNG, JPEG, WebP."
+        )
+
+    # Guard against huge base64 strings before decoding
+    if len(raw_b64) > (MAX_UPLOAD_BYTES * 4 // 3) + 1024:
+        raise UploadValidationError(f"Uploaded image exceeds {MAX_UPLOAD_BYTES // (1024 * 1024)} MiB limit.")
+
+    try:
+        raw_bytes = base64.b64decode(raw_b64, validate=True)
+    except Exception as exc:
+        raise UploadValidationError(f"Invalid base64 image payload: {exc}") from exc
+
+    if not raw_bytes:
+        raise UploadValidationError("Uploaded image is empty.")
+    if len(raw_bytes) > MAX_UPLOAD_BYTES:
+        raise UploadValidationError(f"Uploaded image exceeds {MAX_UPLOAD_BYTES // (1024 * 1024)} MiB limit.")
+
+    sniffed = _sniff_image_format(raw_bytes)
+    if sniffed is None:
+        raise UploadValidationError("Invalid image magic bytes. Only PNG, JPEG, and WebP are allowed.")
+
+    if effective_mime and ALLOWED_UPLOAD_MIMES[effective_mime] != sniffed:
+        raise UploadValidationError(
+            f"Declared content-type '{effective_mime}' does not match detected image format '{sniffed}'."
+        )
+
+    if filename:
+        ext = Path(filename).suffix.lower().lstrip(".")
+        norm_ext = "jpg" if ext == "jpeg" else ext
+        if norm_ext and norm_ext not in ("png", "jpg", "webp"):
+            raise UploadValidationError("Filename extension must be .png, .jpg, .jpeg, or .webp.")
+
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as im:
+            im.verify()
+        with Image.open(io.BytesIO(raw_bytes)) as im2:
+            width, height = im2.size
+            pil_fmt = (im2.format or "").lower()
+    except Exception as exc:
+        raise UploadValidationError(f"Corrupt or unreadable image file: {exc}") from exc
+
+    if width <= 0 or height <= 0 or width > 8192 or height > 8192:
+        raise UploadValidationError(f"Image dimensions out of allowed range (1..8192): {width}x{height}.")
+    if pil_fmt not in ("png", "jpeg", "webp"):
+        raise UploadValidationError(f"Unsupported decoded image format: {pil_fmt}.")
+
+    return raw_bytes, sniffed, int(width), int(height)
+
+
+def _grid_for_frames(count: int) -> str:
+    known = {3: "1x3", 4: "2x2", 6: "2x3", 8: "2x4", 9: "3x3", 10: "2x5", 12: "3x4"}
+    if count in known:
+        return known[count]
+    cols = min(4, max(1, count))
+    rows = (count + cols - 1) // cols
+    return f"{rows}x{cols}"
+
+
+def _load_profiles(project_root: Path) -> list[dict[str, Any]]:
+    profiles_dir = project_root / "configs" / "profiles"
+    items: list[dict[str, Any]] = []
+    if profiles_dir.is_dir():
+        for p in sorted(profiles_dir.glob("*.json")):
+            try:
+                data = _read_json_file(p)
+                if isinstance(data, dict) and data.get("profile_id"):
+                    items.append(data)
+            except Exception:
+                continue
+    if not any(p.get("profile_id") == "apl_legacy_9state" for p in items):
+        items.append(
+            {
+                "profile_id": "apl_legacy_9state",
+                "profile_version": "1.0.0",
+                "description": "Legacy 9-state 63-frame contract profile.",
+                "runtime_contract_status": "COMPATIBLE_LEGACY_9STATE",
+                "row_order": list(DEFAULT_LEGACY_STATES.keys()),
+                "states": DEFAULT_LEGACY_STATES,
+                "total_frames": 63,
+            }
+        )
+    return items
+
+
+def _states_for_profile(profile_data: dict[str, Any] | None, selected: list[str] | None = None) -> dict[str, dict[str, Any]]:
+    raw_states = (profile_data or {}).get("states")
+    base: dict[str, dict[str, Any]] = {}
+    if isinstance(raw_states, dict) and raw_states:
+        for idx, (s_name, cfg) in enumerate(raw_states.items()):
+            if not isinstance(cfg, dict):
+                continue
+            frames = int(cfg.get("frames", cfg.get("frame_count", 6)))
+            base[s_name] = {
+                "row": int(cfg.get("row", idx)),
+                "frames": frames,
+                "fps": float(cfg.get("fps", 8)),
+                "loop": bool(cfg.get("loop", False)),
+                "hold": bool(cfg.get("hold", s_name == "defeat")),
+                "grid": str(cfg.get("grid") or _grid_for_frames(frames)),
+                "events": cfg.get("events") if isinstance(cfg.get("events"), list) else [],
+                "vfx_layer": bool(cfg.get("vfx_layer", s_name in ("cast", "ultimate", "awaken"))),
+            }
+    else:
+        for s_name, cfg in DEFAULT_LEGACY_STATES.items():
+            base[s_name] = dict(cfg)
+
+    if selected is not None:
+        filtered: dict[str, dict[str, Any]] = {}
+        for s in selected:
+            if s in base:
+                filtered[s] = base[s]
+        if filtered:
+            return filtered
+    return base
+
+
+def _next_rev(parent_dir: Path) -> str:
+    if not parent_dir.is_dir():
+        return "rev_001"
+    nums: list[int] = []
+    for child in parent_dir.iterdir():
+        if child.is_dir() and REV_RE.match(child.name):
+            try:
+                nums.append(int(child.name.split("_", 1)[1]))
+            except (IndexError, ValueError):
+                continue
+    return f"rev_{(max(nums) + 1) if nums else 1:03d}"
+
+
+def _list_revs(parent_dir: Path) -> list[str]:
+    if not parent_dir.is_dir():
+        return []
+    revs = [c.name for c in parent_dir.iterdir() if c.is_dir() and REV_RE.match(c.name)]
+    return sorted(revs)
+
+
+def _discover_bundles(
+    project_root: Path,
+    explicit_bundle: Path | None = None,
+    projects_root: Path | None = None,
+) -> list[BundleEntry]:
     entries: list[BundleEntry] = []
     seen_manifests: set[Path] = set()
 
@@ -162,7 +473,6 @@ def _discover_bundles(project_root: Path, explicit_bundle: Path | None = None) -
         bundle_dir = m_res.parent if kind == "manifest" else m_res.parent.parent
         if kind == "legacy_poc" and bundle_dir.name == "atlas":
             bundle_dir = bundle_dir.parent
-        # For legacy atlas/<name>_animation.json, parent is atlas/, grandparent is fixture dir.
         if kind == "legacy_poc" and m_res.parent.name == "atlas":
             bundle_dir = m_res.parent.parent
         rel = _to_rel_posix(bundle_dir, project_root)
@@ -197,13 +507,21 @@ def _discover_bundles(project_root: Path, explicit_bundle: Path | None = None) -
     outputs_dir = project_root / "outputs"
     if outputs_dir.is_dir():
         for manifest in sorted(outputs_dir.rglob("manifest.json")):
-            # Limit scan depth to keep startup fast.
             try:
                 depth = len(manifest.relative_to(outputs_dir).parts)
             except ValueError:
                 continue
             if depth <= 4:
                 _add_manifest(manifest, "manifest")
+
+    if projects_root is not None and projects_root.is_dir():
+        for manifest in sorted(projects_root.rglob("manifest.json")):
+            try:
+                parts = manifest.relative_to(projects_root).parts
+            except ValueError:
+                continue
+            if len(parts) <= 4 and "builds" in parts:
+                _add_manifest(manifest, "manifest", label_override=f"{parts[0]} / {parts[-2]}")
 
     fixtures_dir = project_root / "assets" / "fixtures"
     if fixtures_dir.is_dir():
@@ -220,7 +538,6 @@ def _normalize_pages(
     entry: BundleEntry,
     project_root: Path,
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """Return normalized page descriptors and any missing/resolution warnings."""
     raw_pages = manifest.get("pages")
     pages_out: list[dict[str, Any]] = []
     warnings: list[str] = []
@@ -235,7 +552,6 @@ def _normalize_pages(
         for cand in candidates:
             if cand.is_file():
                 return cand
-        # Fallback: single atlas PNG when legacy name uses hyphens vs underscores.
         atlas_dir = entry.bundle_dir / "atlas"
         if atlas_dir.is_dir():
             pngs = sorted(atlas_dir.glob("*.png"))
@@ -325,7 +641,6 @@ def _normalize_pages(
                     )
                 )
             elif isinstance(val, str):
-                # Legacy POC-03 format: {"gate-warden-atlas.png": "<sha256>"}
                 pages_out.append(_make_page_dict(idx, key, key, None, None, val))
 
     return pages_out, warnings
@@ -441,7 +756,6 @@ def _run_real_qc(
             if p["width"] > 1024 or p["height"] > 1024:
                 warnings.append(f"Page {p['index']} exceeds 1024x1024 ({p['width']}x{p['height']})")
 
-    # Check frame rect bounds & pairwise overlaps per page.
     rects_by_page: dict[int, list[tuple[int, int, int, int, str, int]]] = {}
     for s_name, st in states.items():
         frames = st["frames"]
@@ -474,7 +788,6 @@ def _run_real_qc(
                         f"Overlap on page {p_idx}: {a_state}[{a_i}] and {b_state}[{b_i}]"
                     )
 
-    # Read actual semi-alpha / edge_touch telemetry if recorded by POC or build report.
     poc_qc = (manifest.get("poc_meta") or {}).get("frame_qc")
     if isinstance(poc_qc, dict):
         semi_total = 0
@@ -499,7 +812,6 @@ def _run_real_qc(
     if isinstance(missing_states, list) and missing_states:
         warnings.append(f"Missing production states ({len(missing_states)}): {', '.join(missing_states)}")
 
-    # Optional deeper validation using core pipeline if installed and bundle uses manifest.json.
     pipeline_report: dict[str, Any] | None = None
     if entry.kind == "manifest":
         try:
@@ -535,15 +847,65 @@ def _run_real_qc(
     }
 
 
+def _file_url_for_path(path: Path | None, root: Path) -> str | None:
+    if path is None or not path.is_file():
+        return None
+    if not _is_within(path.resolve(), root.resolve()):
+        return None
+    rel = _to_rel_posix(path, root)
+    return f"/api/file?path={urllib.parse.quote(rel, safe='/')}"
+
+
+def _render_dispatch_prompt(
+    project: dict[str, Any],
+    identity: dict[str, Any],
+    state_name: str,
+    state_spec: dict[str, Any],
+    job: dict[str, Any],
+) -> str:
+    grid = state_spec.get("grid") or _grid_for_frames(int(state_spec.get("frames", 6)))
+    frames = int(state_spec.get("frames", 6))
+    key_color = project.get("key_color", "#00FF00")
+    facing = project.get("facing", "right")
+    tier = project.get("tier", "standard")
+    role = project.get("role", "fighter")
+    note = job.get("repair_note")
+    target_frame = job.get("target_frame")
+    repair_line = ""
+    if note or target_frame is not None:
+        repair_line = f"\nREPAIR TARGET: frame={target_frame if target_frame is not None else 'all'} note={note or 'fix consistency'}"
+    return (
+        f"[ANTIGRAVITY JOB {job['job_id']} | ATTEMPT {job['attempt']}]\n"
+        f"Character: {project['character_id']} (tier={tier}, role={role}, facing={facing})\n"
+        f"State: {state_name} ({frames} frames, grid={grid}, fps={state_spec.get('fps', 8)}, "
+        f"loop={state_spec.get('loop', False)}, hold={state_spec.get('hold', False)})\n"
+        f"Canonical Hash: {identity.get('canonical_sha256') or 'PROVISIONAL_REFERENCE_ONLY'}\n"
+        f"Input Reference: {job.get('input_rel_path', '')} (sha256={str(job.get('input_sha256', ''))[:16]})\n"
+        f"Output Target: {job.get('expected_output_rel_path', '')}\n"
+        f"Constraints: crisp 16-bit pixel art, solid uniform chroma-key background {key_color}, "
+        f"evenly spaced {grid} grid cells, no borders/gridlines/text/numbers, "
+        f"consistent character scale and foot baseline across frames, preserve locked silhouette/armor/weapon/palette."
+        f"{repair_line}"
+    )
+
+
 class PreviewState:
-    def __init__(self, project_root: Path, explicit_bundle: Path | None = None) -> None:
+    def __init__(
+        self,
+        project_root: Path,
+        explicit_bundle: Path | None = None,
+        projects_root: Path | None = None,
+    ) -> None:
         self.project_root = project_root.resolve()
         self.explicit_bundle = explicit_bundle.resolve() if explicit_bundle else None
+        self.projects_root = (
+            projects_root.resolve() if projects_root is not None else (self.project_root / "projects").resolve()
+        )
         self._lock = threading.Lock()
 
     def list_bundles(self) -> list[BundleEntry]:
         with self._lock:
-            return _discover_bundles(self.project_root, self.explicit_bundle)
+            return _discover_bundles(self.project_root, self.explicit_bundle, self.projects_root)
 
     def get_bundle(self, bundle_id: str | None = None) -> BundleEntry | None:
         bundles = self.list_bundles()
@@ -558,6 +920,8 @@ class PreviewState:
 
     def allowed_roots(self, bundle: BundleEntry | None = None) -> list[Path]:
         roots = [self.project_root]
+        if self.projects_root not in roots:
+            roots.insert(0, self.projects_root)
         if bundle is not None and bundle.bundle_dir.resolve() not in roots:
             roots.insert(0, bundle.bundle_dir.resolve())
         if self.explicit_bundle is not None:
@@ -566,13 +930,1033 @@ class PreviewState:
                 roots.insert(0, exp_dir)
         return roots
 
+    def _project_dir(self, character_id: str) -> Path:
+        cid = _validate_safe_id(character_id, "character_id")
+        p_dir = (self.projects_root / cid).resolve()
+        if not _is_within(p_dir, self.projects_root):
+            raise PathSecurityError("Project ID escapes projects root.")
+        return p_dir
+
+    def _check_case_collision(self, character_id: str) -> None:
+        if not self.projects_root.is_dir():
+            return
+        low = character_id.lower()
+        for child in self.projects_root.iterdir():
+            if child.is_dir() and child.name.lower() == low and child.name != character_id:
+                raise ValueError(f"Case collision with existing project '{child.name}'.")
+
+    def _file_url(self, path: Path | None) -> str | None:
+        if path is None or not path.is_file():
+            return None
+        res = path.resolve()
+        if _is_within(res, self.project_root):
+            rel = _to_rel_posix(res, self.project_root)
+            return f"/api/file?path={urllib.parse.quote(rel, safe='/')}"
+        if _is_within(res, self.projects_root):
+            rel = _to_rel_posix(res, self.projects_root)
+            return f"/api/file?scope=projects&path={urllib.parse.quote(rel, safe='/')}"
+        return None
+
+    def _rel_display(self, path: Path) -> str:
+        res = path.resolve()
+        if _is_within(res, self.project_root):
+            return _to_rel_posix(res, self.project_root)
+        if _is_within(res, self.projects_root):
+            return f"projects/{_to_rel_posix(res, self.projects_root)}"
+        return path.name
+
+    def _find_job_file(self, p_dir: Path, job_id: str) -> Path | None:
+        if not SAFE_JOB_ID_RE.match(job_id) or ".." in job_id:
+            raise ValueError("Invalid job_id format.")
+        direct = (p_dir / "jobs" / f"{job_id}.json").resolve()
+        if _is_within(direct, p_dir.resolve()) and direct.is_file():
+            return direct
+        raw_dir = p_dir / "raw"
+        if raw_dir.is_dir():
+            for rf in raw_dir.rglob(f"{job_id}.request.json"):
+                res = rf.resolve()
+                if _is_within(res, raw_dir.resolve()) and res.is_file():
+                    return res
+        return None
+
+    def _update_job_record(self, p_dir: Path, job: dict[str, Any]) -> None:
+        jid = str(job.get("job_id") or "")
+        target = self._find_job_file(p_dir, jid) if jid else None
+        if target is None:
+            target = p_dir / "jobs" / f"{jid}.json"
+        clean = {k: v for k, v in job.items() if not k.startswith("_")}
+        _atomic_write_json(target, clean)
+
+    def _load_jobs(self, p_dir: Path) -> list[dict[str, Any]]:
+        jobs: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        jobs_dir = p_dir / "jobs"
+        if jobs_dir.is_dir():
+            for jf in sorted(jobs_dir.glob("*.json")):
+                try:
+                    data = _read_json_file(jf)
+                    if isinstance(data, dict):
+                        jid = str(data.get("job_id") or jf.stem)
+                        if jid not in seen_ids:
+                            seen_ids.add(jid)
+                            jobs.append(data)
+                except Exception:
+                    continue
+        # Interop with factory-core raw/<state>/<rev>/*.request.json layout
+        raw_dir = p_dir / "raw"
+        if raw_dir.is_dir():
+            for rf in sorted(raw_dir.rglob("*.request.json")):
+                try:
+                    data = _read_json_file(rf)
+                    if isinstance(data, dict):
+                        jid = str(data.get("job_id") or rf.stem)
+                        if jid not in seen_ids:
+                            seen_ids.add(jid)
+                            jobs.append(data)
+                except Exception:
+                    continue
+        jobs.sort(key=lambda j: (str(j.get("created_at", "")), str(j.get("job_id", ""))))
+        return jobs
+
+    def _derive_project_summary(self, p_dir: Path) -> dict[str, Any] | None:
+        pj_path = p_dir / "project.json"
+        if not pj_path.is_file():
+            return None
+        try:
+            proj = _read_json_file(pj_path)
+        except Exception:
+            return None
+
+        cid = str(proj.get("character_id") or p_dir.name)
+        id_path = p_dir / "identity.json"
+        identity = _read_json_file(id_path) if id_path.is_file() else {}
+        plan_path = p_dir / "animation_plan.json"
+        plan = _read_json_file(plan_path) if plan_path.is_file() else {}
+        states = plan.get("states") if isinstance(plan.get("states"), dict) else {}
+        jobs = self._load_jobs(p_dir)
+
+        latest_job_by_state: dict[str, dict[str, Any]] = {}
+        for j in jobs:
+            s_name = str(j.get("state", ""))
+            if s_name:
+                latest_job_by_state[s_name] = j
+
+        state_rows: list[dict[str, Any]] = []
+        completed = 0
+        missing: list[str] = []
+        active_job: dict[str, Any] | None = None
+
+        for s_name, spec in states.items():
+            raw_state_dir = p_dir / "raw" / s_name
+            revs = _list_revs(raw_state_dir)
+            latest_rev = revs[-1] if revs else None
+            raw_file: Path | None = None
+            if latest_rev:
+                for ext in ("png", "jpg", "webp"):
+                    cand = raw_state_dir / latest_rev / f"{s_name}.{ext}"
+                    if cand.is_file():
+                        raw_file = cand
+                        break
+            job = latest_job_by_state.get(s_name)
+            st_status = "PENDING"
+            if job:
+                st_status = str(job.get("status", "PENDING"))
+            elif raw_file is not None:
+                st_status = "GENERATED"
+            if proj.get("batch_status") == "PAUSED" and st_status in ("PENDING", "WAITING_FOR_AGENT"):
+                st_status = "PAUSED"
+            elif proj.get("batch_status") == "CANCELLED" and st_status not in ("APPROVED", "GENERATED", "TECHNICAL_PASS"):
+                st_status = "CANCELLED"
+
+            if st_status in ("GENERATED", "TECHNICAL_PASS", "APPROVED"):
+                completed += 1
+            else:
+                missing.append(s_name)
+
+            if active_job is None and job and st_status in ("WAITING_FOR_AGENT", "RUNNING", "NEEDS_REPAIR", "BLOCKED"):
+                active_job = {
+                    "job_id": job.get("job_id"),
+                    "state": s_name,
+                    "status": st_status,
+                    "attempt": int(job.get("attempt", 1)),
+                }
+
+            state_rows.append(
+                {
+                    "state": s_name,
+                    "frame_target": int(spec.get("frames", 6)),
+                    "raw_present": raw_file is not None,
+                    "generated_count": int(job.get("sliced_frame_count", 0)) if job else 0,
+                    "fps": float(spec.get("fps", 8)),
+                    "loop": bool(spec.get("loop", False)),
+                    "hold": bool(spec.get("hold", False)),
+                    "grid": str(spec.get("grid") or _grid_for_frames(int(spec.get("frames", 6)))),
+                    "attempt": int(job.get("attempt", 0)) if job else 0,
+                    "status": st_status,
+                    "error": job.get("error") if job else None,
+                    "latest_rev": latest_rev,
+                    "raw_url": self._file_url(raw_file),
+                    "job_id": job.get("job_id") if job else None,
+                    "vfx_layer": bool(spec.get("vfx_layer", False)),
+                    "stale": st_status == "STALE",
+                }
+            )
+
+        # Canonical thumbnail
+        can_revs = _list_revs(p_dir / "canonical")
+        latest_can_rev = identity.get("canonical_rev") or (can_revs[-1] if can_revs else None)
+        can_file: Path | None = None
+        if latest_can_rev:
+            for ext in ("png", "jpg", "webp"):
+                cand = p_dir / "canonical" / latest_can_rev / f"canonical.{ext}"
+                if cand.is_file():
+                    can_file = cand
+                    break
+
+        ref_file: Path | None = None
+        for cand_name in (
+            "reference.png",
+            "reference.jpg",
+            "reference.webp",
+            "original.png",
+            "original.jpg",
+            "original.webp",
+        ):
+            cand = p_dir / "inputs" / cand_name
+            if cand.is_file():
+                ref_file = cand
+                break
+        cropped_file: Path | None = None
+        for crop_name in ("reference_cropped.png", "crop_preview.png"):
+            cand = p_dir / "inputs" / crop_name
+            if cand.is_file():
+                cropped_file = cand
+                break
+
+        approval_status = str(identity.get("approval_status", "PROVISIONAL"))
+        builds = _list_revs(p_dir / "builds")
+
+        # Overall honest status (no fake ETA/percent)
+        if proj.get("batch_status") in ("PAUSED", "CANCELLED"):
+            overall_status = str(proj["batch_status"])
+        elif any(r["status"] == "BLOCKED" for r in state_rows):
+            overall_status = "BLOCKED"
+        elif any(r["status"] == "NEEDS_REPAIR" for r in state_rows):
+            overall_status = "NEEDS_REPAIR"
+        elif any(r["status"] == "STALE" for r in state_rows):
+            overall_status = "NEEDS_REPAIR"
+        elif any(r["status"] == "WAITING_FOR_AGENT" for r in state_rows):
+            overall_status = "WAITING_FOR_AGENT"
+        elif state_rows and completed == len(state_rows):
+            overall_status = "APPROVED" if approval_status == "APPROVED" else "REVIEW_PENDING"
+        elif approval_status == "PROVISIONAL":
+            overall_status = "PROVISIONAL"
+        else:
+            overall_status = "PENDING"
+
+        return {
+            "character_id": cid,
+            "display_name": proj.get("display_name") or cid,
+            "tier": proj.get("tier", "standard"),
+            "role": proj.get("role", "fighter"),
+            "facing": proj.get("facing", "right"),
+            "profile": proj.get("profile", "apl_legacy_9state"),
+            "key_color": proj.get("key_color", "#00FF00"),
+            "display_scale": proj.get("display_scale", 1.0),
+            "version": proj.get("version", "0.1.0"),
+            "status": overall_status,
+            "batch_status": proj.get("batch_status", "ACTIVE"),
+            "approval_status": approval_status,
+            "canonical_rev": latest_can_rev,
+            "canonical_url": self._file_url(can_file),
+            "reference_url": self._file_url(ref_file),
+            "cropped_url": self._file_url(cropped_file),
+            "completed_states": completed,
+            "total_states": len(state_rows),
+            "missing_states": missing,
+            "active_job": active_job,
+            "build_count": len(builds),
+            "latest_build": builds[-1] if builds else None,
+            "updated_at": proj.get("updated_at"),
+            "_state_rows": state_rows,
+        }
+
+    def list_projects(
+        self,
+        *,
+        query: str = "",
+        tier: str = "",
+        status: str = "",
+        profile: str = "",
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            if not self.projects_root.is_dir():
+                return []
+            q_low = query.strip().lower()
+            t_low = tier.strip().lower()
+            s_low = status.strip().lower()
+            p_low = profile.strip().lower()
+            results: list[dict[str, Any]] = []
+            for child in sorted(self.projects_root.iterdir()):
+                if not child.is_dir():
+                    continue
+                summary = self._derive_project_summary(child)
+                if summary is None:
+                    continue
+                summary.pop("_state_rows", None)
+                if q_low and q_low not in summary["character_id"].lower() and q_low not in str(summary["display_name"]).lower():
+                    continue
+                if t_low and str(summary["tier"]).lower() != t_low:
+                    continue
+                if s_low and str(summary["status"]).lower() != s_low:
+                    continue
+                if p_low and str(summary["profile"]).lower() != p_low:
+                    continue
+                results.append(summary)
+            return results
+
+    def get_project_detail(self, character_id: str) -> dict[str, Any]:
+        with self._lock:
+            p_dir = self._project_dir(character_id)
+            if not (p_dir / "project.json").is_file():
+                raise FileNotFoundError(f"Project '{character_id}' not found.")
+            summary = self._derive_project_summary(p_dir)
+            if summary is None:
+                raise FileNotFoundError(f"Project '{character_id}' metadata unreadable.")
+            state_rows = summary.pop("_state_rows", [])
+            proj = _read_json_file(p_dir / "project.json")
+            identity = _read_json_file(p_dir / "identity.json") if (p_dir / "identity.json").is_file() else {}
+            plan = _read_json_file(p_dir / "animation_plan.json") if (p_dir / "animation_plan.json").is_file() else {}
+            review_path = p_dir / "reviews" / "canonical_review.json"
+            canonical_review = _read_json_file(review_path) if review_path.is_file() else {}
+            jobs = self._load_jobs(p_dir)
+
+            can_revs: list[dict[str, Any]] = []
+            for rev in _list_revs(p_dir / "canonical"):
+                meta_p = p_dir / "canonical" / rev / "meta.json"
+                if not meta_p.is_file():
+                    meta_p = p_dir / "canonical" / rev / "metadata.json"
+                meta = _read_json_file(meta_p) if meta_p.is_file() else {}
+                img_p: Path | None = None
+                for ext in ("png", "jpg", "webp"):
+                    c = p_dir / "canonical" / rev / f"canonical.{ext}"
+                    if c.is_file():
+                        img_p = c
+                        break
+                can_revs.append(
+                    {
+                        "rev": rev,
+                        "url": self._file_url(img_p),
+                        "sha256": meta.get("sha256"),
+                        "approval_status": meta.get("approval_status", "PROVISIONAL"),
+                        "created_at": meta.get("created_at"),
+                    }
+                )
+
+            builds: list[dict[str, Any]] = []
+            for rev in _list_revs(p_dir / "builds"):
+                b_meta_p = p_dir / "builds" / rev / "build_meta.json"
+                b_meta = _read_json_file(b_meta_p) if b_meta_p.is_file() else {}
+                builds.append({"rev": rev, **b_meta})
+
+            return {
+                "summary": summary,
+                "project": proj,
+                "identity": identity,
+                "canonical_review": canonical_review,
+                "canonical_revisions": can_revs,
+                "animation_plan": plan,
+                "states": state_rows,
+                "jobs": jobs,
+                "builds": builds,
+            }
+
+    def create_project(self, body: dict[str, Any]) -> dict[str, Any]:
+        cid = _validate_safe_id(str(body.get("character_id", "")), "character_id")
+        tier = str(body.get("tier", "standard")).strip().lower()
+        if tier not in ALLOWED_TIERS:
+            raise ValueError(f"tier must be one of {ALLOWED_TIERS}.")
+        role = str(body.get("role", "fighter")).strip().lower()
+        if role not in ALLOWED_ROLES:
+            raise ValueError(f"role must be one of {ALLOWED_ROLES}.")
+        facing = str(body.get("facing", "right")).strip().lower()
+        if facing not in ALLOWED_FACINGS:
+            raise ValueError(f"facing must be one of {ALLOWED_FACINGS}.")
+        key_color = str(body.get("key_color", "#00FF00")).strip().upper()
+        if not HEX_COLOR_RE.match(key_color):
+            raise ValueError("key_color must be #RRGGBB hex.")
+
+        try:
+            display_scale = float(body.get("display_scale", 1.0))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("display_scale must be numeric.") from exc
+        if not (0.25 <= display_scale <= 4.0):
+            raise ValueError("display_scale must be within 0.25..4.0.")
+
+        profile_id = str(body.get("profile", "apl_legacy_9state")).strip()
+        profiles = _load_profiles(self.project_root)
+        profile_data = next((p for p in profiles if p.get("profile_id") == profile_id), None)
+        if profile_data is None and profile_id != "custom":
+            raise ValueError(f"Unknown profile '{profile_id}'.")
+
+        raw_selected = body.get("states")
+        selected_states: list[str] | None = None
+        if isinstance(raw_selected, list) and raw_selected:
+            selected_states = [str(s).strip() for s in raw_selected if SNAKE_ID_RE.match(str(s).strip())]
+
+        ref_b64 = body.get("reference_image")
+        ref_mime = body.get("reference_mime")
+        ref_filename = body.get("reference_filename")
+        raw_bytes, ext, img_w, img_h = _decode_and_validate_image_upload(
+            str(ref_b64 or ""),
+            declared_mime=str(ref_mime) if ref_mime else None,
+            filename=str(ref_filename) if ref_filename else None,
+        )
+
+        # Optional crop box validated against real image dimensions
+        crop_box: dict[str, int] | None = None
+        raw_crop = body.get("crop")
+        if isinstance(raw_crop, dict) and any(raw_crop.get(k) not in (None, "") for k in ("x", "y", "w", "h")):
+            try:
+                cx = int(raw_crop.get("x", 0))
+                cy = int(raw_crop.get("y", 0))
+                cw = int(raw_crop.get("w", img_w - cx))
+                ch = int(raw_crop.get("h", img_h - cy))
+            except (TypeError, ValueError) as exc:
+                raise ValueError("crop coordinates must be integers.") from exc
+            if cx < 0 or cy < 0 or cw <= 0 or ch <= 0 or cx + cw > img_w or cy + ch > img_h:
+                raise ValueError(f"crop box [{cx},{cy},{cw},{ch}] exceeds image bounds {img_w}x{img_h}.")
+            crop_box = {"x": cx, "y": cy, "w": cw, "h": ch}
+
+        with self._lock:
+            self._check_case_collision(cid)
+            p_dir = self._project_dir(cid)
+            if (p_dir / "project.json").exists():
+                raise FileExistsError(f"Project '{cid}' already exists.")
+
+            now = _utc_now_iso()
+            cell_size = int(body.get("cell_size") or TIER_DEFAULT_CELL.get(tier, 160))
+            if not (16 <= cell_size <= 512):
+                raise ValueError("cell_size must be within 16..512.")
+
+            ref_path = p_dir / "inputs" / f"reference.{ext}"
+            _atomic_write_bytes(ref_path, raw_bytes)
+            ref_sha = _sha256_bytes(raw_bytes)
+
+            cropped_rel: str | None = None
+            cropped_sha: str | None = None
+            if crop_box is not None:
+                with Image.open(io.BytesIO(raw_bytes)) as im:
+                    cropped_im = im.crop(
+                        (crop_box["x"], crop_box["y"], crop_box["x"] + crop_box["w"], crop_box["y"] + crop_box["h"])
+                    )
+                    buf = io.BytesIO()
+                    cropped_im.save(buf, format="PNG")
+                    c_bytes = buf.getvalue()
+                c_path = p_dir / "inputs" / "reference_cropped.png"
+                _atomic_write_bytes(c_path, c_bytes)
+                cropped_rel = f"inputs/reference_cropped.png"
+                cropped_sha = _sha256_bytes(c_bytes)
+
+            plan_states = _states_for_profile(profile_data, selected_states)
+            project_doc: dict[str, Any] = {
+                "schema_version": "1.0.0",
+                "character_id": cid,
+                "display_name": str(body.get("display_name") or cid).strip()[:80],
+                "tier": tier,
+                "role": role,
+                "facing": facing,
+                "profile": profile_id,
+                "key_color": key_color,
+                "cell_size": cell_size,
+                "display_scale": display_scale,
+                "version": "0.1.0",
+                "batch_status": "ACTIVE",
+                "reference": {
+                    "path": f"inputs/reference.{ext}",
+                    "sha256": ref_sha,
+                    "width": img_w,
+                    "height": img_h,
+                    "format": ext,
+                    "cropped_path": cropped_rel,
+                    "cropped_sha256": cropped_sha,
+                    "crop_box": crop_box,
+                },
+                "created_at": now,
+                "updated_at": now,
+            }
+            identity_doc: dict[str, Any] = {
+                "schema_version": "1.0.0",
+                "character_id": cid,
+                "canonical_rev": None,
+                "canonical_sha256": None,
+                "approval_status": "PROVISIONAL",
+                "approved_at": None,
+                "approved_by": None,
+                "tier": tier,
+                "role": role,
+                "facing": facing,
+                "anchor": {
+                    "foot_x": cell_size // 2,
+                    "foot_y": max(0, cell_size - 8),
+                    "body_x": int(cell_size * 0.25),
+                    "body_y": int(cell_size * 0.12),
+                    "body_w": int(cell_size * 0.5),
+                    "body_h": int(cell_size * 0.8),
+                },
+                "checklist": dict(DEFAULT_IDENTITY_CHECKLIST),
+                "notes": "",
+                "updated_at": now,
+            }
+            plan_doc: dict[str, Any] = {
+                "schema_version": "1.0.0",
+                "character_id": cid,
+                "profile": profile_id,
+                "states": plan_states,
+                "total_frames": sum(int(s["frames"]) for s in plan_states.values()),
+                "updated_at": now,
+            }
+
+            (p_dir / "canonical").mkdir(parents=True, exist_ok=True)
+            (p_dir / "raw").mkdir(parents=True, exist_ok=True)
+            (p_dir / "jobs").mkdir(parents=True, exist_ok=True)
+            (p_dir / "reviews").mkdir(parents=True, exist_ok=True)
+            (p_dir / "builds").mkdir(parents=True, exist_ok=True)
+
+            _atomic_write_json(p_dir / "project.json", project_doc)
+            _atomic_write_json(p_dir / "identity.json", identity_doc)
+            _atomic_write_json(p_dir / "animation_plan.json", plan_doc)
+            _atomic_write_json(
+                p_dir / "reviews" / "canonical_review.json",
+                {
+                    "approval_status": "PROVISIONAL",
+                    "checklist": dict(DEFAULT_IDENTITY_CHECKLIST),
+                    "anchor": identity_doc["anchor"],
+                    "reviewer": None,
+                    "notes": "",
+                    "history": [],
+                    "updated_at": now,
+                },
+            )
+
+        return self.get_project_detail(cid)
+
+    def upload_canonical(self, character_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        raw_bytes, ext, img_w, img_h = _decode_and_validate_image_upload(
+            str(body.get("image") or ""),
+            declared_mime=str(body.get("mime")) if body.get("mime") else None,
+            filename=str(body.get("filename")) if body.get("filename") else None,
+        )
+        with self._lock:
+            p_dir = self._project_dir(character_id)
+            if not (p_dir / "project.json").is_file():
+                raise FileNotFoundError(f"Project '{character_id}' not found.")
+            rev = _next_rev(p_dir / "canonical")
+            rev_dir = p_dir / "canonical" / rev
+            img_path = rev_dir / f"canonical.{ext}"
+            _atomic_write_bytes(img_path, raw_bytes)
+            sha = _sha256_bytes(raw_bytes)
+            now = _utc_now_iso()
+
+            _atomic_write_json(
+                rev_dir / "meta.json",
+                {
+                    "rev": rev,
+                    "path": f"canonical/{rev}/canonical.{ext}",
+                    "sha256": sha,
+                    "width": img_w,
+                    "height": img_h,
+                    "format": ext,
+                    "approval_status": "PROVISIONAL",
+                    "created_at": now,
+                },
+            )
+
+            id_path = p_dir / "identity.json"
+            identity = _read_json_file(id_path) if id_path.is_file() else {"character_id": character_id}
+            had_prior = identity.get("canonical_rev") is not None
+            identity["canonical_rev"] = rev
+            identity["canonical_sha256"] = sha
+            # Uploading a new canonical candidate NEVER auto-approves!
+            identity["approval_status"] = "PROVISIONAL"
+            identity["approved_at"] = None
+            identity["approved_by"] = None
+            identity["updated_at"] = now
+            _atomic_write_json(id_path, identity)
+
+            # Changing canonical revision marks downstream existing jobs STALE honestly (in-place, no shadow files).
+            if had_prior:
+                for job in self._load_jobs(p_dir):
+                    try:
+                        if job.get("canonical_rev") != rev and job.get("status") not in ("CANCELLED",):
+                            job["status"] = "STALE"
+                            job["error"] = f"Canonical changed to {rev}; re-author or re-verify required."
+                            job["updated_at"] = now
+                            self._update_job_record(p_dir, job)
+                    except Exception:
+                        continue
+
+            proj = _read_json_file(p_dir / "project.json")
+            proj["updated_at"] = now
+            _atomic_write_json(p_dir / "project.json", proj)
+
+        return self.get_project_detail(character_id)
+
+    def review_canonical(self, character_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            p_dir = self._project_dir(character_id)
+            if not (p_dir / "project.json").is_file():
+                raise FileNotFoundError(f"Project '{character_id}' not found.")
+            proj = _read_json_file(p_dir / "project.json")
+            id_path = p_dir / "identity.json"
+            identity = _read_json_file(id_path) if id_path.is_file() else {}
+            review_path = p_dir / "reviews" / "canonical_review.json"
+            review = _read_json_file(review_path) if review_path.is_file() else {"history": []}
+            now = _utc_now_iso()
+
+            cell = int(proj.get("cell_size", 192))
+            anchor = dict(identity.get("anchor") or {})
+            if isinstance(body.get("anchor"), dict):
+                raw_a = body["anchor"]
+                for k in ("foot_x", "foot_y", "body_x", "body_y", "body_w", "body_h"):
+                    if k in raw_a and raw_a[k] is not None:
+                        val = int(raw_a[k])
+                        if val < 0 or val > max(cell * 2, 1024):
+                            raise ValueError(f"Anchor field '{k}' out of bounds.")
+                        anchor[k] = val
+                identity["anchor"] = anchor
+                review["anchor"] = anchor
+
+            checklist = dict(DEFAULT_IDENTITY_CHECKLIST)
+            checklist.update(identity.get("checklist") or {})
+            if isinstance(body.get("checklist"), dict):
+                for k in DEFAULT_IDENTITY_CHECKLIST:
+                    if k in body["checklist"]:
+                        checklist[k] = bool(body["checklist"][k])
+                identity["checklist"] = checklist
+                review["checklist"] = checklist
+
+            notes = str(body.get("notes", review.get("notes", "")))[:1000]
+            reviewer = str(body.get("reviewer") or "local_owner").strip()[:80]
+            review["notes"] = notes
+            review["reviewer"] = reviewer
+            identity["notes"] = notes
+
+            decision = str(body.get("decision", "")).strip().upper()
+            if body.get("approve") is True or decision == "APPROVED":
+                if not identity.get("canonical_rev"):
+                    raise ValueError("Cannot approve canonical identity before uploading a canonical candidate.")
+                identity["approval_status"] = "APPROVED"
+                identity["approved_at"] = now
+                identity["approved_by"] = reviewer
+                review["approval_status"] = "APPROVED"
+                # Sync meta.json and/or metadata.json (interop with factory-core #58)
+                can_rev_dir = p_dir / "canonical" / str(identity["canonical_rev"])
+                for meta_name in ("meta.json", "metadata.json"):
+                    meta_p = can_rev_dir / meta_name
+                    if meta_p.is_file():
+                        meta = _read_json_file(meta_p)
+                        meta["approval_status"] = "APPROVED"
+                        meta["approved_at"] = now
+                        _atomic_write_json(meta_p, meta)
+            elif decision in ("REJECTED", "NEEDS_REPAIR"):
+                identity["approval_status"] = decision
+                identity["approved_at"] = None
+                review["approval_status"] = decision
+            elif decision == "PROVISIONAL":
+                identity["approval_status"] = "PROVISIONAL"
+                identity["approved_at"] = None
+                review["approval_status"] = "PROVISIONAL"
+
+            history = review.get("history") if isinstance(review.get("history"), list) else []
+            history.append(
+                {
+                    "timestamp": now,
+                    "decision": review.get("approval_status", "PROVISIONAL"),
+                    "reviewer": reviewer,
+                    "notes": notes,
+                    "canonical_rev": identity.get("canonical_rev"),
+                }
+            )
+            review["history"] = history[-50:]
+            review["updated_at"] = now
+            identity["updated_at"] = now
+
+            _atomic_write_json(id_path, identity)
+            _atomic_write_json(review_path, review)
+            proj["updated_at"] = now
+            _atomic_write_json(p_dir / "project.json", proj)
+
+        return self.get_project_detail(character_id)
+
+    def generate_jobs(self, character_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        """Honestly create deterministic agent job request JSONs (WAITING_FOR_AGENT).
+
+        NEVER executes or fakes direct Python AI sprite generation.
+        """
+        with self._lock:
+            p_dir = self._project_dir(character_id)
+            if not (p_dir / "project.json").is_file():
+                raise FileNotFoundError(f"Project '{character_id}' not found.")
+            proj = _read_json_file(p_dir / "project.json")
+            identity = _read_json_file(p_dir / "identity.json") if (p_dir / "identity.json").is_file() else {}
+            plan = _read_json_file(p_dir / "animation_plan.json") if (p_dir / "animation_plan.json").is_file() else {}
+            plan_states = plan.get("states") if isinstance(plan.get("states"), dict) else {}
+
+            req_states = body.get("states")
+            if body.get("all") is True or not req_states:
+                target_states = list(plan_states.keys())
+            else:
+                target_states = [str(s) for s in req_states if str(s) in plan_states]
+            if not target_states:
+                raise ValueError("No valid target states selected.")
+
+            existing_jobs = self._load_jobs(p_dir)
+            max_attempt_by_state: dict[str, int] = {}
+            for j in existing_jobs:
+                sn = str(j.get("state", ""))
+                max_attempt_by_state[sn] = max(max_attempt_by_state.get(sn, 0), int(j.get("attempt", 1)))
+
+            now = _utc_now_iso()
+            ref_info = proj.get("reference") or {}
+            input_rel = str(ref_info.get("cropped_path") or ref_info.get("path") or "")
+            input_sha = str(ref_info.get("cropped_sha256") or ref_info.get("sha256") or "")
+            can_rev = identity.get("canonical_rev")
+            can_sha = identity.get("canonical_sha256")
+            repair_note = str(body.get("repair_note") or "").strip()[:500] or None
+            target_frame = body.get("target_frame")
+            if target_frame is not None and target_frame != "":
+                target_frame = int(target_frame)
+            else:
+                target_frame = None
+
+            created: list[dict[str, Any]] = []
+            for s_name in target_states:
+                spec = plan_states[s_name]
+                attempt = max_attempt_by_state.get(s_name, 0) + 1
+                next_raw_rev = _next_rev(p_dir / "raw" / s_name)
+                job_id = f"{character_id}_{s_name}_a{attempt:02d}"
+                job: dict[str, Any] = {
+                    "schema_version": "1.0.0",
+                    "job_id": job_id,
+                    "character_id": character_id,
+                    "state": s_name,
+                    "attempt": attempt,
+                    "mode": "agent_assisted",
+                    "status": "WAITING_FOR_AGENT",
+                    "grid": str(spec.get("grid") or _grid_for_frames(int(spec.get("frames", 6)))),
+                    "frame_target": int(spec.get("frames", 6)),
+                    "fps": float(spec.get("fps", 8)),
+                    "loop": bool(spec.get("loop", False)),
+                    "hold": bool(spec.get("hold", False)),
+                    "input_rel_path": input_rel,
+                    "input_sha256": input_sha,
+                    "canonical_rev": can_rev,
+                    "canonical_rev_hash": can_sha,
+                    "expected_output_rel_path": f"raw/{s_name}/{next_raw_rev}/{s_name}.png",
+                    "target_frame": target_frame,
+                    "repair_note": repair_note,
+                    "error": None,
+                    "created_at": now,
+                    "updated_at": now,
+                }
+                job["rendered_prompt"] = _render_dispatch_prompt(proj, identity, s_name, spec, job)
+                _atomic_write_json(p_dir / "jobs" / f"{job_id}.json", job)
+                created.append(job)
+
+            proj["updated_at"] = now
+            proj["batch_status"] = "ACTIVE"
+            _atomic_write_json(p_dir / "project.json", proj)
+
+        return {
+            "ok": True,
+            "mode": "agent_assisted",
+            "status": "WAITING_FOR_AGENT",
+            "note": "Job request JSON created honestly. Dispatch via Antigravity agent or upload raw sheet manually.",
+            "created_jobs": created,
+        }
+
+    def job_action(self, character_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        action = str(body.get("action", "")).strip().lower()
+        if action not in ("pause", "cancel", "resume", "retry"):
+            raise ValueError("action must be one of: pause, cancel, resume, retry.")
+
+        with self._lock:
+            p_dir = self._project_dir(character_id)
+            if not (p_dir / "project.json").is_file():
+                raise FileNotFoundError(f"Project '{character_id}' not found.")
+            job_id = str(body.get("job_id") or "").strip()
+            state_name = str(body.get("state") or "").strip()
+            now = _utc_now_iso()
+
+            target_job: dict[str, Any] | None = None
+            if job_id:
+                jf = self._find_job_file(p_dir, job_id)
+                if jf is None:
+                    raise FileNotFoundError(f"Job '{job_id}' not found.")
+                target_job = _read_json_file(jf)
+            elif state_name:
+                candidates = [j for j in self._load_jobs(p_dir) if j.get("state") == state_name]
+                if candidates:
+                    target_job = candidates[-1]
+
+            if action == "retry":
+                if target_job is None and not state_name:
+                    raise ValueError("retry requires 'job_id' or 'state'.")
+                st = state_name or str(target_job["state"])  # type: ignore[index]
+                # Create a new WAITING_FOR_AGENT job attempt preserving prior job history.
+                target_frame = body.get("target_frame")
+                repair_note = str(body.get("repair_note") or "Targeted retry requested from UI.").strip()
+                # Release lock via helper by creating inline
+                proj = _read_json_file(p_dir / "project.json")
+                identity = _read_json_file(p_dir / "identity.json") if (p_dir / "identity.json").is_file() else {}
+                plan = _read_json_file(p_dir / "animation_plan.json") if (p_dir / "animation_plan.json").is_file() else {}
+                spec = (plan.get("states") or {}).get(st)
+                if not isinstance(spec, dict):
+                    raise ValueError(f"State '{st}' is not in animation plan.")
+                existing = [j for j in self._load_jobs(p_dir) if j.get("state") == st]
+                attempt = max((int(j.get("attempt", 1)) for j in existing), default=0) + 1
+                next_raw_rev = _next_rev(p_dir / "raw" / st)
+                new_job_id = f"{character_id}_{st}_a{attempt:02d}"
+                ref_info = proj.get("reference") or {}
+                new_job: dict[str, Any] = {
+                    "schema_version": "1.0.0",
+                    "job_id": new_job_id,
+                    "character_id": character_id,
+                    "state": st,
+                    "attempt": attempt,
+                    "mode": "agent_assisted",
+                    "status": "WAITING_FOR_AGENT",
+                    "grid": str(spec.get("grid") or _grid_for_frames(int(spec.get("frames", 6)))),
+                    "frame_target": int(spec.get("frames", 6)),
+                    "fps": float(spec.get("fps", 8)),
+                    "loop": bool(spec.get("loop", False)),
+                    "hold": bool(spec.get("hold", False)),
+                    "input_rel_path": str(ref_info.get("cropped_path") or ref_info.get("path") or ""),
+                    "input_sha256": str(ref_info.get("cropped_sha256") or ref_info.get("sha256") or ""),
+                    "canonical_rev": identity.get("canonical_rev"),
+                    "canonical_rev_hash": identity.get("canonical_sha256"),
+                    "expected_output_rel_path": f"raw/{st}/{next_raw_rev}/{st}.png",
+                    "target_frame": int(target_frame) if target_frame not in (None, "") else None,
+                    "repair_note": repair_note,
+                    "error": None,
+                    "created_at": now,
+                    "updated_at": now,
+                }
+                new_job["rendered_prompt"] = _render_dispatch_prompt(proj, identity, st, spec, new_job)
+                _atomic_write_json(p_dir / "jobs" / f"{new_job_id}.json", new_job)
+                return {"ok": True, "action": "retry", "job": new_job}
+
+            if target_job is None:
+                raise FileNotFoundError("No matching job found for action.")
+
+            status_map = {
+                "pause": "PAUSED",
+                "cancel": "CANCELLED",
+                "resume": "WAITING_FOR_AGENT",
+            }
+            target_job["status"] = status_map[action]
+            target_job["updated_at"] = now
+            self._update_job_record(p_dir, target_job)
+            return {"ok": True, "action": action, "job": target_job}
+
+    def upload_raw_sheet(self, character_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        s_name = _validate_safe_id(str(body.get("state", "")), "state")
+        raw_bytes, ext, img_w, img_h = _decode_and_validate_image_upload(
+            str(body.get("image") or ""),
+            declared_mime=str(body.get("mime")) if body.get("mime") else None,
+            filename=str(body.get("filename")) if body.get("filename") else None,
+        )
+        with self._lock:
+            p_dir = self._project_dir(character_id)
+            if not (p_dir / "project.json").is_file():
+                raise FileNotFoundError(f"Project '{character_id}' not found.")
+            rev = _next_rev(p_dir / "raw" / s_name)
+            rev_dir = p_dir / "raw" / s_name / rev
+            out_file = rev_dir / f"{s_name}.{ext}"
+            _atomic_write_bytes(out_file, raw_bytes)
+            sha = _sha256_bytes(raw_bytes)
+            now = _utc_now_iso()
+            _atomic_write_json(
+                rev_dir / "receipt.json",
+                {
+                    "character_id": character_id,
+                    "state": s_name,
+                    "rev": rev,
+                    "mode": "offline_manual",
+                    "path": f"raw/{s_name}/{rev}/{s_name}.{ext}",
+                    "sha256": sha,
+                    "width": img_w,
+                    "height": img_h,
+                    "format": ext,
+                    "imported_at": now,
+                },
+            )
+            # Mark latest job for this state as GENERATED if present (in-place, no shadow file)
+            jobs = [j for j in self._load_jobs(p_dir) if j.get("state") == s_name]
+            if jobs:
+                latest = jobs[-1]
+                latest["status"] = "GENERATED"
+                latest["output_rel_path"] = f"raw/{s_name}/{rev}/{s_name}.{ext}"
+                latest["output_sha256"] = sha
+                latest["updated_at"] = now
+                self._update_job_record(p_dir, latest)
+
+            proj = _read_json_file(p_dir / "project.json")
+            proj["updated_at"] = now
+            _atomic_write_json(p_dir / "project.json", proj)
+
+        return {
+            "ok": True,
+            "character_id": character_id,
+            "state": s_name,
+            "rev": rev,
+            "path": f"raw/{s_name}/{rev}/{s_name}.{ext}",
+            "sha256": sha,
+            "width": img_w,
+            "height": img_h,
+        }
+
+    def build_project(self, character_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        """Record a versioned project build/export snapshot preserving earlier outputs."""
+        variant = str(body.get("variant") or body.get("profile") or "authoring_highres").strip()
+        target = str(body.get("target") or "generic").strip().lower()
+        if target not in ("generic", "roblox", "none"):
+            raise ValueError("target must be 'generic', 'roblox', or 'none'.")
+
+        with self._lock:
+            p_dir = self._project_dir(character_id)
+            if not (p_dir / "project.json").is_file():
+                raise FileNotFoundError(f"Project '{character_id}' not found.")
+            summary = self._derive_project_summary(p_dir)
+            assert summary is not None
+            state_rows = summary.pop("_state_rows", [])
+            identity = _read_json_file(p_dir / "identity.json") if (p_dir / "identity.json").is_file() else {}
+
+            missing_states = [r["state"] for r in state_rows if not r.get("raw_present")]
+            owner_approved = str(identity.get("approval_status", "PROVISIONAL")) == "APPROVED"
+
+            rev = _next_rev(p_dir / "builds")
+            b_dir = p_dir / "builds" / rev
+            b_dir.mkdir(parents=True, exist_ok=True)
+            now = _utc_now_iso()
+
+            # Compute deterministic checksums over available raw/canonical files
+            checksums: dict[str, str] = {}
+            if identity.get("canonical_sha256"):
+                checksums["canonical"] = str(identity["canonical_sha256"])
+            for r in state_rows:
+                if r.get("latest_rev"):
+                    for ext in ("png", "jpg", "webp"):
+                        cand = p_dir / "raw" / r["state"] / r["latest_rev"] / f"{r['state']}.{ext}"
+                        if cand.is_file():
+                            checksums[f"raw/{r['state']}/{r['latest_rev']}/{r['state']}.{ext}"] = _sha256_file(cand)
+                            break
+
+            # Honest fail-closed gates: raw snapshot alone NEVER marks technical_export_valid or contract_compatible True.
+            gates = {
+                "technical_export_valid": False,
+                "visual_reviewer_pass": False,
+                "owner_approved": owner_approved,
+                "contract_compatible": False,
+                "production_ready": False,
+            }
+            meta = {
+                "rev": rev,
+                "character_id": character_id,
+                "variant": variant,
+                "target": target,
+                "snapshot_mode": "raw_snapshot_only",
+                "raw_complete": len(missing_states) == 0 and len(state_rows) > 0,
+                "missing_states": missing_states,
+                "checksums": checksums,
+                "gates": gates,
+                "created_at": now,
+            }
+            _atomic_write_json(b_dir / "build_meta.json", meta)
+            sums_lines = [f"{digest}  {name}" for name, digest in sorted(checksums.items())]
+            _atomic_write_bytes(b_dir / "SHA256SUMS.txt", ("\n".join(sums_lines) + ("\n" if sums_lines else "")).encode("utf-8"))
+
+            return {"ok": True, "build": meta, "out_dir": self._rel_display(b_dir)}
+
+    def get_batch_status(self) -> dict[str, Any]:
+        with self._lock:
+            if not self.projects_root.is_dir():
+                return {"projects": [], "total_projects": 0, "waiting_for_agent": 0, "paused": 0, "cancelled": 0}
+            rows: list[dict[str, Any]] = []
+            waiting = 0
+            paused = 0
+            cancelled = 0
+            for child in sorted(self.projects_root.iterdir()):
+                if not child.is_dir():
+                    continue
+                summary = self._derive_project_summary(child)
+                if summary is None:
+                    continue
+                summary.pop("_state_rows", None)
+                if summary["status"] == "WAITING_FOR_AGENT":
+                    waiting += 1
+                elif summary["status"] == "PAUSED":
+                    paused += 1
+                elif summary["status"] == "CANCELLED":
+                    cancelled += 1
+                rows.append(
+                    {
+                        "character_id": summary["character_id"],
+                        "display_name": summary["display_name"],
+                        "tier": summary["tier"],
+                        "profile": summary["profile"],
+                        "status": summary["status"],
+                        "batch_status": summary["batch_status"],
+                        "approval_status": summary["approval_status"],
+                        "completed_states": summary["completed_states"],
+                        "total_states": summary["total_states"],
+                        "missing_states": summary["missing_states"],
+                        "active_job": summary["active_job"],
+                        "updated_at": summary["updated_at"],
+                    }
+                )
+            return {
+                "projects": rows,
+                "total_projects": len(rows),
+                "waiting_for_agent": waiting,
+                "paused": paused,
+                "cancelled": cancelled,
+            }
+
+    def batch_action(self, body: dict[str, Any]) -> dict[str, Any]:
+        action = str(body.get("action", "")).strip().lower()
+        if action not in ("pause", "cancel", "resume"):
+            raise ValueError("action must be 'pause', 'cancel', or 'resume'.")
+        target_id = body.get("character_id")
+        status_map = {"pause": "PAUSED", "cancel": "CANCELLED", "resume": "ACTIVE"}
+        now = _utc_now_iso()
+
+        updated: list[str] = []
+        with self._lock:
+            if not self.projects_root.is_dir():
+                return {"ok": True, "action": action, "updated": updated}
+            if target_id:
+                dirs = [self._project_dir(str(target_id))]
+            else:
+                dirs = [c for c in sorted(self.projects_root.iterdir()) if c.is_dir()]
+            for p_dir in dirs:
+                pj = p_dir / "project.json"
+                if not pj.is_file():
+                    continue
+                proj = _read_json_file(pj)
+                proj["batch_status"] = status_map[action]
+                proj["updated_at"] = now
+                _atomic_write_json(pj, proj)
+                updated.append(str(proj.get("character_id") or p_dir.name))
+        return {"ok": True, "action": action, "updated": updated}
+
 
 def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
     class PreviewHandler(BaseHTTPRequestHandler):
-        server_version = "CharacterPixelPreview/0.1"
+        server_version = "CharacterPixelFactoryUI/0.2"
 
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-            # Keep server output quiet in automated tests / embedded runs.
             return
 
         def _send_bytes(
@@ -598,6 +1982,22 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
             raw = (json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
             self._send_bytes(status, raw, "application/json; charset=utf-8")
 
+        def _validate_write_origin(self) -> tuple[bool, str]:
+            host_hdr = self.headers.get("Host", "")
+            if host_hdr and not _is_loopback_host(host_hdr):
+                return False, "Forbidden Host header (loopback only)."
+            origin_hdr = self.headers.get("Origin", "")
+            if origin_hdr:
+                try:
+                    parsed_origin = urllib.parse.urlsplit(origin_hdr)
+                except ValueError:
+                    return False, "Invalid Origin header."
+                if parsed_origin.scheme not in ("http", "https"):
+                    return False, "Forbidden Origin scheme."
+                if not _is_loopback_host(parsed_origin.netloc):
+                    return False, "Cross-origin POST rejected (loopback Origin required)."
+            return True, ""
+
         def _read_json_body(self) -> dict[str, Any]:
             length_str = self.headers.get("Content-Length", "0")
             try:
@@ -615,6 +2015,11 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
             return data
 
         def do_GET(self) -> None:  # noqa: N802
+            host_hdr = self.headers.get("Host", "")
+            if host_hdr and not _is_loopback_host(host_hdr):
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "Forbidden Host header (loopback only)."})
+                return
+
             parsed = urllib.parse.urlsplit(self.path)
             route = parsed.path
             params = urllib.parse.parse_qs(parsed.query)
@@ -634,6 +2039,7 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
                     HTTPStatus.OK,
                     {
                         "status": "ok",
+                        "factory_ui": True,
                         "bundles": [
                             {
                                 "id": b.bundle_id,
@@ -647,6 +2053,43 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
                         "active_bundle": bundles[0].bundle_id if bundles else None,
                     },
                 )
+                return
+
+            if route == "/api/profiles":
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"profiles": _load_profiles(state.project_root), "default_states": DEFAULT_LEGACY_STATES},
+                )
+                return
+
+            if route == "/api/projects":
+                q = (params.get("q") or [""])[0]
+                tier = (params.get("tier") or [""])[0]
+                status = (params.get("status") or [""])[0]
+                profile = (params.get("profile") or [""])[0]
+                projects = state.list_projects(query=q, tier=tier, status=status, profile=profile)
+                self._send_json(HTTPStatus.OK, {"projects": projects, "count": len(projects)})
+                return
+
+            m_proj = PROJECT_ROUTE_RE.match(route)
+            if m_proj and not m_proj.group(2):
+                cid = urllib.parse.unquote(m_proj.group(1))
+                try:
+                    detail = state.get_project_detail(cid)
+                except PathSecurityError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                    return
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                except FileNotFoundError:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Project '{cid}' not found."})
+                    return
+                self._send_json(HTTPStatus.OK, detail)
+                return
+
+            if route == "/api/batch":
+                self._send_json(HTTPStatus.OK, state.get_batch_status())
                 return
 
             if route == "/api/manifest":
@@ -704,8 +2147,12 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
             if route == "/api/file":
                 raw_rel = (params.get("path") or [""])[0]
                 bundle_id = (params.get("bundle") or [None])[0]
-                entry = state.get_bundle(bundle_id)
-                roots = state.allowed_roots(entry)
+                scope = (params.get("scope") or [""])[0]
+                if scope == "projects":
+                    roots = [state.projects_root]
+                else:
+                    entry = state.get_bundle(bundle_id)
+                    roots = state.allowed_roots(entry)
                 try:
                     target = _resolve_confined(raw_rel, roots)
                 except PathSecurityError as exc:
@@ -729,6 +2176,11 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Route not found."})
 
         def do_POST(self) -> None:  # noqa: N802
+            ok_origin, origin_err = self._validate_write_origin()
+            if not ok_origin:
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": origin_err})
+                return
+
             parsed = urllib.parse.urlsplit(self.path)
             route = parsed.path
 
@@ -758,6 +2210,66 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
             if route == "/api/export":
                 self._handle_export(body)
                 return
+
+            if route == "/api/projects":
+                try:
+                    detail = state.create_project(body)
+                except FileExistsError as exc:
+                    self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
+                    return
+                except PathSecurityError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                    return
+                except (UploadValidationError, ValueError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.CREATED, detail)
+                return
+
+            if route == "/api/batch/action":
+                try:
+                    res = state.batch_action(body)
+                except PathSecurityError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                    return
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            m_proj = PROJECT_ROUTE_RE.match(route)
+            if m_proj and m_proj.group(2):
+                cid = urllib.parse.unquote(m_proj.group(1))
+                sub = m_proj.group(2).rstrip("/")
+                try:
+                    if sub == "canonical/upload":
+                        self._send_json(HTTPStatus.OK, state.upload_canonical(cid, body))
+                        return
+                    if sub == "canonical/review":
+                        self._send_json(HTTPStatus.OK, state.review_canonical(cid, body))
+                        return
+                    if sub == "jobs/generate":
+                        self._send_json(HTTPStatus.OK, state.generate_jobs(cid, body))
+                        return
+                    if sub == "jobs/action":
+                        self._send_json(HTTPStatus.OK, state.job_action(cid, body))
+                        return
+                    if sub == "raw/upload":
+                        self._send_json(HTTPStatus.OK, state.upload_raw_sheet(cid, body))
+                        return
+                    if sub == "build":
+                        self._send_json(HTTPStatus.OK, state.build_project(cid, body))
+                        return
+                except FileNotFoundError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                    return
+                except PathSecurityError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                    return
+                except (UploadValidationError, ValueError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Route not found."})
 
@@ -956,13 +2468,18 @@ def create_server(
     bundle_dir: Path | None = None,
     host: str = "127.0.0.1",
     port: int = 8765,
+    projects_root: Path | None = None,
 ) -> ThreadingHTTPServer:
     """Create a configured ThreadingHTTPServer without starting its loop.
 
     Pass port=0 to bind an ephemeral localhost port for automated tests.
     """
     project_root = _find_project_root(bundle_dir)
-    state = PreviewState(project_root=project_root, explicit_bundle=bundle_dir)
+    state = PreviewState(
+        project_root=project_root,
+        explicit_bundle=bundle_dir,
+        projects_root=projects_root,
+    )
     handler_cls = _make_handler(state)
     httpd = ThreadingHTTPServer((host, port), handler_cls)
     httpd.daemon_threads = True
@@ -974,12 +2491,13 @@ def serve_preview(
     host: str = "127.0.0.1",
     port: int = 8765,
     open_browser: bool = False,
+    projects_root: Path | None = None,
 ) -> None:
-    """Start the local authoring preview server and block until interrupted."""
-    httpd = create_server(bundle_dir=bundle_dir, host=host, port=port)
+    """Start the local authoring preview & Character Factory UI server."""
+    httpd = create_server(bundle_dir=bundle_dir, host=host, port=port, projects_root=projects_root)
     bound_host, bound_port = httpd.server_address[:2]
     url = f"http://{bound_host}:{bound_port}/"
-    print(f"Character-Pixel preview server running at {url} (Ctrl+C to stop)")
+    print(f"Character-Pixel Factory UI running at {url} (Ctrl+C to stop)")
     if open_browser:
         threading.Timer(0.25, lambda: webbrowser.open(url)).start()
     try:
