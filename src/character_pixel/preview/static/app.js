@@ -41,6 +41,12 @@
     layerMode: "composite",
     roles: {},
     capabilities: null,
+    skills: [],
+    vfxComponents: [],
+    vfxMode: "composite",
+    vfxDebugOverlay: true,
+    phases: [],
+    selectedPhaseId: null,
     rafId: null,
     lastTs: 0,
     accumSec: 0,
@@ -115,6 +121,9 @@
     if (viewName === "factory") renderFactoryView();
     if (viewName === "export") renderExportView();
     if (viewName === "review") renderFrame();
+    if (viewName === "skills") renderSkillsView();
+    if (viewName === "vfx") renderVfxView();
+    if (viewName === "phases") renderPhasesView();
   }
 
   // ---- Profiles & New Character ----
@@ -279,6 +288,9 @@
         renderCanonicalReview();
         renderFactoryView();
         renderExportView();
+        if (state.view === "skills") renderSkillsView();
+        if (state.view === "vfx") renderVfxView();
+        if (state.view === "phases") renderPhasesView();
       }
     } catch (err) {
       setStatus(`ERR: ${err.message}`, "err");
@@ -579,6 +591,13 @@
     setCap("capOffline", "OFFLINE_BUILD_AVAILABLE", caps.OFFLINE_BUILD_AVAILABLE);
     setCap("capAgent", "AGENT_AUTOMATED_AVAILABLE", caps.AGENT_AUTOMATED_AVAILABLE);
     setCap("capDirect", "DIRECT_AI_EXECUTION_AVAILABLE", caps.DIRECT_AI_EXECUTION_AVAILABLE);
+    const execEl = $("capExecutor");
+    if (execEl) {
+      const connected = Boolean(caps.AI_EXECUTOR_CONNECTED);
+      const label = connected ? "AI_EXECUTOR_CONNECTED" : (caps.executor_status || "WAITING_FOR_EXECUTOR");
+      execEl.textContent = label;
+      execEl.className = `pill ${connected ? "pill-ok" : "pill-warn"}`;
+    }
   }
 
   async function loadRoles() {
@@ -1098,6 +1117,262 @@
     $("actionOutput").textContent = obj ? `${msg}\n${JSON.stringify(obj, null, 2)}` : msg;
   }
 
+  // ---- CP-05: (8) Skills, (9) VFX, (10) Boss Phases ----
+  function safeJsonParse(raw, fallback) {
+    try { return JSON.parse(raw || ""); } catch { return fallback; }
+  }
+
+  async function renderSkillsView() {
+    const p = state.activeProject;
+    if (!$("skillsEmptyBanner")) return;
+    $("skillsEmptyBanner").hidden = Boolean(p);
+    $("skillsWorkspace").hidden = !p;
+    if (!p) return;
+    try {
+      const res = await apiGet(`/api/projects/${encodeURIComponent(state.activeProjectId)}/skills`);
+      state.skills = res.skills || [];
+      $("skillsRevBadge").textContent = `rev: ${res.canonical_rev || "none"}`;
+      $("skillsCountBadge").textContent = `${state.skills.length} skill${state.skills.length === 1 ? "" : "s"}`;
+      const tbody = $("skillsTableBody");
+      tbody.innerHTML = "";
+      if (!state.skills.length) {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td colspan="7" class="empty-note">No skills yet. Propose a skill set or add one below.</td>`;
+        tbody.appendChild(tr);
+        return;
+      }
+      state.skills.forEach((sk, idx) => {
+        const tr = document.createElement("tr");
+        const missing = sk.missing_art !== false;
+        const timing = sk.timing ? `${sk.timing.windup_frames ?? 0}/${sk.timing.active_frames ?? 0}/${sk.timing.recovery_frames ?? 0} @${sk.timing.fps ?? 12}fps` : "—";
+        const markers = Array.isArray(sk.event_markers) ? sk.event_markers.map((m) => `${m.name}@${m.frame}`).join(", ") : "—";
+        tr.innerHTML = `
+          <td class="mono">${idx + 1}</td>
+          <td class="mono"><strong>${escapeHtml(sk.skill_id)}</strong><br /><span class="meta-dim">${escapeHtml(sk.display_name || "")}</span></td>
+          <td class="mono">${escapeHtml(sk.category || "melee")}</td>
+          <td class="mono">${escapeHtml(sk.canonical_rev_hash || sk.revision || "—")}</td>
+          <td><span class="pill pill-${missing ? "warn" : "ok"}">${missing ? "MISSING ART" : "LINKED"}</span></td>
+          <td class="mono">${escapeHtml(timing)}<br /><span class="meta-dim">${escapeHtml(markers)}</span></td>
+        `;
+        const tdAct = document.createElement("td");
+        tdAct.className = "row-actions";
+        const editBtn = document.createElement("button");
+        editBtn.className = "btn btn-cyan btn-xs";
+        editBtn.type = "button";
+        editBtn.textContent = "Edit";
+        editBtn.onclick = () => {
+          $("skId").value = sk.skill_id || "";
+          $("skName").value = sk.display_name || "";
+          $("skCategory").value = sk.category || "melee";
+          $("skChoreo").value = sk.choreography || "";
+          $("skTiming").value = JSON.stringify(sk.timing || {});
+          $("skEvents").value = JSON.stringify(sk.event_markers || []);
+          $("skTelegraph").value = JSON.stringify(sk.telegraph || {});
+          $("skProjectile").value = JSON.stringify(sk.projectile || {});
+        };
+        tdAct.appendChild(editBtn);
+        if (idx > 0) {
+          const upBtn = document.createElement("button");
+          upBtn.className = "btn btn-secondary btn-xs";
+          upBtn.type = "button";
+          upBtn.textContent = "↑";
+          upBtn.onclick = async () => {
+            const order = state.skills.map((s) => s.skill_id);
+            [order[idx - 1], order[idx]] = [order[idx], order[idx - 1]];
+            await apiPost(`/api/projects/${encodeURIComponent(state.activeProjectId)}/skills`, { action: "reorder", order });
+            renderSkillsView();
+          };
+          tdAct.appendChild(upBtn);
+        }
+        const rmBtn = document.createElement("button");
+        rmBtn.className = "btn btn-err btn-xs";
+        rmBtn.type = "button";
+        rmBtn.textContent = "Remove";
+        rmBtn.onclick = async () => {
+          await apiPost(`/api/projects/${encodeURIComponent(state.activeProjectId)}/skills`, { action: "remove", skill_id: sk.skill_id });
+          renderSkillsView();
+        };
+        tdAct.appendChild(rmBtn);
+        tr.appendChild(tdAct);
+        tbody.appendChild(tr);
+      });
+    } catch (err) {
+      $("skillsOutput").textContent = `ERROR: ${err.message}`;
+    }
+  }
+
+  function drawVfxPreviewCanvas() {
+    const canvas = $("vfxPreviewCanvas");
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = "#060418";
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.strokeStyle = "rgba(53,208,242,0.12)";
+    ctx.lineWidth = 1;
+    for (let x = 0; x < w; x += 32) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke(); }
+    for (let y = 0; y < h; y += 32) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); }
+
+    const shape = ($("vfxShape") && $("vfxShape").value) || "circle";
+    const radius = Math.max(8, Math.min(90, Number(($("vfxRadius") && $("vfxRadius").value) || 48)));
+    const ox = 72;
+    const oy = h / 2 + 12;
+    const tx = 240;
+    const ty = h / 2 + 12;
+
+    if (state.vfxDebugOverlay) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(242,183,73,0.9)";
+      ctx.fillStyle = "rgba(242,183,73,0.14)";
+      ctx.setLineDash([5, 4]);
+      ctx.lineWidth = 1.5;
+      if (shape === "circle" || shape === "ring") {
+        ctx.beginPath();
+        ctx.arc(tx, ty, radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else if (shape === "line" || shape === "rect") {
+        ctx.fillRect(ox, oy - radius / 3, tx - ox, radius * 2 / 3);
+        ctx.strokeRect(ox, oy - radius / 3, tx - ox, radius * 2 / 3);
+      } else if (shape === "cone") {
+        ctx.beginPath();
+        ctx.moveTo(ox, oy);
+        ctx.lineTo(tx, oy - radius);
+        ctx.lineTo(tx, oy + radius);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    if (state.vfxMode === "composite" || state.vfxMode === "body_only") {
+      ctx.fillStyle = "#35d0f2";
+      ctx.fillRect(ox - 12, oy - 36, 24, 36);
+      ctx.fillStyle = "#e6b84c";
+      ctx.fillRect(ox - 8, oy - 50, 16, 14);
+    }
+
+    if (state.vfxMode === "composite" || state.vfxMode === "vfx_only") {
+      ctx.save();
+      ctx.strokeStyle = "#e05cff";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(ox + 16, oy - 22);
+      ctx.quadraticCurveTo((ox + tx) / 2, oy - 52, tx, ty - 16);
+      ctx.stroke();
+      ctx.fillStyle = "#e05cff";
+      ctx.beginPath();
+      ctx.arc(tx, ty - 16, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    ctx.fillStyle = "rgba(242,183,73,0.9)";
+    ctx.font = "10px monospace";
+    ctx.fillText("DEBUG GEOMETRY PREVIEW ONLY (NOT AI ART)", 8, 14);
+  }
+
+  async function renderVfxView() {
+    const p = state.activeProject;
+    if (!$("vfxEmptyBanner")) return;
+    $("vfxEmptyBanner").hidden = Boolean(p);
+    $("vfxWorkspace").hidden = !p;
+    if (!p) return;
+    try {
+      const res = await apiGet(`/api/projects/${encodeURIComponent(state.activeProjectId)}/vfx`);
+      state.vfxComponents = res.components || [];
+      $("vfxCountBadge").textContent = `${state.vfxComponents.length} component${state.vfxComponents.length === 1 ? "" : "s"}`;
+      const eng = Boolean(res.BODY_VFX_ENGINE_VALIDATED);
+      const real = Boolean(res.BODY_VFX_REAL_ART_VALIDATED);
+      $("vfxEngineBadge").textContent = `ENGINE: ${eng}`;
+      $("vfxEngineBadge").className = `pill ${eng ? "pill-ok" : "pill-muted"}`;
+      $("vfxRealArtBadge").textContent = `REAL_ART: ${real}`;
+      $("vfxRealArtBadge").className = `pill ${real ? "pill-ok" : "pill-warn"}`;
+
+      const tbody = $("vfxTableBody");
+      tbody.innerHTML = "";
+      if (!state.vfxComponents.length) {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td colspan="5" class="empty-note">No VFX components registered yet.</td>`;
+        tbody.appendChild(tr);
+      } else {
+        state.vfxComponents.forEach((c) => {
+          const tr = document.createElement("tr");
+          tr.innerHTML = `
+            <td class="mono"><strong>${escapeHtml(c.effect_id)}</strong></td>
+            <td class="mono">${escapeHtml(c.kind || "vfx")}</td>
+            <td class="mono">${escapeHtml(c.revision || "rev_001")}</td>
+            <td class="mono">${escapeHtml(c.fps ?? 12)}fps / ${escapeHtml(c.frame_count ?? 4)}f</td>
+          `;
+          const td = document.createElement("td");
+          const rm = document.createElement("button");
+          rm.className = "btn btn-err btn-xs";
+          rm.type = "button";
+          rm.textContent = "Remove";
+          rm.onclick = async () => {
+            await apiPost(`/api/projects/${encodeURIComponent(state.activeProjectId)}/vfx`, { action: "remove", effect_id: c.effect_id });
+            renderVfxView();
+          };
+          td.appendChild(rm);
+          tr.appendChild(td);
+          tbody.appendChild(tr);
+        });
+      }
+      drawVfxPreviewCanvas();
+    } catch (err) {
+      $("vfxOutput").textContent = `ERROR: ${err.message}`;
+    }
+  }
+
+  async function renderPhasesView() {
+    const p = state.activeProject;
+    if (!$("phasesEmptyBanner")) return;
+    $("phasesEmptyBanner").hidden = Boolean(p);
+    $("phasesWorkspace").hidden = !p;
+    if (!p) return;
+    try {
+      const res = await apiGet(`/api/projects/${encodeURIComponent(state.activeProjectId)}/phases`);
+      state.phases = res.phases || [];
+      $("phasesRevBadge").textContent = `rev: ${res.canonical_rev || "none"}`;
+      $("phasesCountBadge").textContent = `${state.phases.length} phase${state.phases.length === 1 ? "" : "s"}`;
+      const list = $("phaseList");
+      list.innerHTML = "";
+      state.phases.forEach((ph) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `state-item${state.selectedPhaseId === ph.phase_id ? " active" : ""}`;
+        btn.innerHTML = `<span class="state-name">${escapeHtml(ph.phase_id)}</span><span class="state-meta">${escapeHtml((ph.active_skill_ids || []).length)} skills</span>`;
+        btn.onclick = () => {
+          state.selectedPhaseId = ph.phase_id;
+          $("phDetId").textContent = ph.phase_id || "—";
+          $("phDetVer").textContent = ph.version || "—";
+          $("phDetRev").textContent = ph.canonical_rev_hash || "—";
+          $("phDetSkills").textContent = (ph.active_skill_ids || []).join(", ") || "none";
+          $("phDetTrans").textContent = `${ph.transition_animation_ref || "none"} / ${ph.transition_vfx_ref || "none"}`;
+          $("phDetApp").textContent = ph.phase_appearance_ref || "none";
+          $("phDetNext").textContent = ph.next_phase_id || "none";
+          $("phId").value = ph.phase_id || "";
+          $("phName").value = ph.display_name || "";
+          $("phSkills").value = (ph.active_skill_ids || []).join(", ");
+          $("phNext").value = ph.next_phase_id || "";
+          $("phTransAnim").value = ph.transition_animation_ref || "";
+          $("phTransVfx").value = ph.transition_vfx_ref || "";
+          $("phAppRef").value = ph.phase_appearance_ref || "";
+          $("phTrigger").value = ph.trigger_hint || "";
+          $("phCompareBox").textContent = JSON.stringify({ phase: ph, project_canonical_rev: res.canonical_rev }, null, 2);
+          renderPhasesView();
+        };
+        list.appendChild(btn);
+      });
+    } catch (err) {
+      $("phasesOutput").textContent = `ERROR: ${err.message}`;
+    }
+  }
+
   // ---- Wire Events ----
   function initEvents() {
     document.querySelectorAll(".nav-tab").forEach((btn) => {
@@ -1352,6 +1627,136 @@
         }
       });
     }
+
+    // ---- CP-05 event wiring ----
+
+    if ($("skillsRefreshBtn")) $("skillsRefreshBtn").addEventListener("click", renderSkillsView);
+    if ($("skProposeBtn")) {
+      $("skProposeBtn").addEventListener("click", async () => {
+        if (!state.activeProjectId) return;
+        try {
+          const res = await apiPost(`/api/projects/${encodeURIComponent(state.activeProjectId)}/skills/propose`, {
+            tier: $("skPropTier").value,
+            role: $("skPropRole").value.trim(),
+            element: $("skPropElement").value.trim(),
+            weapon: $("skPropWeapon").value.trim(),
+          });
+          $("skillsOutput").textContent = JSON.stringify(res, null, 2);
+          renderSkillsView();
+        } catch (err) { $("skillsOutput").textContent = `ERROR: ${err.message}`; }
+      });
+    }
+    ["add", "update"].forEach((act) => {
+      const btn = $(act === "add" ? "skAddBtn" : "skUpdateBtn");
+      if (!btn) return;
+      btn.addEventListener("click", async () => {
+        if (!state.activeProjectId) return;
+        try {
+          const res = await apiPost(`/api/projects/${encodeURIComponent(state.activeProjectId)}/skills`, {
+            action: act,
+            skill: {
+              skill_id: $("skId").value.trim(),
+              display_name: $("skName").value.trim(),
+              category: $("skCategory").value,
+              choreography: $("skChoreo").value.trim(),
+              timing: safeJsonParse($("skTiming").value, {}),
+              event_markers: safeJsonParse($("skEvents").value, []),
+              telegraph: safeJsonParse($("skTelegraph").value, {}),
+              projectile: safeJsonParse($("skProjectile").value, {}),
+            },
+          });
+          $("skillsOutput").textContent = JSON.stringify(res, null, 2);
+          renderSkillsView();
+        } catch (err) { $("skillsOutput").textContent = `ERROR: ${err.message}`; }
+      });
+    });
+
+    if ($("vfxAddBtn")) {
+      $("vfxAddBtn").addEventListener("click", async () => {
+        if (!state.activeProjectId) return;
+        try {
+          const res = await apiPost(`/api/projects/${encodeURIComponent(state.activeProjectId)}/vfx`, {
+            action: "add",
+            component: {
+              effect_id: $("vfxId").value.trim(),
+              kind: $("vfxKind").value,
+              telegraph_shape: $("vfxShape").value,
+              telegraph_radius: Number($("vfxRadius").value || 48),
+              projectile_speed: Number($("vfxSpeed").value || 240),
+              fps: Number($("vfxFps").value || 12),
+            },
+          });
+          $("vfxOutput").textContent = JSON.stringify(res, null, 2);
+          renderVfxView();
+        } catch (err) { $("vfxOutput").textContent = `ERROR: ${err.message}`; }
+      });
+    }
+    document.querySelectorAll("[data-vfx-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.vfxMode = btn.dataset.vfxMode || "composite";
+        document.querySelectorAll("[data-vfx-mode]").forEach((b) => b.classList.toggle("active", b === btn));
+        drawVfxPreviewCanvas();
+      });
+    });
+    if ($("vfxDebugToggle")) {
+      $("vfxDebugToggle").addEventListener("click", (e) => {
+        state.vfxDebugOverlay = !state.vfxDebugOverlay;
+        e.currentTarget.classList.toggle("active", state.vfxDebugOverlay);
+        drawVfxPreviewCanvas();
+      });
+    }
+    if ($("vfxShape")) $("vfxShape").addEventListener("change", drawVfxPreviewCanvas);
+    if ($("vfxRadius")) $("vfxRadius").addEventListener("input", drawVfxPreviewCanvas);
+
+    if ($("phasesRefreshBtn")) $("phasesRefreshBtn").addEventListener("click", renderPhasesView);
+    ["add", "update"].forEach((act) => {
+      const btn = $(act === "add" ? "phAddBtn" : "phUpdateBtn");
+      if (!btn) return;
+      btn.addEventListener("click", async () => {
+        if (!state.activeProjectId) return;
+        try {
+          const skillsList = $("phSkills").value.split(",").map((s) => s.trim()).filter(Boolean);
+          const res = await apiPost(`/api/projects/${encodeURIComponent(state.activeProjectId)}/phases`, {
+            action: act,
+            phase: {
+              phase_id: $("phId").value.trim(),
+              display_name: $("phName").value.trim(),
+              active_skill_ids: skillsList,
+              next_phase_id: $("phNext").value.trim(),
+              transition_animation_ref: $("phTransAnim").value.trim(),
+              transition_vfx_ref: $("phTransVfx").value.trim(),
+              phase_appearance_ref: $("phAppRef").value.trim(),
+              trigger_hint: $("phTrigger").value.trim(),
+            },
+          });
+          $("phasesOutput").textContent = JSON.stringify(res, null, 2);
+          renderPhasesView();
+        } catch (err) { $("phasesOutput").textContent = `ERROR: ${err.message}`; }
+      });
+    });
+    if ($("phPlayTransBtn")) {
+      $("phPlayTransBtn").addEventListener("click", () => {
+        const anim = $("phTransAnim").value.trim() || "awaken";
+        $("phasesOutput").textContent = `Previewing transition animation '${anim}' (switch to Animation Review to scrub frames).`;
+      });
+    }
+    if ($("expUnifiedExportBtn")) {
+      $("expUnifiedExportBtn").addEventListener("click", async () => {
+        if (!state.activeProjectId) {
+          $("expOutput").textContent = "Select a project first to export a unified package.";
+          return;
+        }
+        try {
+          const res = await apiPost(`/api/projects/${encodeURIComponent(state.activeProjectId)}/export/unified`, {
+            allow_overwrite: true,
+          });
+          $("expOutput").textContent = JSON.stringify(res, null, 2);
+        } catch (err) {
+          $("expOutput").textContent = `ERROR: ${err.message}`;
+        }
+      });
+    }
+    // ---- End CP-05 ----
 
     // Animation Review controls
     document.querySelectorAll("[data-bg]").forEach((btn) => {

@@ -56,7 +56,8 @@ def main() -> int:
             with urllib.request.urlopen(f"{base}/", timeout=10) as r:
                 html = r.read().decode("utf-8")
                 assert r.status == 200 and "view-library" in html and "view-batch" in html
-                assert "capabilityBanner" in html and "layerModeGroup" in html and "workerSummary" in html
+                assert "view-skills" in html and "view-vfx" in html and "view-phases" in html
+                assert "capabilityBanner" in html and "capExecutor" in html and "layerModeGroup" in html and "workerSummary" in html
             with urllib.request.urlopen(f"{base}/api/health", timeout=10) as r:
                 health = json.loads(r.read().decode("utf-8"))
                 assert health["status"] == "ok" and health["factory_ui"] is True
@@ -64,6 +65,8 @@ def main() -> int:
                 assert caps["OFFLINE_BUILD_AVAILABLE"] is True
                 assert caps["AGENT_AUTOMATED_AVAILABLE"] is True
                 assert caps["DIRECT_AI_EXECUTION_AVAILABLE"] is False
+                assert caps["AI_EXECUTOR_CONNECTED"] is False
+                assert caps["executor_status"] == "WAITING_FOR_EXECUTOR"
             with urllib.request.urlopen(f"{base}/api/roles", timeout=10) as r:
                 roles_resp = json.loads(r.read().decode("utf-8"))
                 for rk in ("tank_shield", "melee", "ranged_archer", "mage", "floating_support", "boss"):
@@ -126,6 +129,28 @@ def main() -> int:
             )
             assert bimp_ok_code == 200 and bimp_ok["character_id"] == "smoke_hero"
 
+            # CP-05 unified routes: skills/propose -> vfx -> phases -> export/unified
+            sk_code, sk_resp = _post_json(
+                f"{base}/api/projects/smoke_hero/skills/propose",
+                {"tier": "standard", "role": "melee", "element": "neutral", "weapon": "blade"},
+            )
+            assert sk_code == 200 and sk_resp["ok"] is True and len(sk_resp["skills"]) >= 1
+            vfx_code, vfx_resp = _post_json(
+                f"{base}/api/projects/smoke_hero/vfx",
+                {"action": "add", "component": {"effect_id": "smoke_slash", "kind": "vfx"}},
+            )
+            assert vfx_code == 200 and vfx_resp["ok"] is True
+            ph_code, ph_resp = _post_json(
+                f"{base}/api/projects/smoke_hero/phases",
+                {"action": "add", "phase": {"phase_id": "phase_1", "display_name": "Phase 1"}},
+            )
+            assert ph_code == 200 and ph_resp["ok"] is True
+            uexp_code, uexp_resp = _post_json(
+                f"{base}/api/projects/smoke_hero/export/unified",
+                {"allow_overwrite": True},
+            )
+            assert uexp_code == 200 and uexp_resp["ok"] is True
+
             # Security checks: traversal 403 + cross-origin POST 403
             blocked = False
             try:
@@ -147,7 +172,8 @@ def main() -> int:
                         "ok": True,
                         "states": len(man["states"]),
                         "frames": 63,
-                        "factory_ui_views": 7,
+                        "factory_ui_views": 10,
+                        "cp05_skills_vfx_phases_unified_ok": True,
                         "capabilities_banner_ok": True,
                         "roles_ok": True,
                         "worker_status_ok": True,
@@ -166,8 +192,8 @@ def main() -> int:
                 encoding="utf-8",
             )
             print(
-                f"UI_SMOKE_PASS states={len(man['states'])} frames=63 views=7 "
-                f"project=True waiting_for_agent=True batch=True traversal_403=True origin_403=True"
+                f"UI_SMOKE_PASS states={len(man['states'])} frames=63 views=10 "
+                f"project=True waiting_for_agent=True batch=True cp05=True traversal_403=True origin_403=True"
             )
             return 0
         finally:

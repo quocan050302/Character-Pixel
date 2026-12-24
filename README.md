@@ -21,7 +21,10 @@ UI, and Roblox/generic export bundles.
   role presets (`tank_shield`, `melee`, `ranged_archer`, `mage`, `floating_support`, `boss`),
   enhanced visual/temporal QC, body/VFX layer metadata, portable `.zip` project bundles
   (`factory bundle {export,verify,import}` — see [`docs/PROJECT_PORTABILITY.md`](docs/PROJECT_PORTABILITY.md)),
-  and a 7-view local dark-studio UI with capability banner, worker lease/reconcile controls, and layer mode toggle.
+  and a 10-view local dark-studio UI with capability banner (`AI_EXECUTOR_CONNECTED` / `WAITING_FOR_EXECUTOR`), worker lease/reconcile controls, layer mode toggle, Skill Designer (`view-skills`), VFX & Projectile Workspace (`view-vfx`), and Boss Phase Manager (`view-phases`).
+- **CP-05 Unified Skill, VFX, Boss Phase & Export:**
+  `factory skill {propose,add,list,validate}`, `factory vfx {add,list,validate,compose}`,
+  `factory phase {add,list,validate}`, and `factory export-unified` — plus Portable v2 (`2.0.0`) bundles backward-compatible with CP-04 `1.x`.
   `game_integration_ready` is always `false`.
 
 ## Two Modes

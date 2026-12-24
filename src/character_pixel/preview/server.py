@@ -741,20 +741,39 @@ def _get_worker_capabilities() -> dict[str, Any]:
                 res = fn()
                 caps = res.get("capabilities", res) if isinstance(res, dict) else None
                 if isinstance(caps, dict) and "OFFLINE_BUILD_AVAILABLE" in caps:
+                    ai_connected = bool(
+                        caps.get("AI_EXECUTOR_CONNECTED", False)
+                        or (isinstance(res, dict) and res.get("AI_EXECUTOR_CONNECTED", False))
+                    )
+                    proto_valid = bool(
+                        caps.get("WORKER_PROTOCOL_VALIDATED", True)
+                        or (isinstance(res, dict) and res.get("WORKER_PROTOCOL_VALIDATED", True))
+                    )
+                    exec_status = str(
+                        caps.get("executor_status")
+                        or (res.get("executor_status") if isinstance(res, dict) else None)
+                        or ("AI_EXECUTOR_CONNECTED" if ai_connected else "WAITING_FOR_EXECUTOR")
+                    )
                     return {
                         "protocol_version": str(res.get("protocol_version", WORKER_PROTOCOL_VERSION)) if isinstance(res, dict) else WORKER_PROTOCOL_VERSION,
+                        "WORKER_PROTOCOL_VALIDATED": proto_valid,
                         "OFFLINE_BUILD_AVAILABLE": bool(caps.get("OFFLINE_BUILD_AVAILABLE", True)),
                         "AGENT_AUTOMATED_AVAILABLE": bool(caps.get("AGENT_AUTOMATED_AVAILABLE", True)),
                         "DIRECT_AI_EXECUTION_AVAILABLE": bool(caps.get("DIRECT_AI_EXECUTION_AVAILABLE", False)),
+                        "AI_EXECUTOR_CONNECTED": ai_connected,
+                        "executor_status": exec_status,
                         "source": "factory.worker",
                     }
     except Exception:
         pass
     return {
         "protocol_version": WORKER_PROTOCOL_VERSION,
+        "WORKER_PROTOCOL_VALIDATED": True,
         "OFFLINE_BUILD_AVAILABLE": True,
         "AGENT_AUTOMATED_AVAILABLE": True,
         "DIRECT_AI_EXECUTION_AVAILABLE": False,
+        "AI_EXECUTOR_CONNECTED": False,
+        "executor_status": "WAITING_FOR_EXECUTOR",
         "source": "ui_fallback",
     }
 
@@ -2504,6 +2523,587 @@ class PreviewState:
             "source": "ui_fallback",
         }
 
+    # ---- CP-05: Skills, VFX Components, Boss Phases, Unified Export ----
+
+    def _project_root_check(self, cid: str) -> tuple[str, Path]:
+        safe_cid = _validate_safe_id(cid, "character_id")
+        pdir = self._project_dir(safe_cid)
+        if not pdir.is_dir():
+            raise FileNotFoundError(f"Project '{safe_cid}' not found.")
+        return safe_cid, pdir
+
+    def _load_project_canonical_rev(self, pdir: Path) -> str:
+        ident_path = pdir / "identity.json"
+        if ident_path.is_file():
+            try:
+                data = _read_json_file(ident_path)
+                return str(data.get("canonical_rev") or "none")
+            except Exception:
+                return "none"
+        return "none"
+
+    def _skill_set_path(self, pdir: Path) -> Path:
+        return pdir / "skill_set.json"
+
+    def _default_skill_set(self, cid: str, pdir: Path) -> dict[str, Any]:
+        return {
+            "schema_version": "1.0.0",
+            "character_id": cid,
+            "canonical_rev_hash": self._load_project_canonical_rev(pdir),
+            "skills": [],
+        }
+
+    def get_skills(self, cid: str) -> dict[str, Any]:
+        safe_cid, pdir = self._project_root_check(cid)
+        try:
+            from character_pixel.factory import skills as skills_mod  # type: ignore[attr-defined]
+
+            list_fn = getattr(skills_mod, "list_skills", None)
+            if callable(list_fn):
+                res = list_fn(self.projects_root, safe_cid)
+                skills_list = res.get("skills", res) if isinstance(res, dict) else (list(res) if isinstance(res, (list, tuple)) else [])
+                return {
+                    "ok": True,
+                    "character_id": safe_cid,
+                    "canonical_rev": self._load_project_canonical_rev(pdir),
+                    "skills": skills_list,
+                    "source": "factory.skills",
+                }
+        except ImportError:
+            pass
+
+        with self._lock:
+            path = self._skill_set_path(pdir)
+            doc = _read_json_file(path) if path.is_file() else self._default_skill_set(safe_cid, pdir)
+            return {
+                "ok": True,
+                "character_id": safe_cid,
+                "canonical_rev": self._load_project_canonical_rev(pdir),
+                "skill_set": doc,
+                "skills": list(doc.get("skills") or []),
+                "source": "ui_fallback",
+            }
+
+    def propose_skills(self, cid: str, body: dict[str, Any]) -> dict[str, Any]:
+        safe_cid, pdir = self._project_root_check(cid)
+        tier = str(body.get("tier") or "standard").strip().lower()
+        role = str(body.get("role") or "melee").strip().lower()
+        element = str(body.get("element") or "neutral").strip().lower()
+        weapon = str(body.get("weapon") or "blade").strip().lower()
+
+        try:
+            from character_pixel.factory import skills as skills_mod  # type: ignore[attr-defined]
+
+            prop_fn = getattr(skills_mod, "propose_skill_set", None)
+            if callable(prop_fn):
+                with self._lock:
+                    res = prop_fn(self.projects_root, safe_cid, tier=tier, role=role, element=element, weapon=weapon)
+                if isinstance(res, dict):
+                    return {"ok": True, "character_id": safe_cid, "source": "factory.skills", **res}
+                return {"ok": True, "character_id": safe_cid, "skill_set": res, "source": "factory.skills"}
+        except ImportError:
+            pass
+
+        tier_counts = {"standard": 2, "elite": 3, "mini_boss": 4, "boss": 5, "raid_boss": 6}
+        count = tier_counts.get(tier, 2)
+        categories = ["melee", "ranged", "magic", "buff", "support", "area_burst", "summon", "dash", "transformation"]
+        rev_hash = self._load_project_canonical_rev(pdir)
+        proposed: list[dict[str, Any]] = []
+        for idx in range(count):
+            cat = categories[idx % len(categories)]
+            sid = _validate_safe_id(f"{safe_cid}_skill_{idx + 1}", "skill_id")
+            proposed.append(
+                {
+                    "skill_id": sid,
+                    "display_name": f"{element.title()} {cat.replace('_', ' ').title()} {idx + 1}",
+                    "category": cat,
+                    "revision": "rev_001",
+                    "canonical_rev_hash": rev_hash,
+                    "phase_ids": [],
+                    "choreography": f"{role} {weapon} {cat} sequence",
+                    "timing": {"windup_frames": 2, "active_frames": 2, "recovery_frames": 2, "fps": 12},
+                    "event_markers": [{"name": "impact", "frame": 2}],
+                    "telegraph": {"shape": "circle" if cat == "area_burst" else "line", "radius": 48, "range": 96, "debug_preview_only": True},
+                    "projectile": {"enabled": cat in ("ranged", "magic"), "speed": 240, "arc": "straight"},
+                    "vfx_layers": [],
+                    "missing_art": True,
+                }
+            )
+        with self._lock:
+            doc = self._default_skill_set(safe_cid, pdir)
+            doc["skills"] = proposed
+            _atomic_write_json(self._skill_set_path(pdir), doc)
+        return {
+            "ok": True,
+            "character_id": safe_cid,
+            "tier": tier,
+            "role": role,
+            "element": element,
+            "weapon": weapon,
+            "skill_set": doc,
+            "skills": proposed,
+            "source": "ui_fallback",
+        }
+
+    def mutate_skills(self, cid: str, body: dict[str, Any]) -> dict[str, Any]:
+        safe_cid, pdir = self._project_root_check(cid)
+        action = str(body.get("action") or "add").strip().lower()
+        if action not in ("add", "update", "remove", "reorder"):
+            raise ValueError("Skill action must be one of: add, update, remove, reorder.")
+
+        try:
+            from character_pixel.factory import skills as skills_mod  # type: ignore[attr-defined]
+
+            if action == "add" and callable(getattr(skills_mod, "add_skill", None)):
+                skill_data = body.get("skill") if isinstance(body.get("skill"), dict) else body
+                with self._lock:
+                    res = skills_mod.add_skill(self.projects_root, safe_cid, skill_data)
+                return {"ok": True, "character_id": safe_cid, "action": action, "result": res, "source": "factory.skills"}
+            if action == "update" and callable(getattr(skills_mod, "update_skill", None)):
+                sid = _validate_safe_id(str(body.get("skill_id") or (body.get("skill") or {}).get("skill_id") or ""), "skill_id")
+                patch = body.get("skill") if isinstance(body.get("skill"), dict) else body
+                with self._lock:
+                    res = skills_mod.update_skill(self.projects_root, safe_cid, sid, patch)
+                return {"ok": True, "character_id": safe_cid, "action": action, "result": res, "source": "factory.skills"}
+            if action == "remove" and callable(getattr(skills_mod, "remove_skill", None)):
+                sid = _validate_safe_id(str(body.get("skill_id") or ""), "skill_id")
+                with self._lock:
+                    res = skills_mod.remove_skill(self.projects_root, safe_cid, sid)
+                return {"ok": True, "character_id": safe_cid, "action": action, "result": res, "source": "factory.skills"}
+            if action == "reorder":
+                order = body.get("order") or []
+                if not isinstance(order, list):
+                    raise ValueError("reorder requires 'order' list of skill_id strings.")
+                with self._lock:
+                    load_fn = getattr(skills_mod, "load_skill_set", None)
+                    save_fn = getattr(skills_mod, "save_skill_set", None)
+                    path = self._skill_set_path(pdir)
+                    doc = load_fn(self.projects_root, safe_cid) if callable(load_fn) else (_read_json_file(path) if path.is_file() else {})
+                    raw_skills = doc.get("skills")
+                    if isinstance(raw_skills, dict):
+                        reordered_dict: dict[str, Any] = {}
+                        remaining = dict(raw_skills)
+                        for sid in order:
+                            key = str(sid)
+                            if key in remaining:
+                                reordered_dict[key] = remaining.pop(key)
+                        reordered_dict.update(remaining)
+                        doc["skills"] = reordered_dict
+                        doc["order"] = list(reordered_dict.keys())
+                        if callable(save_fn):
+                            save_fn(self.projects_root, safe_cid, doc)
+                        else:
+                            _atomic_write_json(path, doc)
+                        return {
+                            "ok": True,
+                            "character_id": safe_cid,
+                            "action": action,
+                            "order": list(reordered_dict.keys()),
+                            "skills": list(reordered_dict.values()),
+                            "source": "factory.skills",
+                        }
+                    elif isinstance(raw_skills, list):
+                        by_id = {str(s.get("skill_id")): s for s in raw_skills if isinstance(s, dict)}
+                        reordered_list = [by_id.pop(str(sid)) for sid in order if str(sid) in by_id]
+                        reordered_list.extend(by_id.values())
+                        doc["skills"] = reordered_list
+                        if callable(save_fn):
+                            save_fn(self.projects_root, safe_cid, doc)
+                        else:
+                            _atomic_write_json(path, doc)
+                        return {
+                            "ok": True,
+                            "character_id": safe_cid,
+                            "action": action,
+                            "order": [str(s.get("skill_id")) for s in reordered_list],
+                            "skills": reordered_list,
+                            "source": "factory.skills",
+                        }
+                return {"ok": True, "character_id": safe_cid, "action": action, "order": [], "skills": [], "source": "factory.skills"}
+        except ImportError:
+            pass
+
+        with self._lock:
+            path = self._skill_set_path(pdir)
+            doc = _read_json_file(path) if path.is_file() else self._default_skill_set(safe_cid, pdir)
+            raw_skills = doc.get("skills")
+            if isinstance(raw_skills, dict):
+                if action == "reorder":
+                    order = body.get("order") or []
+                    if not isinstance(order, list):
+                        raise ValueError("reorder requires 'order' list of skill_id strings.")
+                    reordered_dict = {}
+                    remaining = dict(raw_skills)
+                    for sid in order:
+                        key = str(sid)
+                        if key in remaining:
+                            reordered_dict[key] = remaining.pop(key)
+                    reordered_dict.update(remaining)
+                    doc["skills"] = reordered_dict
+                    doc["order"] = list(reordered_dict.keys())
+                    _atomic_write_json(path, doc)
+                    return {
+                        "ok": True,
+                        "character_id": safe_cid,
+                        "action": action,
+                        "order": list(reordered_dict.keys()),
+                        "skills": list(reordered_dict.values()),
+                        "source": "ui_fallback",
+                    }
+                items = list(raw_skills.values())
+            else:
+                items = list(raw_skills or [])
+
+            if action == "reorder":
+                order = body.get("order") or []
+                if not isinstance(order, list):
+                    raise ValueError("reorder requires 'order' list of skill_id strings.")
+                by_id = {str(s.get("skill_id")): s for s in items if isinstance(s, dict)}
+                reordered = [by_id.pop(str(sid)) for sid in order if str(sid) in by_id]
+                reordered.extend(by_id.values())
+                doc["skills"] = reordered
+                _atomic_write_json(path, doc)
+                return {"ok": True, "character_id": safe_cid, "action": action, "skills": reordered, "source": "ui_fallback"}
+
+            raw_skill = body.get("skill") if isinstance(body.get("skill"), dict) else body
+            sid = _validate_safe_id(str(body.get("skill_id") or raw_skill.get("skill_id") or ""), "skill_id")
+
+            if action == "remove":
+                new_items = [s for s in items if str(s.get("skill_id")) != sid]
+                if len(new_items) == len(items):
+                    raise FileNotFoundError(f"Skill '{sid}' not found.")
+                doc["skills"] = new_items
+                _atomic_write_json(path, doc)
+                return {"ok": True, "character_id": safe_cid, "action": action, "skills": new_items, "source": "ui_fallback"}
+
+            normalized = {
+                "skill_id": sid,
+                "display_name": str(raw_skill.get("display_name") or sid),
+                "category": str(raw_skill.get("category") or "melee"),
+                "revision": str(raw_skill.get("revision") or "rev_001"),
+                "canonical_rev_hash": str(raw_skill.get("canonical_rev_hash") or self._load_project_canonical_rev(pdir)),
+                "phase_ids": list(raw_skill.get("phase_ids") or []),
+                "choreography": str(raw_skill.get("choreography") or ""),
+                "timing": raw_skill.get("timing") if isinstance(raw_skill.get("timing"), dict) else {"windup_frames": 2, "active_frames": 2, "recovery_frames": 2, "fps": 12},
+                "event_markers": list(raw_skill.get("event_markers") or []),
+                "telegraph": raw_skill.get("telegraph") if isinstance(raw_skill.get("telegraph"), dict) else {"shape": "circle", "radius": 48, "debug_preview_only": True},
+                "projectile": raw_skill.get("projectile") if isinstance(raw_skill.get("projectile"), dict) else {"enabled": False, "speed": 0, "arc": "straight"},
+                "vfx_layers": list(raw_skill.get("vfx_layers") or []),
+                "missing_art": bool(raw_skill.get("missing_art", True)),
+            }
+
+            if action == "add":
+                if any(str(s.get("skill_id")) == sid for s in items):
+                    raise FileExistsError(f"Skill '{sid}' already exists.")
+                items.append(normalized)
+            else:
+                updated = False
+                for i, s in enumerate(items):
+                    if str(s.get("skill_id")) == sid:
+                        merged = dict(s)
+                        merged.update(normalized)
+                        items[i] = merged
+                        updated = True
+                        break
+                if not updated:
+                    raise FileNotFoundError(f"Skill '{sid}' not found.")
+
+            doc["skills"] = items
+            _atomic_write_json(path, doc)
+            return {"ok": True, "character_id": safe_cid, "action": action, "skills": items, "source": "ui_fallback"}
+
+    def _vfx_registry_path(self, pdir: Path) -> Path:
+        return pdir / "component_registry.json"
+
+    def get_vfx_components(self, cid: str) -> dict[str, Any]:
+        safe_cid, pdir = self._project_root_check(cid)
+        try:
+            from character_pixel.factory import vfx_components as vfx_mod  # type: ignore[attr-defined]
+
+            list_fn = getattr(vfx_mod, "list_components", None) or getattr(vfx_mod, "list_vfx_components", None)
+            if callable(list_fn):
+                res = list_fn(self.projects_root, safe_cid)
+                comps = res.get("components", res) if isinstance(res, dict) else (list(res) if isinstance(res, (list, tuple)) else [])
+                return {
+                    "ok": True,
+                    "character_id": safe_cid,
+                    "components": comps,
+                    "BODY_VFX_ENGINE_VALIDATED": bool(res.get("BODY_VFX_ENGINE_VALIDATED", True)) if isinstance(res, dict) else True,
+                    "BODY_VFX_REAL_ART_VALIDATED": bool(res.get("BODY_VFX_REAL_ART_VALIDATED", False)) if isinstance(res, dict) else False,
+                    "source": "factory.vfx_components",
+                }
+        except ImportError:
+            pass
+
+        with self._lock:
+            path = self._vfx_registry_path(pdir)
+            doc = _read_json_file(path) if path.is_file() else {"schema_version": "1.0.0", "character_id": safe_cid, "components": []}
+            return {
+                "ok": True,
+                "character_id": safe_cid,
+                "components": list(doc.get("components") or []),
+                "BODY_VFX_ENGINE_VALIDATED": False,
+                "BODY_VFX_REAL_ART_VALIDATED": False,
+                "source": "ui_fallback",
+            }
+
+    def mutate_vfx_component(self, cid: str, body: dict[str, Any]) -> dict[str, Any]:
+        safe_cid, pdir = self._project_root_check(cid)
+        action = str(body.get("action") or "add").strip().lower()
+        if action not in ("add", "update", "remove"):
+            raise ValueError("VFX action must be one of: add, update, remove.")
+
+        try:
+            from character_pixel.factory import vfx_components as vfx_mod  # type: ignore[attr-defined]
+
+            if action == "add":
+                fn = getattr(vfx_mod, "add_vfx_component", None) or getattr(vfx_mod, "add_component", None)
+                if callable(fn):
+                    with self._lock:
+                        res = fn(self.projects_root, safe_cid, body.get("component") if isinstance(body.get("component"), dict) else body)
+                    return {"ok": True, "character_id": safe_cid, "action": action, "result": res, "source": "factory.vfx_components"}
+            if action == "update":
+                fn = getattr(vfx_mod, "update_vfx_component", None)
+                if callable(fn):
+                    raw = body.get("component") if isinstance(body.get("component"), dict) else body
+                    eid_arg = _validate_safe_id(str(body.get("effect_id") or raw.get("effect_id") or ""), "effect_id")
+                    with self._lock:
+                        res = fn(self.projects_root, safe_cid, eid_arg, raw)
+                    return {"ok": True, "character_id": safe_cid, "action": action, "result": res, "source": "factory.vfx_components"}
+            if action == "remove":
+                fn = getattr(vfx_mod, "remove_vfx_component", None)
+                if callable(fn):
+                    eid_arg = _validate_safe_id(str(body.get("effect_id") or ""), "effect_id")
+                    with self._lock:
+                        res = fn(self.projects_root, safe_cid, eid_arg)
+                    return {"ok": True, "character_id": safe_cid, "action": action, "result": res, "source": "factory.vfx_components"}
+        except ImportError:
+            pass
+
+        raw_comp = body.get("component") if isinstance(body.get("component"), dict) else body
+        eid = _validate_safe_id(str(body.get("effect_id") or raw_comp.get("effect_id") or ""), "effect_id")
+        with self._lock:
+            path = self._vfx_registry_path(pdir)
+            doc = _read_json_file(path) if path.is_file() else {"schema_version": "1.0.0", "character_id": safe_cid, "components": []}
+            items = list(doc.get("components") or [])
+
+            if action == "remove":
+                new_items = [c for c in items if str(c.get("effect_id")) != eid]
+                if len(new_items) == len(items):
+                    raise FileNotFoundError(f"VFX component '{eid}' not found.")
+                doc["components"] = new_items
+                _atomic_write_json(path, doc)
+                return {"ok": True, "character_id": safe_cid, "action": action, "components": new_items, "source": "ui_fallback"}
+
+            kind = str(raw_comp.get("kind") or "vfx").strip().lower()
+            if kind not in ("vfx", "projectile", "trail", "impact", "telegraph"):
+                raise ValueError("VFX kind must be one of: vfx, projectile, trail, impact, telegraph.")
+            entry = {
+                "effect_id": eid,
+                "kind": kind,
+                "revision": str(raw_comp.get("revision") or "rev_001"),
+                "fps": float(raw_comp.get("fps", 12)),
+                "frame_count": int(raw_comp.get("frame_count", 4)),
+                "offset_x": int(raw_comp.get("offset_x", 0)),
+                "offset_y": int(raw_comp.get("offset_y", 0)),
+                "telegraph_shape": str(raw_comp.get("telegraph_shape") or "circle"),
+                "telegraph_radius": max(0.0, float(raw_comp.get("telegraph_radius", 48))),
+                "projectile_speed": max(0.0, float(raw_comp.get("projectile_speed", 240))),
+                "projectile_arc": str(raw_comp.get("projectile_arc") or "straight"),
+                "real_art_validated": False,
+                "debug_preview_only": kind == "telegraph",
+            }
+            if action == "add":
+                if any(str(c.get("effect_id")) == eid for c in items):
+                    raise FileExistsError(f"VFX component '{eid}' already exists.")
+                items.append(entry)
+            else:
+                updated = False
+                for i, c in enumerate(items):
+                    if str(c.get("effect_id")) == eid:
+                        items[i] = entry
+                        updated = True
+                        break
+                if not updated:
+                    raise FileNotFoundError(f"VFX component '{eid}' not found.")
+            doc["components"] = items
+            _atomic_write_json(path, doc)
+            return {"ok": True, "character_id": safe_cid, "action": action, "components": items, "source": "ui_fallback"}
+
+    def _phase_manifest_path(self, pdir: Path) -> Path:
+        return pdir / "phase_manifest.json"
+
+    def get_phases(self, cid: str) -> dict[str, Any]:
+        safe_cid, pdir = self._project_root_check(cid)
+        try:
+            from character_pixel.factory import phases as phases_mod  # type: ignore[attr-defined]
+
+            list_fn = getattr(phases_mod, "list_phases", None)
+            if callable(list_fn):
+                res = list_fn(self.projects_root, safe_cid)
+                plist = res.get("phases", res) if isinstance(res, dict) else (list(res) if isinstance(res, (list, tuple)) else [])
+                return {
+                    "ok": True,
+                    "character_id": safe_cid,
+                    "canonical_rev": self._load_project_canonical_rev(pdir),
+                    "phases": plist,
+                    "source": "factory.phases",
+                }
+        except ImportError:
+            pass
+
+        with self._lock:
+            path = self._phase_manifest_path(pdir)
+            doc = _read_json_file(path) if path.is_file() else {"schema_version": "1.0.0", "character_id": safe_cid, "phases": []}
+            return {
+                "ok": True,
+                "character_id": safe_cid,
+                "canonical_rev": self._load_project_canonical_rev(pdir),
+                "phases": list(doc.get("phases") or []),
+                "source": "ui_fallback",
+            }
+
+    def mutate_phase(self, cid: str, body: dict[str, Any]) -> dict[str, Any]:
+        safe_cid, pdir = self._project_root_check(cid)
+        action = str(body.get("action") or "add").strip().lower()
+        if action not in ("add", "update", "remove"):
+            raise ValueError("Phase action must be one of: add, update, remove.")
+
+        try:
+            from character_pixel.factory import phases as phases_mod  # type: ignore[attr-defined]
+
+            if action == "add" and callable(getattr(phases_mod, "add_phase", None)):
+                with self._lock:
+                    res = phases_mod.add_phase(self.projects_root, safe_cid, body.get("phase") if isinstance(body.get("phase"), dict) else body)
+                return {"ok": True, "character_id": safe_cid, "action": action, "result": res, "source": "factory.phases"}
+            if action == "update" and callable(getattr(phases_mod, "update_phase", None)):
+                raw = body.get("phase") if isinstance(body.get("phase"), dict) else body
+                pid_arg = _validate_safe_id(str(body.get("phase_id") or raw.get("phase_id") or ""), "phase_id")
+                with self._lock:
+                    res = phases_mod.update_phase(self.projects_root, safe_cid, pid_arg, raw)
+                return {"ok": True, "character_id": safe_cid, "action": action, "result": res, "source": "factory.phases"}
+            if action == "remove" and callable(getattr(phases_mod, "remove_phase", None)):
+                pid_arg = _validate_safe_id(str(body.get("phase_id") or ""), "phase_id")
+                with self._lock:
+                    res = phases_mod.remove_phase(self.projects_root, safe_cid, pid_arg)
+                return {"ok": True, "character_id": safe_cid, "action": action, "result": res, "source": "factory.phases"}
+        except ImportError:
+            pass
+
+        raw_phase = body.get("phase") if isinstance(body.get("phase"), dict) else body
+        pid = _validate_safe_id(str(body.get("phase_id") or raw_phase.get("phase_id") or ""), "phase_id")
+        with self._lock:
+            path = self._phase_manifest_path(pdir)
+            doc = _read_json_file(path) if path.is_file() else {"schema_version": "1.0.0", "character_id": safe_cid, "phases": []}
+            items = list(doc.get("phases") or [])
+
+            if action == "remove":
+                new_items = [p for p in items if str(p.get("phase_id")) != pid]
+                if len(new_items) == len(items):
+                    raise FileNotFoundError(f"Phase '{pid}' not found.")
+                doc["phases"] = new_items
+                _atomic_write_json(path, doc)
+                return {"ok": True, "character_id": safe_cid, "action": action, "phases": new_items, "source": "ui_fallback"}
+
+            entry = {
+                "phase_id": pid,
+                "version": str(raw_phase.get("version") or "rev_001"),
+                "display_name": str(raw_phase.get("display_name") or pid),
+                "canonical_rev_hash": str(raw_phase.get("canonical_rev_hash") or self._load_project_canonical_rev(pdir)),
+                "active_skill_ids": list(raw_phase.get("active_skill_ids") or []),
+                "common_skill_ids": list(raw_phase.get("common_skill_ids") or []),
+                "transition_animation_ref": str(raw_phase.get("transition_animation_ref") or ""),
+                "transition_vfx_ref": str(raw_phase.get("transition_vfx_ref") or ""),
+                "phase_appearance_ref": str(raw_phase.get("phase_appearance_ref") or ""),
+                "next_phase_id": str(raw_phase.get("next_phase_id") or ""),
+                "trigger_hint": str(raw_phase.get("trigger_hint") or ""),
+            }
+            if action == "add":
+                if any(str(p.get("phase_id")) == pid for p in items):
+                    raise FileExistsError(f"Phase '{pid}' already exists.")
+                items.append(entry)
+            else:
+                updated = False
+                for i, p in enumerate(items):
+                    if str(p.get("phase_id")) == pid:
+                        items[i] = entry
+                        updated = True
+                        break
+                if not updated:
+                    raise FileNotFoundError(f"Phase '{pid}' not found.")
+            doc["phases"] = items
+            _atomic_write_json(path, doc)
+            return {"ok": True, "character_id": safe_cid, "action": action, "phases": items, "source": "ui_fallback"}
+
+    def export_unified(self, cid: str, body: dict[str, Any]) -> dict[str, Any]:
+        safe_cid, pdir = self._project_root_check(cid)
+        allow_overwrite = bool(body.get("allow_overwrite", body.get("overwrite", False)))
+        out_dir = (self.projects_root / safe_cid / "builds" / "unified_latest").resolve()
+
+        try:
+            from character_pixel.factory import unified_export as uexp_mod  # type: ignore[attr-defined]
+
+            exp_fn = getattr(uexp_mod, "export_unified_package", None)
+            if callable(exp_fn):
+                with self._lock:
+                    res = exp_fn(self.projects_root, safe_cid, out_dir, allow_overwrite=allow_overwrite)
+                if isinstance(res, dict):
+                    payload: dict[str, Any] = {"ok": True, "character_id": safe_cid, "source": "factory.unified_export", **res}
+                    if "manifest" not in payload:
+                        manifest_obj: dict[str, Any] | None = None
+                        m_rel = res.get("manifest_path")
+                        candidates: list[Path] = []
+                        if isinstance(m_rel, str) and m_rel.strip():
+                            p_cand = Path(m_rel)
+                            candidates.append(p_cand if p_cand.is_absolute() else (out_dir / m_rel))
+                        candidates.append(out_dir / "unified_manifest.json")
+                        for cand in candidates:
+                            try:
+                                resolved = cand.resolve()
+                                if _is_within(resolved, out_dir) and resolved.is_file():
+                                    manifest_obj = _read_json_file(resolved)
+                                    break
+                            except Exception:
+                                continue
+                        if manifest_obj is None:
+                            gates = res.get("gates") if isinstance(res.get("gates"), dict) else {}
+                            manifest_obj = {
+                                "game_integration_ready": bool(gates.get("game_integration_ready", res.get("game_integration_ready", False))),
+                                "production_ready": bool(gates.get("production_ready", False)),
+                            }
+                        payload["manifest"] = manifest_obj
+                    return payload
+                return {"ok": True, "character_id": safe_cid, "result": str(res), "source": "factory.unified_export"}
+        except ImportError:
+            pass
+
+        with self._lock:
+            if out_dir.exists() and not allow_overwrite:
+                raise FileExistsError(f"Unified export for '{safe_cid}' already exists (set allow_overwrite=true to replace).")
+            out_dir.mkdir(parents=True, exist_ok=True)
+            skills_doc = _read_json_file(self._skill_set_path(pdir)) if self._skill_set_path(pdir).is_file() else self._default_skill_set(safe_cid, pdir)
+            vfx_doc = _read_json_file(self._vfx_registry_path(pdir)) if self._vfx_registry_path(pdir).is_file() else {"components": []}
+            phases_doc = _read_json_file(self._phase_manifest_path(pdir)) if self._phase_manifest_path(pdir).is_file() else {"phases": []}
+            manifest = {
+                "schema_version": "1.0.0",
+                "character_id": safe_cid,
+                "canonical_rev": self._load_project_canonical_rev(pdir),
+                "skills_count": len(skills_doc.get("skills") or []),
+                "vfx_components_count": len(vfx_doc.get("components") or []),
+                "phases_count": len(phases_doc.get("phases") or []),
+                "game_integration_ready": False,
+                "production_ready": False,
+                "snapshot_mode": "raw_snapshot_only",
+            }
+            _atomic_write_json(out_dir / "unified_manifest.json", manifest)
+            return {
+                "ok": True,
+                "character_id": safe_cid,
+                "out_dir": _to_rel_posix(out_dir, self.projects_root),
+                "manifest": manifest,
+                "source": "ui_fallback",
+            }
+
 
 def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
     class PreviewHandler(BaseHTTPRequestHandler):
@@ -2640,10 +3240,22 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
                 return
 
             m_proj = PROJECT_ROUTE_RE.match(route)
-            if m_proj and not m_proj.group(2):
+            if m_proj:
                 cid = urllib.parse.unquote(m_proj.group(1))
+                sub = (m_proj.group(2) or "").rstrip("/")
                 try:
-                    detail = state.get_project_detail(cid)
+                    if not sub:
+                        self._send_json(HTTPStatus.OK, state.get_project_detail(cid))
+                        return
+                    if sub == "skills":
+                        self._send_json(HTTPStatus.OK, state.get_skills(cid))
+                        return
+                    if sub == "vfx":
+                        self._send_json(HTTPStatus.OK, state.get_vfx_components(cid))
+                        return
+                    if sub == "phases":
+                        self._send_json(HTTPStatus.OK, state.get_phases(cid))
+                        return
                 except PathSecurityError as exc:
                     self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
                     return
@@ -2653,8 +3265,6 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
                 except FileNotFoundError:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Project '{cid}' not found."})
                     return
-                self._send_json(HTTPStatus.OK, detail)
-                return
 
             if route == "/api/batch":
                 self._send_json(HTTPStatus.OK, state.get_batch_status())
@@ -2902,6 +3512,21 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
                         return
                     if sub == "bundle/export":
                         self._send_json(HTTPStatus.OK, state.export_portable_bundle(cid, body))
+                        return
+                    if sub == "skills":
+                        self._send_json(HTTPStatus.OK, state.mutate_skills(cid, body))
+                        return
+                    if sub == "skills/propose":
+                        self._send_json(HTTPStatus.OK, state.propose_skills(cid, body))
+                        return
+                    if sub == "vfx":
+                        self._send_json(HTTPStatus.OK, state.mutate_vfx_component(cid, body))
+                        return
+                    if sub == "phases":
+                        self._send_json(HTTPStatus.OK, state.mutate_phase(cid, body))
+                        return
+                    if sub == "export/unified":
+                        self._send_json(HTTPStatus.OK, state.export_unified(cid, body))
                         return
                 except FileExistsError as exc:
                     self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
