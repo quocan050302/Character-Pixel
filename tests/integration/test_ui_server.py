@@ -540,3 +540,34 @@ def test_cp04_capabilities_roles_worker_reconcile_and_portable_bundle(isolated_u
             json_body={"bundle_zip": ads_b64},
         )
         assert st == 403
+
+        # 8. Unchecksummed extra entry MUST be rejected (400)
+        import hashlib
+        proj_bytes = json.dumps({"character_id": "extra_test"}).encode("utf-8")
+        proj_sha = hashlib.sha256(proj_bytes).hexdigest()
+        extra_buf = io.BytesIO()
+        with zipfile.ZipFile(extra_buf, "w") as zf:
+            zf.writestr("project.json", proj_bytes)
+            zf.writestr("SHA256SUMS.txt", f"{proj_sha}  project.json\n")
+            zf.writestr("sneaky_unlisted.txt", b"unverified")
+        extra_b64 = base64.b64encode(extra_buf.getvalue()).decode("ascii")
+        st, _, _ = _http_request(
+            f"{base_url}/api/projects/bundle/import",
+            method="POST",
+            json_body={"bundle_zip": extra_b64},
+        )
+        assert st == 400
+
+        # 9. Bundle export overwrite=false MUST return 409 Conflict; allow_overwrite=true succeeds
+        st, _, _ = _http_request(
+            f"{base_url}/api/projects/test_archer/bundle/export",
+            method="POST",
+            json_body={"allow_overwrite": False},
+        )
+        assert st == 409
+        st, _, _ = _http_request(
+            f"{base_url}/api/projects/test_archer/bundle/export",
+            method="POST",
+            json_body={"allow_overwrite": True},
+        )
+        assert st == 200

@@ -17,6 +17,7 @@ import json
 import mimetypes
 import os
 import re
+import shutil
 import threading
 import urllib.parse
 import webbrowser
@@ -116,6 +117,7 @@ ALLOWED_ROLES = (
 )
 MAX_BUNDLE_ZIP_BYTES = 50 * 1024 * 1024  # 50 MiB limit for portable zip imports
 MAX_BUNDLE_ENTRY_BYTES = 20 * 1024 * 1024  # 20 MiB per entry
+MAX_BUNDLE_TOTAL_UNCOMPRESSED_BYTES = 100 * 1024 * 1024  # 100 MiB total decompressed limit
 MAX_BUNDLE_ENTRIES = 2000
 BUNDLE_SCHEMA_VERSION = "1.0.0"
 WORKER_PROTOCOL_VERSION = "1.0.0"
@@ -2234,6 +2236,7 @@ class PreviewState:
 
     def export_portable_bundle(self, character_id: str, body: dict[str, Any]) -> dict[str, Any]:
         cid = _validate_safe_id(character_id, "character_id")
+        allow_overwrite = bool(body.get("allow_overwrite", body.get("overwrite", False)))
         with self._lock:
             p_dir = self._project_dir(cid)
             if not (p_dir / "project.json").is_file():
@@ -2245,25 +2248,30 @@ class PreviewState:
             if not _is_within(out_zip, bundles_dir):
                 raise PathSecurityError("Bundle output path escaped bundles root.")
 
-            # Try delegating to factory.portable when present
+            # Delegate to factory.portable when available; fall back ONLY on ImportError.
+            exp_fn = None
             try:
                 from character_pixel.factory import portable as portable_mod  # type: ignore[attr-defined]
 
                 exp_fn = getattr(portable_mod, "export_portable_bundle", None)
-                if callable(exp_fn):
-                    res = exp_fn(self.projects_root, cid, out_zip, allow_overwrite=True)
-                    return {
-                        "ok": True,
-                        "character_id": cid,
-                        "schema_version": BUNDLE_SCHEMA_VERSION,
-                        "bundle_file": f"_bundles/{out_zip.name}",
-                        "sha256": _sha256_file(out_zip),
-                        "size_bytes": out_zip.stat().st_size,
-                        "source": "factory.portable",
-                        "detail": res if isinstance(res, dict) else {"status": "ok"},
-                    }
-            except Exception:
-                pass
+            except ImportError:
+                exp_fn = None
+
+            if callable(exp_fn):
+                res = exp_fn(self.projects_root, cid, out_zip, allow_overwrite=allow_overwrite)
+                return {
+                    "ok": True,
+                    "character_id": cid,
+                    "schema_version": BUNDLE_SCHEMA_VERSION,
+                    "bundle_file": f"_bundles/{out_zip.name}",
+                    "sha256": _sha256_file(out_zip),
+                    "size_bytes": out_zip.stat().st_size,
+                    "source": "factory.portable",
+                    "detail": res if isinstance(res, dict) else {"status": "ok"},
+                }
+
+            if out_zip.exists() and not allow_overwrite:
+                raise FileExistsError(f"Bundle '{out_zip.name}' already exists (set allow_overwrite=true to replace).")
 
             # Standalone deterministic pure-stdlib portable zip fallback
             files: list[tuple[str, bytes]] = []
@@ -2316,8 +2324,13 @@ class PreviewState:
             }
 
     def import_portable_bundle(self, body: dict[str, Any]) -> dict[str, Any]:
-        overwrite = bool(body.get("overwrite", False))
+        overwrite = bool(body.get("allow_overwrite", body.get("overwrite", False)))
+        target_cid_opt = body.get("character_id")
+        if target_cid_opt is not None:
+            target_cid_opt = _validate_safe_id(str(target_cid_opt), "character_id")
+
         zip_bytes: bytes | None = None
+        source_zip_path: Path | None = None
         if body.get("bundle_zip"):
             raw_b64 = str(body["bundle_zip"]).strip()
             if raw_b64.startswith("data:"):
@@ -2338,6 +2351,7 @@ class PreviewState:
             )
             if resolved_zip.stat().st_size > MAX_BUNDLE_ZIP_BYTES:
                 raise ValueError("Portable bundle exceeds maximum allowed size.")
+            source_zip_path = resolved_zip
             zip_bytes = resolved_zip.read_bytes()
         else:
             raise ValueError("Provide either 'bundle_zip' (base64) or 'bundle_path' (relative path).")
@@ -2345,12 +2359,50 @@ class PreviewState:
         if len(zip_bytes) > MAX_BUNDLE_ZIP_BYTES:
             raise ValueError("Portable bundle exceeds maximum allowed size.")
 
+        # Delegate to factory.portable when available; fall back ONLY on ImportError.
+        imp_fn = None
+        try:
+            from character_pixel.factory import portable as portable_mod  # type: ignore[attr-defined]
+
+            imp_fn = getattr(portable_mod, "import_portable_bundle", None)
+        except ImportError:
+            imp_fn = None
+
+        if callable(imp_fn):
+            tmp_bundle_path: Path | None = None
+            try:
+                if source_zip_path is not None:
+                    zip_arg = source_zip_path
+                else:
+                    bundles_dir = (self.projects_root / "_bundles").resolve()
+                    bundles_dir.mkdir(parents=True, exist_ok=True)
+                    tmp_bundle_path = bundles_dir / f".import.{os.getpid()}.{threading.get_ident()}.zip"
+                    _atomic_write_bytes(tmp_bundle_path, zip_bytes)
+                    zip_arg = tmp_bundle_path
+                with self._lock:
+                    res = imp_fn(
+                        zip_arg,
+                        self.projects_root,
+                        character_id=target_cid_opt,
+                        allow_overwrite=overwrite,
+                    )
+                if isinstance(res, dict):
+                    return {"ok": True, "source": "factory.portable", **res}
+                return {"ok": True, "source": "factory.portable", "detail": str(res)}
+            finally:
+                if tmp_bundle_path is not None and tmp_bundle_path.exists():
+                    try:
+                        tmp_bundle_path.unlink()
+                    except OSError:
+                        pass
+
         # Parse & validate all entries fail-closed BEFORE writing anything
         try:
             zf = zipfile.ZipFile(io.BytesIO(zip_bytes), "r")
         except zipfile.BadZipFile as exc:
             raise ValueError(f"Invalid zip bundle: {exc}") from exc
 
+        total_uncompressed = 0
         with zf:
             infos = zf.infolist()
             if len(infos) > MAX_BUNDLE_ENTRIES:
@@ -2373,12 +2425,16 @@ class PreviewState:
                 data = zf.read(info)
                 if len(data) > MAX_BUNDLE_ENTRY_BYTES:
                     raise ValueError(f"Bundle entry too large after decompression: {clean_name}")
+                total_uncompressed += len(data)
+                if total_uncompressed > MAX_BUNDLE_TOTAL_UNCOMPRESSED_BYTES:
+                    raise ValueError("Bundle exceeds maximum total uncompressed size.")
                 entries[clean_name] = data
 
         if "project.json" not in entries or "SHA256SUMS.txt" not in entries:
             raise ValueError("Bundle missing required project.json or SHA256SUMS.txt.")
 
-        # Verify checksums
+        # Verify checksums AND reject any unchecksummed non-meta entries
+        meta_names = frozenset({"bundle_manifest.json", "SHA256SUMS.txt"})
         sums_text = entries["SHA256SUMS.txt"].decode("utf-8")
         expected_hashes: dict[str, str] = {}
         for line in sums_text.splitlines():
@@ -2391,6 +2447,12 @@ class PreviewState:
             digest, rel = parts[0].strip().lower(), _validate_zip_entry_name(parts[1].strip())
             expected_hashes[rel] = digest
 
+        for rel in sorted(entries):
+            if rel in meta_names:
+                continue
+            if rel not in expected_hashes:
+                raise ValueError(f"Unchecksummed entry forbidden in bundle: {rel}")
+
         for rel, digest in expected_hashes.items():
             if rel not in entries:
                 raise ValueError(f"Checksummed file missing from bundle: {rel}")
@@ -2399,7 +2461,7 @@ class PreviewState:
                 raise ValueError(f"Checksum mismatch for {rel}.")
 
         proj_meta = json.loads(entries["project.json"].decode("utf-8"))
-        cid = _validate_safe_id(str(proj_meta.get("character_id", "")), "character_id")
+        cid = target_cid_opt or _validate_safe_id(str(proj_meta.get("character_id", "")), "character_id")
 
         with self._lock:
             self._check_case_collision(cid)
@@ -2407,20 +2469,39 @@ class PreviewState:
             if target_dir.exists() and not overwrite:
                 raise FileExistsError(f"Project '{cid}' already exists (set overwrite=true to replace).")
 
-            target_dir.mkdir(parents=True, exist_ok=True)
-            for rel, data in sorted(entries.items()):
-                if rel in ("bundle_manifest.json", "SHA256SUMS.txt"):
-                    continue
-                dest = (target_dir / rel).resolve()
-                if not _is_within(dest, target_dir):
-                    raise PathSecurityError(f"Extracted entry escaped project directory: {rel}")
-                _atomic_write_bytes(dest, data)
+            # Atomic staging restore: write all files to a sibling staging dir, then swap
+            self.projects_root.mkdir(parents=True, exist_ok=True)
+            stage_dir = self.projects_root / f".stage.{cid}.{os.getpid()}.{threading.get_ident()}"
+            backup_dir = self.projects_root / f".backup.{cid}.{os.getpid()}.{threading.get_ident()}"
+            try:
+                stage_dir.mkdir(parents=True, exist_ok=True)
+                for rel, data in sorted(entries.items()):
+                    if rel in meta_names:
+                        continue
+                    dest = (stage_dir / rel).resolve()
+                    if not _is_within(dest, stage_dir.resolve()):
+                        raise PathSecurityError(f"Extracted entry escaped staging directory: {rel}")
+                    _atomic_write_bytes(dest, data)
+                if target_dir.exists():
+                    os.replace(target_dir, backup_dir)
+                try:
+                    os.replace(stage_dir, target_dir)
+                except Exception:
+                    if backup_dir.exists() and not target_dir.exists():
+                        os.replace(backup_dir, target_dir)
+                    raise
+                if backup_dir.exists():
+                    shutil.rmtree(backup_dir, ignore_errors=True)
+            finally:
+                if stage_dir.exists():
+                    shutil.rmtree(stage_dir, ignore_errors=True)
 
         return {
             "ok": True,
             "character_id": cid,
             "verified_files": len(expected_hashes),
             "overwrite": overwrite,
+            "source": "ui_fallback",
         }
 
 
@@ -2784,6 +2865,9 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
                     if sub == "bundle/export":
                         self._send_json(HTTPStatus.OK, state.export_portable_bundle(cid, body))
                         return
+                except FileExistsError as exc:
+                    self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
+                    return
                 except FileNotFoundError as exc:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
                     return

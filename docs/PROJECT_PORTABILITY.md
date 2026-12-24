@@ -33,4 +33,4 @@ Both CLI (`factory bundle import` / `verify`) and Factory UI (`POST /api/project
 
 ## 4. CI Verification
 
-GitHub Actions (`.github/workflows/ci.yml`) step `[11/11]` verifies portable bundle export -> clean-dir import into a directory **with spaces in the path** -> offline verify/rebuild on both `windows-latest` and `macos-latest`.
+GitHub Actions (`.github/workflows/ci.yml`) step `[11/11]` verifies `factory worker doctor` + portable bundle export -> `verify` -> clean-dir `import` into a directory **with spaces in the path** -> `status` (verify-only; full offline rebuild & decoded-RGBA equality roundtrip is verified in the factory/acceptance test suite) on both `windows-latest` and `macos-latest`.
