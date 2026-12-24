@@ -3,10 +3,10 @@
 ## Current Status
 
 - Branch: `master`
-- Tested payload commit (CP-05 merge: skill/VFX/boss-phase/unified-export/worker core + unified UI/contracts/docs/CI): `610965e`
-- Milestone: `CP05_UNIFIED_SKILL_VFX_BOSS_FACTORY`
-- Test status on payload commit: **146 passed, 2 skipped** (Windows symlink privilege), **0 failed**
-- Sample & E2E verification: **4 characters / 252 core frames / 36 GIFs / 4 contact sheets / real effect-only VFX sheets / boss phase transitions / unified exports / portable v2 bundles** verified through the merged factory engine (`shrine_guard` standard 160x160, `gate_warden` elite 192x192, `obsidian_regent` boss 256x256, `lantern_archer` ranged_archer 160x160)
+- Tested payload commit (CP-05.1 merge: strict two-mode export, safe atomic writes, skill/phase graph hardening, minimal runtime package, UI 422 wiring, docs & CI): `2b153d3`
+- Milestone: `CP05_1_FULL_PRODUCTION_COMPLETION`
+- Test status on payload commit: **156 passed, 2 skipped** (Windows symlink privilege), **0 failed**
+- Sample & E2E verification: **4 characters / 252 core frames / 36 GIFs / 4 contact sheets / 28/28 real live AI sheets / 12/12 required canonical skills / Boss Phase 2 appearance+transition / strict production exports / minimal runtime packages / portable v2 bundles** verified under gitignored `outputs/CHARACTER-PIXEL-05.1/`
 - `PRODUCTION_GAME_INTEGRATION_APPROVED=false`
 - `GAME_INTEGRATION_APPROVED=false`
 - Owner visual acceptance: **PENDING** (`owner_approved=false`, `visual_reviewer_pass=false`)
@@ -105,4 +105,12 @@ character-pixel factory bundle export <id> --projects-root projects -o <id>_v2.z
 character-pixel factory bundle verify <id>_v2.zip
 ```
 
-See `docs/CP05_WORKER_EXECUTION_CONTRACT.md`, `docs/CP05_SKILL_CONTRACT.md`, `docs/CP05_VFX_COMPONENT_CONTRACT.md`, `docs/CP05_BOSS_PHASE_CONTRACT.md`, and `docs/CP05_UNIFIED_EXPORT_CONTRACT.md` for full CP-05 contracts. Gates remain closed (`GAME_INTEGRATION_APPROVED=false`, `PRODUCTION_GAME_INTEGRATION_APPROVED=false`, `owner_visual_acceptance=PENDING`, `windows_studio_ci=WINDOWS_STUDIO_NOT_RUN`).
+See `docs/EXPORT_SCHEMA.md`, `docs/APL_IMPORT_CONTRACT.md`, `docs/CP05_WORKER_EXECUTION_CONTRACT.md`, `docs/CP05_SKILL_CONTRACT.md`, `docs/CP05_VFX_COMPONENT_CONTRACT.md`, `docs/CP05_BOSS_PHASE_CONTRACT.md`, and `docs/CP05_UNIFIED_EXPORT_CONTRACT.md` for full CP-05/CP-05.1 contracts. Gates remain closed (`GAME_INTEGRATION_APPROVED=false`, `PRODUCTION_GAME_INTEGRATION_APPROVED=false`, `owner_visual_acceptance=PENDING`, `windows_studio_ci=WINDOWS_STUDIO_NOT_RUN`).
+
+## CP-05.1 Commands (strict two-mode export & minimal runtime package)
+
+```bash
+character-pixel factory export-unified <id> --projects-root projects -o outputs/<id>_unified --mode preview
+character-pixel factory export-unified <id> --projects-root projects -o outputs/<id>_unified_prod --mode production
+character-pixel factory export-runtime <id> --projects-root projects -o outputs/<id>_runtime --mode production
+```

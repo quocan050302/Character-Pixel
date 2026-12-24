@@ -1,9 +1,9 @@
 {
   "project": "Character-Pixel",
   "branch": "master",
-  "tested_payload_commit": "610965e",
-  "note": "tested_payload_commit records the merged and E2E-verified payload commit before this handoff docs update (148 tests: 146 passed, 2 skipped); it does not self-hash the commit containing this file.",
-  "milestone": "CP05_UNIFIED_SKILL_VFX_BOSS_FACTORY",
+  "tested_payload_commit": "2b153d3",
+  "note": "tested_payload_commit records the merged and verified payload commit before this handoff docs update (158 tests: 156 passed, 2 skipped, 0 failed); it does not self-hash the commit containing this file.",
+  "milestone": "CP05_1_FULL_PRODUCTION_COMPLETION",
   "sample_asset": {
     "id": "gate_warden",
     "tier": "elite",
