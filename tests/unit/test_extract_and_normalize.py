@@ -259,3 +259,89 @@ def test_normalize_foot_baseline_alignment_and_empty_frame_rejection() -> None:
     empty = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
     with pytest.raises(NormalizationError, match="empty transparent frame"):
         normalize_character_states({"idle": [empty]})
+
+
+def test_normalize_explicit_body_box_airborne_offset_and_no_vfx_drift() -> None:
+    """Explicit body_box isolates body from asymmetric VFX, keeps center anchored, and honors airborne offset."""
+    # Draw body on the left (x=20..70, y=30..110, cx=45) and asymmetric VFX right side (x=75..130) that fits inside cell margin
+    arr = np.zeros((140, 160, 4), dtype=np.uint8)
+    arr[30:110, 20:70] = (90, 60, 140, 255)   # body 50x80, center x=45, bottom y=110
+    arr[40:80, 75:130] = (240, 120, 255, 255)  # detached VFX right side (max right offset 85px <= 92px margin)
+    frame = Image.fromarray(arr, mode="RGBA")
+
+    # Idle reference with same body width=50
+    idle_arr = np.zeros((140, 160, 4), dtype=np.uint8)
+    idle_arr[30:110, 55:105] = (90, 60, 140, 255)
+    idle_frame = Image.fromarray(idle_arr, mode="RGBA")
+
+    res = normalize_character_states(
+        {"idle": [idle_frame], "ultimate": [frame]},
+        cell_size=(192, 192),
+        pivot=(96, 184),
+        reference_state="idle",
+        target_body_width=50,
+        frame_overrides={
+            "ultimate": {
+                0: {
+                    "body_box": [20, 30, 70, 110],
+                    "anchor_offset": [0, -12],
+                    "airborne": True,
+                }
+            }
+        },
+        safe_margin=4,
+    )
+    ult_qc = res.qc_by_state["ultimate"]["frames"][0]
+    assert ult_qc["body_box_source"] == "explicit"
+    assert ult_qc["airborne"] is True
+    assert ult_qc["expected_bottom_y"] == 172
+    assert ult_qc["foot_baseline_drift_px"] == 0
+    assert ult_qc["anchor_clamped"] is False
+    assert abs(ult_qc["body_drift_px"]) <= 1.0
+    assert ult_qc["vfx_extents_px"]["right"] > 0
+    assert res.qc_by_state["ultimate"]["airborne_frames"] == [0]
+
+    # When asymmetric VFX overflows the safe margin, anchor_clamped MUST honestly flag the drift!
+    big_arr = np.zeros((140, 200, 4), dtype=np.uint8)
+    big_arr[30:110, 20:70] = (90, 60, 140, 255)
+    big_arr[40:80, 75:175] = (240, 120, 255, 255)
+    res_clamp = normalize_character_states(
+        {"idle": [idle_frame], "ultimate": [Image.fromarray(big_arr, mode="RGBA")]},
+        cell_size=(192, 192),
+        pivot=(96, 184),
+        reference_state="idle",
+        target_body_width=50,
+        frame_overrides={"ultimate": {0: {"body_box": [20, 30, 70, 110]}}},
+        safe_margin=4,
+    )
+    assert res_clamp.qc_by_state["ultimate"]["frames"][0]["anchor_clamped"] is True
+    assert res_clamp.qc_by_state["ultimate"]["qc_status"] != "PASS"
+
+
+def test_normalize_refuses_misleading_pass_on_clamp_and_vfx() -> None:
+    """Clamped VFX-heavy state must NOT emit misleading PASS status."""
+    # Idle body width=100, height=100
+    idle = make_sprite_cell(cell_w=200, cell_h=200, body_w=100, body_h=100, true_alpha=True)
+    # Ultimate body width=100 plus giant detached VFX forcing clamp inside 192x192 cell
+    ult = make_sprite_cell(
+        cell_w=320,
+        cell_h=260,
+        body_w=100,
+        body_h=100,
+        vfx_color=(50, 220, 255),
+        true_alpha=True,
+    )
+    res = normalize_character_states(
+        {"idle": [idle], "ultimate": [ult]},
+        cell_size=(192, 192),
+        pivot=(96, 184),
+        reference_state="idle",
+        target_body_width=160,
+        frame_scale_modes={"ultimate": "per_frame_body"},
+        safe_margin=4,
+    )
+    assert res.qc_by_state["ultimate"]["scale_clamped"] is True
+    assert res.qc_by_state["ultimate"]["vfx_separation_required"] is True
+    assert res.qc_by_state["ultimate"]["qc_status"] != "PASS"
+    assert res.summary["normalization_qc_status"] != "PASS"
+    assert res.summary["misleading_pass_prevented"] is True

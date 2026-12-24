@@ -1,0 +1,57 @@
+{
+  "profile_id": "authoring_highres",
+  "profile_version": "1.0.0",
+  "description": "Immutable high-resolution authoring master profile (160/192/256 cells). Never silently resampled.",
+  "immutable_authoring": true,
+  "runtime_contract_status": "AUTHORING_MASTER",
+  "max_atlas_size": [1024, 1024],
+  "min_gutter_px": 1,
+  "allowed_cell_sizes": [160, 192, 256],
+  "tier_cell_sizes": {
+    "standard": [160],
+    "elite": [192],
+    "boss": [256]
+  },
+  "allow_silent_resample": false,
+  "allow_silent_pad": false,
+  "allow_silent_event_clamp": false,
+  "allow_alias_fallback": false,
+  "allow_fake_legacy_alias": false,
+  "row_order": [
+    "idle",
+    "run",
+    "attack",
+    "cast",
+    "ultimate",
+    "hit",
+    "defeat",
+    "victory",
+    "awaken"
+  ],
+  "allowed_events": [
+    "hit",
+    "charge",
+    "impact",
+    "cast",
+    "release",
+    "spawn",
+    "vfx",
+    "sfx",
+    "footstep",
+    "ko",
+    "recover",
+    "awaken"
+  ],
+  "states": {
+    "idle": { "frames": 6, "fps": 8, "loop": true, "hold": false },
+    "run": { "frames": 6, "fps": 10, "loop": true, "hold": false },
+    "attack": { "frames": 6, "fps": 12, "loop": false, "hold": false },
+    "cast": { "frames": 8, "fps": 12, "loop": false, "hold": false },
+    "ultimate": { "frames": 10, "fps": 12, "loop": false, "hold": false },
+    "hit": { "frames": 3, "fps": 12, "loop": false, "hold": false },
+    "defeat": { "frames": 6, "fps": 10, "loop": false, "hold": true },
+    "victory": { "frames": 6, "fps": 8, "loop": true, "hold": false },
+    "awaken": { "frames": 12, "fps": 8, "loop": false, "hold": false }
+  },
+  "require_exact_frame_counts": false
+}

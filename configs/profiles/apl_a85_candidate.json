@@ -1,0 +1,68 @@
+{
+  "profile_id": "apl_a85_candidate",
+  "profile_version": "1.0.0",
+  "description": "Candidate role-based target profile (standard 48, elite 64/80 candidates, boss 160). Blocked on legacy runtimes lacking native role states; never fake-aliased into 9-row catalog.",
+  "immutable_authoring": false,
+  "runtime_contract_status": "BLOCKED_RUNTIME_CONTRACT",
+  "blocked_reason": "Legacy 9-row runtime lacks native role states (telegraph, shield, attack1/attack2, phase/enrage) and multi-enemy pool contract.",
+  "max_atlas_size": [1024, 1024],
+  "min_gutter_px": 1,
+  "allowed_cell_sizes": [48, 64, 80, 160],
+  "tier_cell_sizes": {
+    "standard": [48],
+    "elite": [64, 80],
+    "boss": [160]
+  },
+  "hero_reference_cell_px": 64,
+  "allow_silent_resample": false,
+  "allow_silent_pad": false,
+  "allow_silent_event_clamp": false,
+  "allow_alias_fallback": false,
+  "allow_fake_legacy_alias": false,
+  "row_order": [
+    "idle",
+    "move",
+    "telegraph",
+    "attack1",
+    "attack2",
+    "skill",
+    "shield",
+    "hit",
+    "phase",
+    "enrage",
+    "defeat"
+  ],
+  "allowed_events": [
+    "hit",
+    "charge",
+    "impact",
+    "cast",
+    "release",
+    "spawn",
+    "vfx",
+    "sfx",
+    "footstep",
+    "ko",
+    "recover",
+    "awaken"
+  ],
+  "tier_role_states": {
+    "standard": ["idle", "move", "telegraph", "attack1", "hit", "defeat"],
+    "elite": ["idle", "move", "telegraph", "attack1", "skill", "shield", "hit", "defeat"],
+    "boss": ["idle", "move", "telegraph", "attack1", "attack2", "skill", "shield", "hit", "phase", "enrage", "defeat"]
+  },
+  "states": {
+    "idle": { "fps": 8, "loop": true, "hold": false },
+    "move": { "fps": 10, "loop": true, "hold": false },
+    "telegraph": { "fps": 10, "loop": false, "hold": false },
+    "attack1": { "fps": 12, "loop": false, "hold": false },
+    "attack2": { "fps": 12, "loop": false, "hold": false },
+    "skill": { "fps": 12, "loop": false, "hold": false },
+    "shield": { "fps": 8, "loop": true, "hold": false },
+    "hit": { "fps": 12, "loop": false, "hold": false },
+    "phase": { "fps": 10, "loop": false, "hold": false },
+    "enrage": { "fps": 10, "loop": false, "hold": false },
+    "defeat": { "fps": 10, "loop": false, "hold": true }
+  },
+  "require_exact_frame_counts": false
+}

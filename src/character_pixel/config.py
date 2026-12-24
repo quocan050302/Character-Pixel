@@ -22,6 +22,31 @@ SNAKE_CASE_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 HEX_COLOR_RE = re.compile(r"^#?([0-9A-Fa-f]{6})$")
 RELATIVE_POSIX_RE = re.compile(r"^(?!/)(?!.*\\)(?![A-Za-z]:)(?!.*\.\./).*$")
 VALID_TIERS: tuple[str, ...] = ("standard", "elite", "boss")
+VALID_FRAME_SCALE_MODES: tuple[str, ...] = ("state", "per_frame_body")
+KNOWN_ACTION_EVENTS: frozenset[str] = frozenset(
+    {
+        "hit",
+        "charge",
+        "impact",
+        "cast",
+        "release",
+        "spawn",
+        "vfx",
+        "sfx",
+        "footstep",
+        "ko",
+        "recover",
+        "awaken",
+    }
+)
+IDENTITY_FIELD_NAMES: tuple[str, ...] = (
+    "character_id",
+    "content_id",
+    "ast_art_id",
+    "sprite_key",
+    "entity_id",
+    "filename_stem",
+)
 
 POC03_STATES: tuple[str, ...] = ("idle", "attack", "hit", "defeat")
 
@@ -112,6 +137,25 @@ CANONICAL_STATE_DEFAULTS: dict[str, dict[str, Any]] = {
 
 class ConfigError(ValueError):
     """Raised when build configuration or path containment fails validation."""
+
+
+def parse_json_strict(raw_text: str) -> tuple[Any, list[str]]:
+    """Parse JSON while rejecting NaN/Infinity constants and reporting duplicate object keys."""
+    duplicates: list[str] = []
+
+    def _hook(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k, v in pairs:
+            if k in out:
+                duplicates.append(k)
+            out[k] = v
+        return out
+
+    def _reject_constant(token: str) -> Any:
+        raise ValueError(f"Non-standard JSON constant forbidden: {token}")
+
+    data = json.loads(raw_text, object_pairs_hook=_hook, parse_constant=_reject_constant)
+    return data, duplicates
 
 
 def is_valid_snake_case(value: str) -> bool:
@@ -235,8 +279,10 @@ def find_repo_root(start: Path | None = None) -> Path:
     candidates: list[Path] = []
     if start is not None:
         candidates.append(start.resolve())
-    candidates.append(Path.cwd().resolve())
+    # Prefer the installed package location before cwd so bundled configs/profiles/
+    # and schemas/ remain resolvable when invoked from another directory or checkout.
     candidates.append(Path(__file__).resolve().parent)
+    candidates.append(Path.cwd().resolve())
 
     for origin in candidates:
         current = origin if origin.is_dir() else origin.parent
@@ -264,6 +310,10 @@ class StateConfig:
     row_splits: list[int] | None = None
     col_splits: list[int] | None = None
     scale_override: float | None = None
+    frame_scale_mode: str = "state"
+    frame_overrides: dict[int, dict[str, Any]] = field(default_factory=dict)
+    vfx_separation_required: bool = False
+    vfx_note: str | None = None
     is_alias: bool = False
     alias_of: str | None = None
 
@@ -286,6 +336,14 @@ class StateConfig:
             out["col_splits"] = list(self.col_splits)
         if self.scale_override is not None:
             out["scale_override"] = self.scale_override
+        if self.frame_scale_mode != "state":
+            out["frame_scale_mode"] = self.frame_scale_mode
+        if self.frame_overrides:
+            out["frame_overrides"] = {str(k): dict(v) for k, v in sorted(self.frame_overrides.items())}
+        if self.vfx_separation_required:
+            out["vfx_separation_required"] = True
+        if self.vfx_note is not None:
+            out["vfx_note"] = self.vfx_note
         if self.is_alias:
             out["is_alias"] = True
         if self.alias_of is not None:
@@ -322,9 +380,22 @@ class BuildConfig:
     states: list[StateConfig] = field(default_factory=list)
     base_dir: Path = field(default_factory=Path.cwd)
     config_path: Path | None = None
+    profile: str | None = None
+    manifest_schema_version: str = "1.0.0"
+    owner_approved: bool = False
+    identity: dict[str, str] = field(default_factory=dict)
+    max_body_scale_drift_pct: float = 8.0
+    max_body_drift_px: float = 2.0
+    max_foot_drift_px: int = 1
 
 
-def _normalize_events(raw_events: Any, state_name: str, expected_frames: int) -> list[dict[str, Any]]:
+def _normalize_events(
+    raw_events: Any,
+    state_name: str,
+    expected_frames: int,
+    *,
+    allowed_events: frozenset[str] | None = KNOWN_ACTION_EVENTS,
+) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
     if raw_events is None:
         return events
@@ -335,18 +406,74 @@ def _normalize_events(raw_events: Any, state_name: str, expected_frames: int) ->
         for item in raw_events:
             if not isinstance(item, dict) or "name" not in item or "frame" not in item:
                 raise ConfigError(f"State '{state_name}' has malformed event entry: {item!r}")
+            if isinstance(item["frame"], bool) or not isinstance(item["frame"], int):
+                raise ConfigError(f"State '{state_name}' event frame must be int, got {item['frame']!r}")
             events.append({"name": str(item["name"]), "frame": int(item["frame"])})
     else:
         raise ConfigError(f"State '{state_name}' events must be list or dict, got {type(raw_events).__name__}")
 
+    seen_pairs: set[tuple[str, int]] = set()
     for ev in events:
         if not is_valid_snake_case(ev["name"]):
             raise ConfigError(f"State '{state_name}' event name must be ASCII snake_case: {ev['name']!r}")
+        if allowed_events is not None and ev["name"] not in allowed_events:
+            raise ConfigError(
+                f"State '{state_name}' contains unknown action event {ev['name']!r}; "
+                f"allowed: {', '.join(sorted(allowed_events))}"
+            )
         if ev["frame"] < 0 or ev["frame"] >= expected_frames:
             raise ConfigError(
                 f"State '{state_name}' event '{ev['name']}' frame {ev['frame']} out of range [0, {expected_frames - 1}]"
             )
+        pair = (ev["name"], ev["frame"])
+        if pair in seen_pairs:
+            raise ConfigError(f"State '{state_name}' has duplicate event {pair}")
+        seen_pairs.add(pair)
     return events
+
+
+def _parse_frame_overrides(raw_overrides: Any, state_name: str, expected_frames: int) -> dict[int, dict[str, Any]]:
+    if raw_overrides is None:
+        return {}
+    if not isinstance(raw_overrides, dict):
+        raise ConfigError(f"State '{state_name}' frame_overrides must be a mapping")
+    parsed: dict[int, dict[str, Any]] = {}
+    for k, val in raw_overrides.items():
+        try:
+            idx = int(k)
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(f"State '{state_name}' invalid frame_override index: {k!r}") from exc
+        if idx < 0 or idx >= expected_frames:
+            raise ConfigError(
+                f"State '{state_name}' frame_override index {idx} out of [0, {expected_frames - 1}]"
+            )
+        if not isinstance(val, dict):
+            raise ConfigError(f"State '{state_name}' frame_override[{idx}] must be an object")
+        clean: dict[str, Any] = {}
+        if "body_box" in val and val["body_box"] is not None:
+            bb = val["body_box"]
+            if not (isinstance(bb, (list, tuple)) and len(bb) == 4):
+                raise ConfigError(f"State '{state_name}' frame_override[{idx}].body_box must be [x0,y0,x1,y1]")
+            x0, y0, x1, y1 = (int(v) for v in bb)
+            if x0 < 0 or y0 < 0 or x1 <= x0 or y1 <= y0:
+                raise ConfigError(f"State '{state_name}' frame_override[{idx}].body_box invalid: {bb!r}")
+            clean["body_box"] = [x0, y0, x1, y1]
+        if "anchor_offset" in val and val["anchor_offset"] is not None:
+            ao = val["anchor_offset"]
+            if not (isinstance(ao, (list, tuple)) and len(ao) == 2):
+                raise ConfigError(f"State '{state_name}' frame_override[{idx}].anchor_offset must be [dx,dy]")
+            clean["anchor_offset"] = [int(ao[0]), int(ao[1])]
+        if "airborne" in val:
+            if not isinstance(val["airborne"], bool):
+                raise ConfigError(f"State '{state_name}' frame_override[{idx}].airborne must be boolean")
+            clean["airborne"] = val["airborne"]
+        if "scale_override" in val and val["scale_override"] is not None:
+            so = float(val["scale_override"])
+            if so <= 0:
+                raise ConfigError(f"State '{state_name}' frame_override[{idx}].scale_override must be > 0")
+            clean["scale_override"] = so
+        parsed[idx] = clean
+    return parsed
 
 
 def load_build_config(
@@ -360,9 +487,11 @@ def load_build_config(
         raise ConfigError(f"Build config file not found: {cfg_path.name}")
 
     try:
-        raw = json.loads(cfg_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
+        raw, dup_keys = parse_json_strict(cfg_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, ValueError) as exc:
         raise ConfigError(f"Invalid JSON in {cfg_path.name}: {exc}") from exc
+    if dup_keys:
+        raise ConfigError(f"Duplicate JSON key(s) in {cfg_path.name}: {', '.join(dup_keys)}")
 
     if not isinstance(raw, dict):
         raise ConfigError("Build config root must be a JSON object")
@@ -461,13 +590,19 @@ def load_build_config(
     ordered_names.extend(sorted(s for s in raw_states if s not in CANONICAL_STATE_ORDER))
 
     seen_states: set[str] = set()
+    seen_states_lower: dict[str, str] = {}
     states: list[StateConfig] = []
     for state_name in ordered_names:
         if not is_valid_snake_case(state_name):
             raise ConfigError(f"State name must be ASCII snake_case, got: {state_name!r}")
         if state_name in seen_states:
             raise ConfigError(f"Duplicate state name: {state_name!r}")
+        if state_name.lower() in seen_states_lower:
+            raise ConfigError(
+                f"Case collision between state names {seen_states_lower[state_name.lower()]!r} and {state_name!r}"
+            )
         seen_states.add(state_name)
+        seen_states_lower[state_name.lower()] = state_name
 
         entry = raw_states[state_name]
         if not isinstance(entry, dict):
@@ -509,6 +644,15 @@ def load_build_config(
         row_splits = [int(v) for v in entry["row_splits"]] if entry.get("row_splits") is not None else None
         col_splits = [int(v) for v in entry["col_splits"]] if entry.get("col_splits") is not None else None
         scale_override = float(entry["scale_override"]) if entry.get("scale_override") is not None else None
+        frame_scale_mode = str(entry.get("frame_scale_mode", "state"))
+        if frame_scale_mode not in VALID_FRAME_SCALE_MODES:
+            raise ConfigError(
+                f"State '{state_name}' invalid frame_scale_mode {frame_scale_mode!r}; "
+                f"expected one of {VALID_FRAME_SCALE_MODES}"
+            )
+        frame_overrides = _parse_frame_overrides(entry.get("frame_overrides"), state_name, expected_frames)
+        vfx_separation_required = bool(entry.get("vfx_separation_required", False))
+        vfx_note = str(entry["vfx_note"]) if entry.get("vfx_note") is not None else None
         is_alias = bool(entry.get("is_alias", False))
         alias_of = entry.get("alias_of")
         if alias_of is not None and not is_valid_snake_case(str(alias_of)):
@@ -530,6 +674,10 @@ def load_build_config(
                 row_splits=row_splits,
                 col_splits=col_splits,
                 scale_override=scale_override,
+                frame_scale_mode=frame_scale_mode,
+                frame_overrides=frame_overrides,
+                vfx_separation_required=vfx_separation_required,
+                vfx_note=vfx_note,
                 is_alias=is_alias,
                 alias_of=str(alias_of) if alias_of is not None else None,
             )
@@ -541,6 +689,18 @@ def load_build_config(
     )
     if not isinstance(license_info, (str, dict)):
         raise ConfigError("'license' must be a string or object")
+
+    raw_identity = data.get("identity", {})
+    identity: dict[str, str] = {}
+    if raw_identity is not None:
+        if not isinstance(raw_identity, dict):
+            raise ConfigError("'identity' must be a JSON object")
+        for k, v in raw_identity.items():
+            if k not in IDENTITY_FIELD_NAMES:
+                raise ConfigError(f"Unknown identity field: {k!r}; expected one of {IDENTITY_FIELD_NAMES}")
+            if not isinstance(v, str) or not v.strip():
+                raise ConfigError(f"identity.{k} must be a non-empty string")
+            identity[str(k)] = str(v)
 
     return BuildConfig(
         id=str(char_id),
@@ -565,4 +725,11 @@ def load_build_config(
         states=states,
         base_dir=base_dir,
         config_path=cfg_path,
+        profile=str(data["profile"]) if data.get("profile") is not None else None,
+        manifest_schema_version=str(data.get("manifest_schema_version", "1.0.0")),
+        owner_approved=bool(data.get("owner_approved", False)),
+        identity=identity,
+        max_body_scale_drift_pct=float(data.get("max_body_scale_drift_pct", 8.0)),
+        max_body_drift_px=float(data.get("max_body_drift_px", 2.0)),
+        max_foot_drift_px=int(data.get("max_foot_drift_px", 1)),
     )

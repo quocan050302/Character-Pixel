@@ -240,3 +240,164 @@ def test_validate_catches_sha_mismatch_overlap_duplicates_timestamps_and_abs_pat
     # Restore clean manifest and re-verify
     manifest_path.write_text(json.dumps(clean_manifest, indent=2, sort_keys=True), encoding="utf-8")
     assert validate_bundle(tmp_path).ok is True
+
+
+def test_validate_hardened_events_page_order_case_gutter_json_and_gates(tmp_path: Path) -> None:
+    """Hardened validator catches unknown/dup events, unordered pages, NaN JSON, case collisions, gutter, and keeps gates fail-closed."""
+    frames = {"idle": [_make_normalized_frame(1), _make_normalized_frame(2)]}
+    meta = {"idle": {"fps": 8, "loop": True, "hold": False, "events": []}}
+    pack_atlas(
+        character_id="gate_test",
+        state_frames=frames,
+        state_meta=meta,
+        tier="standard",
+        cell=(192, 192),
+        pivot=(96, 184),
+        source_lineage={"origin": "local_import", "inputs": []},
+        license_info={"code": "MIT", "assets": "OWNER-RIGHTS-RESERVED"},
+        output_dir=tmp_path,
+    )
+    manifest_path = tmp_path / "manifest.json"
+    clean_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    # Decoupled fail-closed gates even when technically valid
+    res_clean = validate_bundle(tmp_path)
+    assert res_clean.ok is True
+    assert res_clean.gates["technical_export_valid"] is True
+    assert res_clean.gates["contract_compatible"] is False
+    assert res_clean.gates["owner_approved"] is False
+    assert res_clean.gates["production_ready"] is False
+
+    # Even with owner_approved=True, without contract_compatible=True -> production_ready stays False
+    res_owner_only = validate_bundle(tmp_path, owner_approved=True)
+    assert res_owner_only.gates["owner_approved"] is True
+    assert res_owner_only.gates["production_ready"] is False
+
+    # Only when technical + contract + owner + no alias + no vfx -> production_ready True
+    res_all = validate_bundle(
+        tmp_path,
+        owner_approved=True,
+        profile_check={"contract_compatible": True, "runtime_contract_status": "COMPATIBLE_LEGACY_9STATE"},
+    )
+    assert res_all.gates["production_ready"] is True
+
+    # Unknown action event
+    unk_ev = json.loads(json.dumps(clean_manifest))
+    unk_ev["states"]["idle"]["events"] = [{"name": "totally_fake_event", "frame": 0}]
+    manifest_path.write_text(json.dumps(unk_ev), encoding="utf-8")
+    assert any(e["code"] == "UNKNOWN_EVENT" for e in validate_bundle(tmp_path).errors)
+
+    # Duplicate event
+    dup_ev = json.loads(json.dumps(clean_manifest))
+    dup_ev["states"]["idle"]["events"] = [
+        {"name": "hit", "frame": 0},
+        {"name": "hit", "frame": 0},
+    ]
+    manifest_path.write_text(json.dumps(dup_ev), encoding="utf-8")
+    assert any(e["code"] == "DUPLICATE_EVENT" for e in validate_bundle(tmp_path).errors)
+
+    # Multiple events on same frame
+    same_frame_ev = json.loads(json.dumps(clean_manifest))
+    same_frame_ev["states"]["idle"]["events"] = [
+        {"name": "hit", "frame": 0},
+        {"name": "sfx", "frame": 0},
+    ]
+    manifest_path.write_text(json.dumps(same_frame_ev), encoding="utf-8")
+    assert any(e["code"] == "DUPLICATE_EVENT_FRAME" for e in validate_bundle(tmp_path).errors)
+
+    # Unordered page indices
+    unord = json.loads(json.dumps(clean_manifest))
+    unord["pages"] = [
+        {**clean_manifest["pages"][0], "index": 1},
+        {**clean_manifest["pages"][0], "index": 0, "path": "gate_test_other.png"},
+    ]
+    manifest_path.write_text(json.dumps(unord), encoding="utf-8")
+    assert any(e["code"] == "UNORDERED_PAGES" for e in validate_bundle(tmp_path).errors)
+
+    # Leading-zero map key
+    lead_zero = json.loads(json.dumps(clean_manifest))
+    p0 = dict(clean_manifest["pages"][0])
+    p0.pop("index")
+    lead_zero["pages"] = {"01": p0}
+    manifest_path.write_text(json.dumps(lead_zero), encoding="utf-8")
+    assert any(e["code"] == "INVALID_PAGE_INDEX" for e in validate_bundle(tmp_path).errors)
+
+    # Malformed JSON constant (NaN)
+    manifest_path.write_text('{"id": "gate_test", "fps": NaN}', encoding="utf-8")
+    assert any(e["code"] == "INVALID_JSON" for e in validate_bundle(tmp_path).errors)
+
+    # Case collision in state names
+    case_st = json.loads(json.dumps(clean_manifest))
+    case_st["states"]["Idle"] = dict(case_st["states"]["idle"])
+    manifest_path.write_text(json.dumps(case_st), encoding="utf-8")
+    assert any(e["code"] == "CASE_COLLISION" for e in validate_bundle(tmp_path).errors)
+
+    # Actual 1px gutter check violation (rects touching at x=194 vs x=2+192=194)
+    no_gutter = json.loads(json.dumps(clean_manifest))
+    no_gutter["states"]["idle"]["frames"][1] = [194, 2, 192, 192, 0]
+    manifest_path.write_text(json.dumps(no_gutter), encoding="utf-8")
+    res_gutter = validate_bundle(tmp_path, min_gutter_px=1)
+    assert any(e["code"] == "GUTTER_VIOLATION" for e in res_gutter.errors)
+
+    # v2.0.0 schema with separated identity fields and presentation-only event_cues
+    v2_dir = tmp_path / "v2_bundle"
+    pack_atlas(
+        character_id="hero_alpha",
+        state_frames=frames,
+        state_meta=meta,
+        tier="elite",
+        cell=(192, 192),
+        pivot=(96, 184),
+        source_lineage={"origin": "local_import", "inputs": []},
+        license_info={"code": "MIT", "assets": "OWNER-RIGHTS-RESERVED"},
+        output_dir=v2_dir,
+        schema_version="2.0.0",
+        profile="authoring_highres",
+        profile_version="1.0.0",
+        filename_stem="hero_alpha_v2",
+        identity={
+            "character_id": "hero_alpha",
+            "content_id": "content_hero_01",
+            "ast_art_id": "AST-001",
+            "sprite_key": "hero_alpha_key",
+            "entity_id": "ent_hero_01",
+            "filename_stem": "hero_alpha_v2",
+        },
+        event_cues=[{"state": "idle", "frame": 0, "cue": "footstep", "authority": "presentation_only"}],
+    )
+    res_v2 = validate_bundle(v2_dir)
+    assert res_v2.ok is True, res_v2.errors
+    assert res_v2.summary["schema_version"] == "2.0.0"
+    assert (v2_dir / "hero_alpha_v2.png").is_file()
+
+    # Sibling build_report.json vfx_separation_required_states MUST propagate into validate_bundle gates (v1.0.0)
+    manifest_path.write_text(json.dumps(clean_manifest, indent=2, sort_keys=True), encoding="utf-8")
+    (tmp_path / "build_report.json").write_text(
+        json.dumps({"normalization": {"summary": {"vfx_separation_required_states": ["ultimate"]}}}),
+        encoding="utf-8",
+    )
+    res_vfx = validate_bundle(
+        tmp_path,
+        owner_approved=True,
+        profile_check={"contract_compatible": True, "runtime_contract_status": "COMPATIBLE_LEGACY_9STATE"},
+    )
+    assert res_vfx.summary["vfx_separation_required"] is True
+    assert res_vfx.gates["production_ready"] is False
+    assert "vfx_separation_required" in res_vfx.gates["block_reasons"]
+
+
+def test_find_repo_root_prefers_package_over_foreign_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """find_repo_root resolves bundled configs/profiles/ even when cwd is another checkout lacking profiles."""
+    from character_pixel.config import find_repo_root
+    from character_pixel.pipeline.profiles import load_profile
+
+    foreign = tmp_path / "foreign_checkout"
+    (foreign / "schemas").mkdir(parents=True)
+    (foreign / "pyproject.toml").write_text("[project]\nname='other'\n", encoding="utf-8")
+    (foreign / "schemas" / "manifest.schema.json").write_text("{}", encoding="utf-8")
+    monkeypatch.chdir(foreign)
+
+    root = find_repo_root()
+    assert (root / "configs" / "profiles" / "apl_legacy_9state.json").is_file()
+    prof = load_profile("apl_legacy_9state")
+    assert prof.profile_id == "apl_legacy_9state"
