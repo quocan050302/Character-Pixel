@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/quocan050302/Character-Pixel/schemas/runtime_export.schema.json",
+  "title": "Character-Pixel Minimal Runtime Package Manifest",
+  "description": "Minimal runtime-only package manifest containing PNG atlases, sanitized JSON manifests, page slots, and checksums (zero raw sheets, prompts, receipts, or Python).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "package_kind",
+    "character_id",
+    "mode",
+    "badge",
+    "preview_ok",
+    "production_ok",
+    "blocker_codes",
+    "page_slots",
+    "decoded_rgba_hashes",
+    "gates",
+    "files_count"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "pattern": "^1\\.[0-9]+(\\.[0-9]+)?$" },
+    "package_kind": { "type": "string", "const": "minimal_runtime" },
+    "character_id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+    "mode": { "type": "string", "enum": ["preview", "production"] },
+    "badge": { "type": "string", "enum": ["PREVIEW_ONLY", "PRODUCTION_VERIFIED", "BLOCKED"] },
+    "preview_ok": { "type": "boolean" },
+    "production_ok": { "type": "boolean" },
+    "blocker_codes": { "type": "array", "items": { "type": "string" } },
+    "blockers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["code", "section", "message"],
+        "properties": {
+          "code": { "type": "string" },
+          "section": { "type": "string" },
+          "message": { "type": "string" }
+        }
+      }
+    },
+    "tier": { "type": ["string", "null"] },
+    "role": { "type": ["string", "null"] },
+    "profile": { "type": ["string", "null"] },
+    "canonical_rev": { "type": ["string", "null"] },
+    "canonical_rev_hash": { "type": ["string", "null"] },
+    "build_rev": { "type": ["string", "null"] },
+    "cell": { "type": "array", "items": { "type": "integer", "minimum": 1 } },
+    "pivot": { "type": "array", "items": { "type": "integer", "minimum": 0 } },
+    "page_slots": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["slot", "path", "sha256"],
+        "properties": {
+          "slot": { "type": "string" },
+          "path": { "type": "string" },
+          "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+        }
+      }
+    },
+    "decoded_rgba_hashes": {
+      "type": "object",
+      "additionalProperties": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+    },
+    "asset_graph_path": { "type": "string" },
+    "readme_path": { "type": "string" },
+    "checksums_path": { "type": "string" },
+    "gates": {
+      "type": "object",
+      "required": [
+        "core_build_present",
+        "technical_pass",
+        "skill_graph_valid",
+        "vfx_registry_valid",
+        "phase_dag_valid",
+        "BODY_VFX_ENGINE_VALIDATED",
+        "BODY_VFX_REAL_ART_VALIDATED",
+        "visual_reviewer_pass",
+        "owner_approved",
+        "export_compatible",
+        "game_integration_ready"
+      ],
+      "properties": {
+        "core_build_present": { "type": "boolean" },
+        "technical_pass": { "type": "boolean" },
+        "skill_graph_valid": { "type": "boolean" },
+        "vfx_registry_valid": { "type": "boolean" },
+        "phase_dag_valid": { "type": "boolean" },
+        "BODY_VFX_ENGINE_VALIDATED": { "type": "boolean" },
+        "BODY_VFX_REAL_ART_VALIDATED": { "type": "boolean" },
+        "visual_reviewer_pass": { "type": "boolean" },
+        "owner_approved": { "type": "boolean" },
+        "export_compatible": { "type": "boolean" },
+        "game_integration_ready": { "type": "boolean", "const": false }
+      }
+    },
+    "files_count": { "type": "integer", "minimum": 1 }
+  }
+}

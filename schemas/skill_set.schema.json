@@ -66,6 +66,10 @@
           "description": { "type": "string" },
           "canonical_rev": { "type": ["string", "null"] },
           "canonical_rev_hash": { "type": ["string", "null"] },
+          "aliases": {
+            "type": "array",
+            "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+          },
           "phase_ids": {
             "type": "array",
             "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
