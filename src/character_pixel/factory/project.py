@@ -530,6 +530,7 @@ def migrate_legacy_config(
                 "events": list(st.events),
                 "source_kind": "legacy_migrated",
                 "canonical_rev": "rev_001" if copied_canon else None,
+                "canonical_hash": copied_canon["sha256"] if copied_canon else None,
             }
             copied_states.append(st.name)
         if copied_states:

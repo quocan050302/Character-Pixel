@@ -27,9 +27,11 @@ from character_pixel.factory import (
     create_animation_plan,
     create_batch,
     dispatch_state_job,
+    export_portable_bundle,
     export_project,
     get_provider_status,
     import_job_result,
+    import_portable_bundle,
     import_project_reference,
     init_project,
     list_jobs,
@@ -48,6 +50,14 @@ from character_pixel.factory import (
     run_batch,
     run_project_qc,
     save_review_decision,
+    verify_portable_bundle,
+    worker_claim,
+    worker_complete,
+    worker_doctor,
+    worker_drain,
+    worker_fail,
+    worker_reconcile,
+    worker_status,
 )
 from character_pixel.integrations.apl import (
     SUPPORTED_PROFILES as APL_SUPPORTED_PROFILES,
@@ -773,6 +783,155 @@ def _cmd_factory_rollback(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_factory_worker_doctor(args: argparse.Namespace) -> int:
+    root = Path(args.projects_root) if args.projects_root else None
+    res = worker_doctor(root)
+    lines = [
+        f"Factory worker doctor (protocol v{res['protocol_version']}): {'PASS' if res['ok'] else 'FAIL'}",
+        f"  OFFLINE_BUILD_AVAILABLE={res['OFFLINE_BUILD_AVAILABLE']}",
+        f"  AGENT_AUTOMATED_AVAILABLE={res['AGENT_AUTOMATED_AVAILABLE']}",
+        f"  DIRECT_AI_EXECUTION_AVAILABLE={res['DIRECT_AI_EXECUTION_AVAILABLE']}",
+    ]
+    _emit(res, args.json, lines)
+    return 0 if res["ok"] else 1
+
+
+def _cmd_factory_worker_status(args: argparse.Namespace) -> int:
+    res = worker_status(Path(args.projects_root), character_id=args.character_id)
+    lines = [
+        f"Worker queue (v{res['protocol_version']}): {res['total_jobs']} job(s), "
+        f"expired_leases={len(res['expired_leases'])}",
+        f"  counts={res['status_counts']}",
+    ]
+    _emit(res, args.json, lines)
+    return 0
+
+
+def _cmd_factory_worker_claim(args: argparse.Namespace) -> int:
+    res = worker_claim(
+        Path(args.projects_root),
+        worker_id=args.worker_id,
+        character_id=args.character_id,
+        job_id=args.job_id,
+        lease_seconds=args.lease_seconds,
+        dry_run=args.dry_run,
+    )
+    if res.get("claimed"):
+        lines = [f"Claimed job '{res['job']['job_id']}' ({res['job']['character_id']}/{res['job']['state']}) lease={res['lease_token']}"]
+    elif res.get("dry_run") and res.get("would_claim_job_id"):
+        lines = [f"[DRY-RUN] Would claim job '{res['would_claim_job_id']}'"]
+    else:
+        lines = [f"No job claimed ({res.get('reason', 'none')})"]
+    _emit(res, args.json, lines)
+    return 0
+
+
+def _cmd_factory_worker_complete(args: argparse.Namespace) -> int:
+    res = worker_complete(
+        Path(args.projects_root),
+        args.job_id,
+        Path(args.image),
+        worker_id=args.worker_id,
+        lease_token=args.lease_token,
+        expected_sha256=args.sha256,
+        receipt_path=Path(args.receipt) if args.receipt else None,
+        model=args.model,
+        run_qc=not args.no_qc,
+        dry_run=args.dry_run,
+    )
+    if res.get("dry_run"):
+        lines = [f"[DRY-RUN] Validated job '{res['job_id']}' sha256={res['validated_sha256'][:12]}"]
+    else:
+        lines = [f"Completed job '{res['job_id']}' -> {res['worker_status']} (qc={res['qc']['status'] if res.get('qc') else 'skipped'})"]
+    _emit(res, args.json, lines)
+    return 0
+
+
+def _cmd_factory_worker_fail(args: argparse.Namespace) -> int:
+    res = worker_fail(
+        Path(args.projects_root),
+        args.job_id,
+        args.reason,
+        worker_id=args.worker_id,
+        failure_kind=args.failure_kind,
+        lease_token=args.lease_token,
+        dry_run=args.dry_run,
+    )
+    if res.get("dry_run"):
+        lines = [f"[DRY-RUN] Would mark job '{res['job_id']}' -> {res['would_status']} (kind={res['failure_kind']})"]
+    else:
+        lines = [f"Failed job '{res['job_id']}' -> {res['worker_status']} (kind={res['failure_kind']}, backoff={res['backoff_seconds']}s)"]
+    _emit(res, args.json, lines)
+    return 0
+
+
+def _cmd_factory_worker_reconcile(args: argparse.Namespace) -> int:
+    res = worker_reconcile(
+        Path(args.projects_root),
+        job_id=args.job_id,
+        resolution=args.resolution,
+        notes=args.notes or "",
+    )
+    lines = [f"Reconciled {len(res.get('reconciled', []))} job(s): {res.get('reconciled', [])}"]
+    _emit(res, args.json, lines)
+    return 0
+
+
+def _cmd_factory_worker_drain(args: argparse.Namespace) -> int:
+    res = worker_drain(
+        Path(args.projects_root),
+        worker_id=args.worker_id,
+        max_jobs=args.max_jobs,
+        dry_run=args.dry_run,
+    )
+    lines = [
+        f"Worker drain (dry_run={res['dry_run']}): eligible={res.get('eligible_count', 0)} processed={res.get('processed', 0)}",
+        f"  DIRECT_AI_EXECUTION_AVAILABLE={res.get('DIRECT_AI_EXECUTION_AVAILABLE', False)}",
+    ]
+    _emit(res, args.json, lines)
+    return 0
+
+
+def _cmd_factory_bundle_export(args: argparse.Namespace) -> int:
+    res = export_portable_bundle(
+        Path(args.projects_root),
+        args.character_id,
+        Path(args.output),
+        allow_overwrite=args.allow_overwrite,
+    )
+    lines = [
+        f"Exported portable bundle '{res['character_id']}' -> {res['bundle_path']} "
+        f"({res['files_count']} files, {res['bundle_size_bytes']} bytes, sha256={res['bundle_sha256'][:12]})"
+    ]
+    _emit(res, args.json, lines)
+    return 0
+
+
+def _cmd_factory_bundle_verify(args: argparse.Namespace) -> int:
+    res = verify_portable_bundle(Path(args.bundle))
+    lines = [
+        f"Bundle verify PASS: '{res['character_id']}' v{res['schema_version']} "
+        f"({res['files_verified']} files, sha256={res['bundle_sha256'][:12]})"
+    ]
+    _emit(res, args.json, lines)
+    return 0
+
+
+def _cmd_factory_bundle_import(args: argparse.Namespace) -> int:
+    res = import_portable_bundle(
+        Path(args.bundle),
+        Path(args.projects_root),
+        character_id=args.character_id,
+        allow_overwrite=args.allow_overwrite,
+    )
+    lines = [
+        f"Imported portable bundle -> '{res['character_id']}' "
+        f"({res['files_restored']} files restored, build={res['current_build_rev']})"
+    ]
+    _emit(res, args.json, lines)
+    return 0
+
+
 def _cmd_demo(args: argparse.Namespace) -> int:
     repo_root = find_repo_root()
     candidates = [
@@ -1100,6 +1259,97 @@ def build_parser() -> argparse.ArgumentParser:
     pf_rb.add_argument("--reason", default="rollback via CLI")
     pf_rb.add_argument("--json", action="store_true")
     pf_rb.set_defaults(func=_cmd_factory_rollback)
+
+    # factory worker
+    pf_wrk = fac_sub.add_parser("worker", help="Automated agent worker queue protocol (CP-04 R1)")
+    wrk_sub = pf_wrk.add_subparsers(dest="worker_command", required=True)
+
+    pw_doc = wrk_sub.add_parser("doctor", help="Check worker protocol version and honest capabilities")
+    pw_doc.add_argument("--projects-root", default="projects")
+    pw_doc.add_argument("--json", action="store_true")
+    pw_doc.set_defaults(func=_cmd_factory_worker_doctor)
+
+    pw_stat = wrk_sub.add_parser("status", help="Inspect worker queue status and expired leases")
+    pw_stat.add_argument("--projects-root", default="projects")
+    pw_stat.add_argument("--character-id")
+    pw_stat.add_argument("--json", action="store_true")
+    pw_stat.set_defaults(func=_cmd_factory_worker_status)
+
+    pw_clm = wrk_sub.add_parser("claim", help="Atomically claim an eligible job with a timed lease")
+    pw_clm.add_argument("--projects-root", default="projects")
+    pw_clm.add_argument("--worker-id", required=True)
+    pw_clm.add_argument("--character-id")
+    pw_clm.add_argument("--job-id")
+    pw_clm.add_argument("--lease-seconds", type=int, default=300)
+    pw_clm.add_argument("--dry-run", action="store_true")
+    pw_clm.add_argument("--json", action="store_true")
+    pw_clm.set_defaults(func=_cmd_factory_worker_claim)
+
+    pw_cmp = wrk_sub.add_parser("complete", help="Validate and complete a job (SHA-256, lock, symlink, QC)")
+    pw_cmp.add_argument("--projects-root", default="projects")
+    pw_cmp.add_argument("--job-id", required=True)
+    pw_cmp.add_argument("--image", required=True)
+    pw_cmp.add_argument("--worker-id", required=True)
+    pw_cmp.add_argument("--lease-token")
+    pw_cmp.add_argument("--sha256")
+    pw_cmp.add_argument("--receipt")
+    pw_cmp.add_argument("--model", default="agent_image_generator")
+    pw_cmp.add_argument("--no-qc", action="store_true")
+    pw_cmp.add_argument("--dry-run", action="store_true")
+    pw_cmp.add_argument("--json", action="store_true")
+    pw_cmp.set_defaults(func=_cmd_factory_worker_complete)
+
+    pw_fail = wrk_sub.add_parser("fail", help="Record job failure with bounded retry backoff or BLOCKED")
+    pw_fail.add_argument("--projects-root", default="projects")
+    pw_fail.add_argument("--job-id", required=True)
+    pw_fail.add_argument("--reason", required=True)
+    pw_fail.add_argument("--worker-id", required=True)
+    pw_fail.add_argument("--failure-kind", choices=("transient", "quota", "auth", "rights", "validation", "unknown"))
+    pw_fail.add_argument("--lease-token")
+    pw_fail.add_argument("--dry-run", action="store_true")
+    pw_fail.add_argument("--json", action="store_true")
+    pw_fail.set_defaults(func=_cmd_factory_worker_fail)
+
+    pw_rec = wrk_sub.add_parser("reconcile", help="Expire stale leases or reconcile UNKNOWN_PROVIDER_RESULT")
+    pw_rec.add_argument("--projects-root", default="projects")
+    pw_rec.add_argument("--job-id")
+    pw_rec.add_argument("--resolution", choices=("failed", "cancelled", "requeue"))
+    pw_rec.add_argument("--notes", default="")
+    pw_rec.add_argument("--json", action="store_true")
+    pw_rec.set_defaults(func=_cmd_factory_worker_reconcile)
+
+    pw_drn = wrk_sub.add_parser("drain", help="Inspect or drain eligible jobs (never fakes direct AI)")
+    pw_drn.add_argument("--projects-root", default="projects")
+    pw_drn.add_argument("--worker-id", default="drain_worker")
+    pw_drn.add_argument("--max-jobs", type=int, default=10)
+    pw_drn.add_argument("--dry-run", action="store_true")
+    pw_drn.add_argument("--json", action="store_true")
+    pw_drn.set_defaults(func=_cmd_factory_worker_drain)
+
+    # factory bundle
+    pf_bnd = fac_sub.add_parser("bundle", help="Portable project bundle (.zip) export/verify/import (CP-04 R9)")
+    bnd_sub = pf_bnd.add_subparsers(dest="bundle_command", required=True)
+
+    pb_exp = bnd_sub.add_parser("export", help="Export self-contained deterministic portable project .zip")
+    pb_exp.add_argument("character_id")
+    pb_exp.add_argument("-o", "--output", required=True)
+    pb_exp.add_argument("--projects-root", default="projects")
+    pb_exp.add_argument("--allow-overwrite", action="store_true")
+    pb_exp.add_argument("--json", action="store_true")
+    pb_exp.set_defaults(func=_cmd_factory_bundle_export)
+
+    pb_ver = bnd_sub.add_parser("verify", help="Fail-closed verification of portable bundle .zip")
+    pb_ver.add_argument("bundle")
+    pb_ver.add_argument("--json", action="store_true")
+    pb_ver.set_defaults(func=_cmd_factory_bundle_verify)
+
+    pb_imp = bnd_sub.add_parser("import", help="Verify and atomically restore portable bundle into projects root")
+    pb_imp.add_argument("bundle")
+    pb_imp.add_argument("--projects-root", required=True)
+    pb_imp.add_argument("--character-id")
+    pb_imp.add_argument("--allow-overwrite", action="store_true")
+    pb_imp.add_argument("--json", action="store_true")
+    pb_imp.set_defaults(func=_cmd_factory_bundle_import)
 
     return parser
 

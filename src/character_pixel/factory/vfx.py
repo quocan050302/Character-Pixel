@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from PIL import Image, ImageDraw
 
 from character_pixel import STANDARD_ATLAS_MAX_SIZE
@@ -15,6 +17,237 @@ from character_pixel.pipeline.atlas_pack import encode_deterministic_png, pack_a
 from character_pixel.pipeline.preview_export import export_previews
 
 ART_REAUTHOR_VFX_REQUIRED = "ART_REAUTHOR_VFX_REQUIRED"
+ART_REAUTHOR_REQUIRED = "ART_REAUTHOR_REQUIRED"
+LAYER_NAMES: tuple[str, ...] = ("body_only", "vfx_only", "composite")
+LAYERS_SCHEMA_VERSION = "1.0.0"
+
+
+def _rgba_sha256(img: Image.Image) -> str:
+    arr = np.array(img.convert("RGBA"), dtype=np.uint8)
+    return hashlib.sha256(arr.tobytes()).hexdigest()
+
+
+def verify_composite_sync(
+    body_img: Image.Image,
+    vfx_img: Image.Image,
+    composite_img: Image.Image,
+) -> dict[str, Any]:
+    """Verify pixel-exact sync between alpha_composite(body_only, vfx_only) and composite."""
+    b = body_img.convert("RGBA")
+    v = vfx_img.convert("RGBA")
+    c = composite_img.convert("RGBA")
+    if b.size != c.size or v.size != c.size:
+        return {
+            "in_sync": False,
+            "reason": "size_mismatch",
+            "sizes": {"body_only": list(b.size), "vfx_only": list(v.size), "composite": list(c.size)},
+            "mismatched_pixels": -1,
+        }
+    expected = Image.alpha_composite(b, v)
+    exp_arr = np.array(expected, dtype=np.uint8)
+    comp_arr = np.array(c, dtype=np.uint8)
+    diff_mask = np.any(exp_arr != comp_arr, axis=2)
+    mismatch_count = int(diff_mask.sum())
+    return {
+        "in_sync": mismatch_count == 0,
+        "mismatched_pixels": mismatch_count,
+        "expected_sha256": _rgba_sha256(expected),
+        "composite_sha256": _rgba_sha256(c),
+    }
+
+
+def _parse_frame_entry(fr: Any) -> tuple[list[int] | None, Any, str | None]:
+    """Normalize a manifest frame entry (either [x, y, w, h, page_idx] tuple or dict)."""
+    if isinstance(fr, (list, tuple)):
+        if len(fr) == 5:
+            return [int(fr[0]), int(fr[1]), int(fr[2]), int(fr[3])], int(fr[4]), None
+        if len(fr) == 4:
+            return [int(fr[0]), int(fr[1]), int(fr[2]), int(fr[3])], 0, None
+        return None, 0, None
+    if isinstance(fr, dict):
+        rect = fr.get("rect")
+        if rect is None:
+            vals = [fr.get("x"), fr.get("y"), fr.get("w"), fr.get("h")]
+            rect = [int(v) for v in vals] if all(v is not None for v in vals) else None
+        else:
+            rect = [int(v) for v in rect]
+        p_ref = fr.get("page", 0)
+        sha = fr.get("rgba_sha256") or fr.get("sha256")
+        return rect, p_ref, sha
+    return None, 0, None
+
+
+def build_layer_metadata(
+    manifest: dict[str, Any],
+    *,
+    vfx_flagged_states: list[str] | None = None,
+    separate_vfx_states: dict[str, list[Image.Image]] | None = None,
+    body_states: dict[str, list[Image.Image]] | None = None,
+) -> dict[str, Any]:
+    """Build per-frame body_only/vfx_only/composite metadata with honest baked-VFX flags."""
+    flagged = set(vfx_flagged_states or [])
+    vfx_map = separate_vfx_states or {}
+    body_map = body_states or {}
+    states_meta: dict[str, dict[str, Any]] = {}
+    any_reauthor = False
+
+    states_dict = manifest.get("states") or {}
+    for st_name in sorted(states_dict.keys()):
+        st_entry = states_dict[st_name]
+        frames_list = st_entry.get("frames", [])
+        frame_count = len(frames_list) if isinstance(frames_list, list) else int(st_entry.get("count", 0))
+        has_separate_vfx = st_name in vfx_map and len(vfx_map[st_name]) == frame_count
+        has_separate_body = st_name in body_map and len(body_map[st_name]) == frame_count
+        is_flagged = st_name in flagged
+
+        if is_flagged and not has_separate_vfx:
+            any_reauthor = True
+            sep_status = "baked_not_separable"
+            st_flags = [ART_REAUTHOR_VFX_REQUIRED, ART_REAUTHOR_REQUIRED]
+        elif has_separate_vfx and has_separate_body:
+            sep_status = "separated"
+            st_flags = []
+        else:
+            sep_status = "composite_only"
+            st_flags = []
+
+        per_frame: list[dict[str, Any]] = []
+        for idx in range(frame_count):
+            raw_fr = frames_list[idx] if isinstance(frames_list, list) and idx < len(frames_list) else None
+            rect, page_ref, comp_sha = _parse_frame_entry(raw_fr)
+            per_frame.append(
+                {
+                    "frame_index": idx,
+                    "body_only": {
+                        "available": has_separate_body,
+                        "status": "present" if has_separate_body else ("baked_with_vfx" if is_flagged else "same_as_composite"),
+                    },
+                    "vfx_only": {
+                        "available": has_separate_vfx,
+                        "status": "present" if has_separate_vfx else ("ART_REAUTHOR_REQUIRED" if is_flagged else "none"),
+                    },
+                    "composite": {
+                        "available": True,
+                        "sha256": comp_sha,
+                        "page": page_ref,
+                        "rect": rect,
+                    },
+                    "separation_status": sep_status,
+                }
+            )
+        states_meta[st_name] = {
+            "separation_status": sep_status,
+            "flags": st_flags,
+            "frames_count": frame_count,
+            "frames": per_frame,
+        }
+
+    return {
+        "schema_version": LAYERS_SCHEMA_VERSION,
+        "character_id": manifest.get("id") or manifest.get("character_id"),
+        "layers": list(LAYER_NAMES),
+        "art_reauthor_required": any_reauthor,
+        "flags": [ART_REAUTHOR_VFX_REQUIRED, ART_REAUTHOR_REQUIRED] if any_reauthor else [],
+        "states": states_meta,
+    }
+
+
+def verify_atlas_roundtrip(
+    bundle_dir: Path,
+    *,
+    expected_frames: dict[str, list[Image.Image]] | None = None,
+) -> dict[str, Any]:
+    """Verify decoded RGBA crop from packed atlas pages matches manifest rects (and expected frames)."""
+    bdir = Path(bundle_dir).resolve()
+    manifest_path = bdir / "manifest.json"
+    if not manifest_path.is_file():
+        raise FactoryError("MANIFEST_NOT_FOUND", f"manifest.json not found in {bdir.name}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    # Load atlas pages indexed by path and page index (supports both list and map forms)
+    pages_cache: dict[str, Image.Image] = {}
+    pages_by_index: dict[int, Image.Image] = {}
+    raw_pages = manifest.get("pages", [])
+    if isinstance(raw_pages, dict):
+        page_items = [(int(k), v) for k, v in sorted(raw_pages.items(), key=lambda kv: int(kv[0]))]
+    else:
+        page_items = [
+            (int(p.get("index", idx)) if isinstance(p, dict) else idx, p)
+            for idx, p in enumerate(raw_pages)
+        ]
+
+    for p_idx, p_entry in page_items:
+        rel = str(p_entry.get("path") or p_entry.get("file") or "") if isinstance(p_entry, dict) else str(p_entry)
+        full = bdir / rel
+        if not full.is_file():
+            raise FactoryError("ATLAS_PAGE_MISSING", f"Atlas page missing: {rel}")
+        with Image.open(full) as im:
+            rgba = im.convert("RGBA").copy()
+        pages_cache[rel] = rgba
+        pages_by_index[p_idx] = rgba
+
+    errors: list[dict[str, Any]] = []
+    verified_count = 0
+    frame_hashes: dict[str, list[str]] = {}
+
+    for st_name, st_entry in sorted((manifest.get("states") or {}).items()):
+        frames = st_entry.get("frames", [])
+        if not isinstance(frames, list):
+            continue
+        frame_hashes[st_name] = []
+        for idx, fr in enumerate(frames):
+            rect, p_ref, recorded_sha = _parse_frame_entry(fr)
+            if rect is None or len(rect) != 4:
+                errors.append({"state": st_name, "frame_index": idx, "code": "MISSING_RECT"})
+                continue
+            x, y, w, h = rect
+            if isinstance(p_ref, int):
+                page_im = pages_by_index.get(p_ref)
+            else:
+                page_im = pages_cache.get(str(p_ref))
+            if page_im is None:
+                errors.append({"state": st_name, "frame_index": idx, "code": "PAGE_NOT_FOUND", "page": p_ref})
+                continue
+            if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > page_im.width or y + h > page_im.height:
+                errors.append({"state": st_name, "frame_index": idx, "code": "RECT_OUT_OF_BOUNDS", "rect": [x, y, w, h]})
+                continue
+            crop = page_im.crop((x, y, x + w, y + h))
+            decoded_sha = _rgba_sha256(crop)
+            frame_hashes[st_name].append(decoded_sha)
+
+            if recorded_sha and decoded_sha != recorded_sha:
+                errors.append(
+                    {
+                        "state": st_name,
+                        "frame_index": idx,
+                        "code": "RGBA_SHA_MISMATCH",
+                        "expected": recorded_sha,
+                        "actual": decoded_sha,
+                    }
+                )
+                continue
+
+            if expected_frames and st_name in expected_frames and idx < len(expected_frames[st_name]):
+                exp_rgba = expected_frames[st_name][idx].convert("RGBA")
+                if exp_rgba.size != crop.size or _rgba_sha256(exp_rgba) != decoded_sha:
+                    errors.append(
+                        {
+                            "state": st_name,
+                            "frame_index": idx,
+                            "code": "EXPECTED_FRAME_MISMATCH",
+                        }
+                    )
+                    continue
+
+            verified_count += 1
+
+    return {
+        "ok": not errors,
+        "frames_verified": verified_count,
+        "errors_count": len(errors),
+        "errors": errors,
+        "frame_rgba_sha256": frame_hashes,
+    }
 
 
 def evaluate_vfx_flags(normalization_report: dict[str, Any]) -> dict[str, Any]:
@@ -24,10 +257,12 @@ def evaluate_vfx_flags(normalization_report: dict[str, Any]) -> dict[str, Any]:
     flags: list[str] = []
     if flagged_states:
         flags.append(ART_REAUTHOR_VFX_REQUIRED)
+        flags.append(ART_REAUTHOR_REQUIRED)
     return {
         "vfx_separation_required": bool(flagged_states),
         "flagged_states": flagged_states,
         "flags": flags,
+        "separation_status": "baked_not_separable" if flagged_states else "clean",
         "recommendation": (
             "Author dedicated VFX overlay layers separately and package via package_vfx_atlas(); "
             "existing baked artwork is preserved without destructive erasure."

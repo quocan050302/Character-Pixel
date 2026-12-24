@@ -14,6 +14,12 @@ from character_pixel.config import (
     parse_json_strict,
 )
 from character_pixel.factory.project import load_project, project_dir_for
+from character_pixel.factory.roles import (
+    ROLE_PRESET_SCHEMA_VERSION,
+    check_key_color_safety,
+    get_role_preset,
+    resolve_role_choreography,
+)
 from character_pixel.factory.security import FactoryError, resolve_safe_path
 from character_pixel.pipeline.profiles import load_profile
 
@@ -77,15 +83,32 @@ def create_animation_plan(
     character_id: str,
     *,
     profile: str | None = None,
+    role: str | None = None,
     states: list[str] | None = None,
     custom_states: dict[str, dict[str, Any]] | None = None,
     preserve_existing_status: bool = True,
 ) -> dict[str, Any]:
-    """Build and save animation_plan.json from a target profile without fake aliasing."""
+    """Build and save animation_plan.json from a target profile & role preset without fake aliasing."""
     proj = load_project(projects_root, character_id)
     pdir = project_dir_for(projects_root, character_id)
     prof = load_profile(profile or proj["profile"])
     tier = proj["tier"]
+    resolved_role = str(role or proj.get("role") or "combatant").strip()
+    role_preset = get_role_preset(resolved_role, strict=False)
+    anchor_mode = str(role_preset.get("anchor_mode", "ground"))
+    exempt_height_states = set(role_preset.get("exempt_height_states", ["defeat"]))
+
+    # Optional palette safety advisory using identity.json if present
+    id_palette: list[str] | None = None
+    id_path = pdir / "identity.json"
+    if id_path.is_file():
+        try:
+            id_data, _ = parse_json_strict(id_path.read_text(encoding="utf-8"))
+            if isinstance(id_data, dict) and isinstance(id_data.get("palette"), list):
+                id_palette = [str(c) for c in id_data["palette"]]
+        except (OSError, ValueError, json.JSONDecodeError):
+            id_palette = None
+    key_color_advisory = check_key_color_safety(str(proj.get("key_color", "#00FF00")), id_palette)
 
     existing_states: dict[str, dict[str, Any]] = {}
     plan_path = resolve_safe_path(pdir, "animation_plan.json")
@@ -102,6 +125,7 @@ def create_animation_plan(
         canon_meta = proj.get("revisions", {}).get("canonical", {}).get(canonical_rev)
         if canon_meta:
             canonical_hash = canon_meta.get("sha256")
+    raw_revs_root = proj.get("revisions", {}).get("raw", {})
 
     if states is not None:
         ordered_names = list(states)
@@ -148,20 +172,73 @@ def create_animation_plan(
         loop = bool(custom_spec.get("loop", prof_spec.get("loop", legacy_def.get("loop", st_name in ("idle", "run", "move", "victory", "shield")))))
         hold = bool(custom_spec.get("hold", prof_spec.get("hold", legacy_def.get("hold", st_name == "defeat"))))
         events = list(custom_spec.get("events", prof_spec.get("events", legacy_def.get("events", []))))
-        beat = str(custom_spec.get("beat_description", DEFAULT_BEAT_DESCRIPTIONS.get(st_name, f"{st_name} action cycle")))
+        default_beat = resolve_role_choreography(
+            resolved_role,
+            st_name,
+            DEFAULT_BEAT_DESCRIPTIONS.get(st_name, f"{st_name} action cycle"),
+        )
+        beat = str(custom_spec.get("beat_description", default_beat))
         vfx_layer = bool(custom_spec.get("vfx_layer", DEFAULT_VFX_FLAGS.get(st_name, False)))
         vfx_note = custom_spec.get("vfx_note") or (
-            "separate VFX layer recommended when effects extend past character body" if vfx_layer else None
+            str(role_preset.get("vfx_notes") or "separate VFX layer recommended when effects extend past character body")
+            if vfx_layer
+            else None
         )
 
         prev = existing_states.get(st_name, {})
         prev_hash = prev.get("canonical_hash")
-        if prev and prev_hash and canonical_hash and prev_hash != canonical_hash:
+        prev_status = str(prev.get("status", "PENDING"))
+        raw_rev_val = prev.get("raw_rev")
+        stale_reason = prev.get("stale_reason")
+        status = prev_status
+        recorded_canon_hash = canonical_hash
+
+        # R4 fix: inspect verified raw sheets in project.json (e.g. after migrate_legacy_config)
+        # so matching raw revisions mark state GENERATED instead of PENDING, while still
+        # flagging STALE whenever canonical_rev / canonical_hash bumps!
+        revs_for_st = raw_revs_root.get(st_name, {}) if isinstance(raw_revs_root, dict) else {}
+        matched_raw_rev = None
+        if isinstance(revs_for_st, dict) and revs_for_st:
+            candidate_rev = raw_rev_val if (raw_rev_val and raw_rev_val in revs_for_st) else max(revs_for_st.keys())
+            raw_entry = revs_for_st.get(candidate_rev, {})
+            raw_rel = raw_entry.get("path")
+            raw_exists = False
+            if isinstance(raw_rel, str) and raw_rel:
+                try:
+                    raw_exists = resolve_safe_path(pdir, raw_rel).is_file()
+                except FactoryError:
+                    raw_exists = False
+            if raw_exists:
+                matched_raw_rev = candidate_rev
+                raw_canon_rev = raw_entry.get("canonical_rev")
+                raw_canon_hash = raw_entry.get("canonical_hash")
+                canon_mismatch = False
+                if canonical_rev and raw_canon_rev and raw_canon_rev != canonical_rev:
+                    canon_mismatch = True
+                if canonical_hash and raw_canon_hash and raw_canon_hash != canonical_hash:
+                    canon_mismatch = True
+                if canon_mismatch:
+                    status = "STALE"
+                    stale_reason = (
+                        f"raw {candidate_rev} belongs to canonical {raw_canon_rev}, "
+                        f"active canonical is {canonical_rev}"
+                    )
+                    recorded_canon_hash = raw_canon_hash or prev_hash
+                else:
+                    if prev_status in ("TECHNICAL_PASS", "REVIEW_PENDING", "APPROVED") and (
+                        not prev_hash or not canonical_hash or prev_hash == canonical_hash
+                    ):
+                        status = prev_status
+                    else:
+                        status = "GENERATED"
+                    stale_reason = None
+                    raw_rev_val = candidate_rev
+                    recorded_canon_hash = canonical_hash
+
+        if matched_raw_rev is None and prev and prev_hash and canonical_hash and prev_hash != canonical_hash:
             status = "STALE"
             stale_reason = f"canonical_rev changed to {canonical_rev}"
-        else:
-            status = str(prev.get("status", "PENDING"))
-            stale_reason = prev.get("stale_reason")
+            recorded_canon_hash = prev_hash
 
         total_frames += frames
         plan_states[st_name] = {
@@ -176,6 +253,8 @@ def create_animation_plan(
             "hold": hold,
             "events": events,
             "beat_description": beat,
+            "anchor_mode": anchor_mode,
+            "height_exempt": st_name in exempt_height_states,
             "vfx_layer": vfx_layer,
             "vfx_note": vfx_note,
             "requires_canonical_lock": True,
@@ -185,8 +264,8 @@ def create_animation_plan(
             "status": status,
             "stale_reason": stale_reason,
             "canonical_rev": canonical_rev,
-            "canonical_hash": prev.get("canonical_hash") if status == "STALE" else canonical_hash,
-            "raw_rev": prev.get("raw_rev"),
+            "canonical_hash": recorded_canon_hash,
+            "raw_rev": raw_rev_val if matched_raw_rev is None else matched_raw_rev,
             "attempts": int(prev.get("attempts", 0)),
         }
 
@@ -194,6 +273,10 @@ def create_animation_plan(
         "schema_version": PLAN_SCHEMA_VERSION,
         "character_id": character_id,
         "tier": tier,
+        "role": resolved_role,
+        "role_preset_version": ROLE_PRESET_SCHEMA_VERSION,
+        "anchor_mode": anchor_mode,
+        "key_color_advisory": key_color_advisory,
         "profile": prof.profile_id,
         "profile_version": prof.profile_version,
         "runtime_contract_status": prof.runtime_contract_status,

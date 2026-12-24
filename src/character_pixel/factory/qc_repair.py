@@ -30,7 +30,18 @@ from character_pixel.pipeline.atlas_pack import encode_deterministic_png
 from character_pixel.pipeline.chroma_key import chroma_key_image
 from character_pixel.pipeline.extract_frames import extract_frames
 
-QC_SCHEMA_VERSION = "1.0.0"
+QC_SCHEMA_VERSION = "2.0.0"
+
+QC_ISSUE_TAXONOMY: tuple[str, ...] = (
+    "deterministic_postprocess",
+    "ai_art_failure",
+    "semantic_identity",
+    "animation_temporal",
+    "vfx_separation",
+    "provider_failure",
+    "input_blocked",
+    "manual_review_required",
+)
 
 
 def _frame_hash_array(img: Image.Image, thumb: int = 32) -> np.ndarray:
@@ -39,7 +50,7 @@ def _frame_hash_array(img: Image.Image, thumb: int = 32) -> np.ndarray:
 
 
 def _detect_duplicates(frames: list[Image.Image]) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
-    """Return (exact_duplicate_pairs, near_duplicate_pairs) across frame indices."""
+    """Return (exact_duplicate_pairs, near_duplicate_pairs) across 0-based frame indices."""
     exact: list[tuple[int, int]] = []
     near: list[tuple[int, int]] = []
     arrs = [_frame_hash_array(fr) for fr in frames]
@@ -51,6 +62,102 @@ def _detect_duplicates(frames: list[Image.Image]) -> tuple[list[tuple[int, int]]
             elif diff < 1.5:
                 near.append((i, j))
     return exact, near
+
+
+def _compute_loop_seam_diff(frames: list[Image.Image]) -> float:
+    """Measure mean RGBA difference between final frame and frame 0 on foreground union."""
+    if len(frames) < 2:
+        return 0.0
+    a = _frame_hash_array(frames[0], thumb=48)
+    b = _frame_hash_array(frames[-1], thumb=48)
+    fg = (a[:, :, 3] > 0) | (b[:, :, 3] > 0)
+    if not np.any(fg):
+        return 0.0
+    return round(float(np.abs(a[fg] - b[fg]).mean()), 2)
+
+
+def _detect_row_repeats(
+    frames: list[Image.Image],
+    *,
+    rows: int,
+    cols: int,
+    threshold: float = 2.5,
+) -> list[dict[str, Any]]:
+    """Detect repeated/mirrored animation rows (0-based row and frame indices)."""
+    if rows < 2 or cols < 2 or len(frames) < rows * cols:
+        return []
+    arrs = [_frame_hash_array(fr, thumb=32) for fr in frames[: rows * cols]]
+    repeats: list[dict[str, Any]] = []
+    for r1 in range(rows):
+        for r2 in range(r1 + 1, rows):
+            diffs = []
+            pairs = []
+            for c in range(cols):
+                i1 = r1 * cols + c
+                i2 = r2 * cols + c
+                diffs.append(float(np.abs(arrs[i1] - arrs[i2]).mean()))
+                pairs.append([i1, i2])
+            mean_diff = sum(diffs) / max(1, len(diffs))
+            if mean_diff <= threshold:
+                repeats.append(
+                    {
+                        "rows": [r1, r2],
+                        "mean_diff": round(mean_diff, 3),
+                        "frame_pairs": pairs,
+                    }
+                )
+    return repeats
+
+
+def _estimate_horizontal_skew(img: Image.Image) -> float | None:
+    """Heuristic horizontal mass asymmetry relative to bbox center (-1 left .. +1 right).
+
+    Returns None when empty or nearly symmetric so neutral poses avoid false positives.
+    """
+    arr = np.array(img.convert("RGBA"), dtype=np.uint8)
+    fg = arr[:, :, 3] > 0
+    if int(fg.sum()) < 16:
+        return None
+    ys, xs = np.where(fg)
+    x0, x1 = float(xs.min()), float(xs.max())
+    span = x1 - x0
+    if span < 4.0:
+        return None
+    com_x = float(xs.mean())
+    bbox_cx = 0.5 * (x0 + x1)
+    skew = (com_x - bbox_cx) / (0.5 * span)
+    return round(skew, 4)
+
+
+def _detect_facing_inconsistency(
+    frames: list[Image.Image],
+    *,
+    expected_facing: str | None = None,
+    min_skew: float = 0.14,
+) -> dict[str, Any]:
+    """Flag frames whose horizontal mass skew strongly flips opposite the majority/expected facing."""
+    if expected_facing in ("front", "back"):
+        return {"checked": False, "reason": f"skipped_for_{expected_facing}_facing", "flagged_frames": [], "skews": []}
+    skews: list[float | None] = [_estimate_horizontal_skew(fr) for fr in frames]
+    strong = [s for s in skews if s is not None and abs(s) >= min_skew]
+    if len(strong) < 2:
+        return {"checked": True, "baseline_sign": 0, "flagged_frames": [], "skews": skews}
+    med = float(np.median(strong))
+    if abs(med) < min_skew:
+        return {"checked": True, "baseline_sign": 0, "flagged_frames": [], "skews": skews}
+    base_sign = 1 if med > 0 else -1
+    flagged = [
+        idx
+        for idx, s in enumerate(skews)
+        if s is not None and abs(s) >= min_skew and ((1 if s > 0 else -1) != base_sign)
+    ]
+    return {
+        "checked": True,
+        "baseline_sign": base_sign,
+        "median_skew": round(med, 4),
+        "flagged_frames": flagged,
+        "skews": skews,
+    }
 
 
 def _measure_corner_chroma_uniformity(rgb: np.ndarray, key_rgb: tuple[int, int, int], tol: float = 48.0) -> float:
@@ -82,12 +189,24 @@ def run_state_qc(
     pixel_profile: bool = True,
     max_body_scale_drift_pct: float = 12.0,
     max_foot_drift_px: int = 3,
+    max_hover_drift_px: int = 8,
+    max_loop_seam_diff: float = 40.0,
     ref_body_height: float | None = None,
+    role: str | None = None,
+    anchor_mode: str | None = None,
+    loop: bool | None = None,
+    hold: bool | None = None,
+    expected_facing: str | None = None,
 ) -> dict[str, Any]:
-    """Run honest machine QC on a raw sprite sheet (supports PNG/JPEG/WebP)."""
+    """Run honest role-aware visual & temporal machine QC on a raw sprite sheet."""
     src = Path(sheet_path)
     info = validate_image_file(src)
     w, h = info["width"], info["height"]
+
+    resolved_anchor = anchor_mode or ("hover_body" if (role or "").strip().lower() == "floating_support" else "ground")
+    is_loop = bool(loop) if loop is not None else state_name in ("idle", "run", "move", "victory", "shield")
+    is_hold = bool(hold) if hold is not None else state_name == "defeat"
+    is_defeat = state_name == "defeat"
 
     issues: list[dict[str, str]] = []
     grid_even = (w % cols == 0) and (h % rows == 0)
@@ -135,7 +254,9 @@ def run_state_qc(
     edge_touch_frames: list[int] = []
     semi_alpha_total = 0
     body_heights: list[int] = []
+    body_widths: list[int] = []
     foot_bottoms: list[int] = []
+    body_centers_y: list[float] = []
     cell_w = max(1, w // cols)
     cell_h = max(1, h // rows)
     gutter_clear_count = 0
@@ -157,7 +278,9 @@ def run_state_qc(
         else:
             gutter_clear_count += 1
         body_heights.append(fy1 - fy0 + 1)
+        body_widths.append(fx1 - fx0 + 1)
         foot_bottoms.append(fy1 + 1)
+        body_centers_y.append(0.5 * (fy0 + fy1))
 
     if empty_frames:
         issues.append(
@@ -194,7 +317,7 @@ def run_state_qc(
                 "code": "EXACT_DUPLICATE_FRAMES",
                 "severity": "WARN",
                 "category": "ai_art_failure",
-                "message": f"Exact duplicate frame pairs: {exact_dups}",
+                "message": f"Exact duplicate frame pairs (0-based): {exact_dups}",
             }
         )
     elif near_dups:
@@ -202,14 +325,86 @@ def run_state_qc(
             {
                 "code": "NEAR_DUPLICATE_FRAMES",
                 "severity": "WARN",
-                "category": "ai_art_failure",
-                "message": f"Near-duplicate frame pairs: {near_dups}",
+                "category": "animation_temporal",
+                "message": f"Near-duplicate frame pairs (0-based): {near_dups}",
             }
         )
 
+    # Temporal: row-repeat / mirrored half-cycle detection
+    row_repeats = _detect_row_repeats(frames, rows=rows, cols=cols)
+    if row_repeats:
+        issues.append(
+            {
+                "code": "ROW_REPEAT_DETECTED",
+                "severity": "WARN",
+                "category": "animation_temporal",
+                "message": f"Repeated/mirrored animation row(s) detected (0-based): {row_repeats}",
+            }
+        )
+
+    # Temporal: loop seam diff check for looping states
+    loop_seam_diff = _compute_loop_seam_diff(frames) if is_loop else 0.0
+    if is_loop and len(frames) >= 2 and loop_seam_diff > max_loop_seam_diff:
+        issues.append(
+            {
+                "code": "LOOP_SEAM_JUMP",
+                "severity": "WARN",
+                "category": "animation_temporal",
+                "message": f"Loop seam diff {loop_seam_diff:.1f} between frame {len(frames) - 1} and frame 0 exceeds {max_loop_seam_diff:.1f}.",
+            }
+        )
+
+    # Semantic: horizontal facing consistency heuristic (0-based frame indices)
+    facing_info = _detect_facing_inconsistency(frames, expected_facing=expected_facing)
+    if facing_info["flagged_frames"]:
+        issues.append(
+            {
+                "code": "FACING_INCONSISTENCY",
+                "severity": "WARN",
+                "category": "semantic_identity",
+                "message": f"Possible horizontal facing flip on 0-based frame(s): {facing_info['flagged_frames']}",
+            }
+        )
+
+    # Temporal: defeat final-hold / collapse check
+    defeat_hold_ok: bool | None = None
+    if is_hold and frames:
+        last_empty = (len(frames) - 1) in empty_frames
+        if last_empty:
+            defeat_hold_ok = False
+            issues.append(
+                {
+                    "code": "DEFEAT_HOLD_EMPTY",
+                    "severity": "FAIL",
+                    "category": "animation_temporal",
+                    "message": f"Final hold frame {len(frames) - 1} is empty.",
+                }
+            )
+        elif is_defeat and len(body_heights) >= 2:
+            # Defeat should visibly drop/collapse vs frame 0 unless already horizontal
+            ratio_h = body_heights[-1] / max(1.0, float(body_heights[0]))
+            aspect_last = body_widths[-1] / max(1.0, float(body_heights[-1]))
+            defeat_hold_ok = (ratio_h <= 0.85) or (aspect_last >= 1.1)
+            if not defeat_hold_ok:
+                issues.append(
+                    {
+                        "code": "DEFEAT_NO_COLLAPSE",
+                        "severity": "WARN",
+                        "category": "animation_temporal",
+                        "message": (
+                            f"Defeat final frame {len(frames) - 1} height is {ratio_h * 100:.0f}% of frame 0 "
+                            f"(aspect {aspect_last:.2f}); expected visible collapse hold."
+                        ),
+                    }
+                )
+        else:
+            defeat_hold_ok = True
+
     body_scale_drift_pct = 0.0
     foot_drift_px = 0
-    if body_heights:
+    hover_drift_px = 0.0
+    height_check_exempt = is_defeat
+    if body_heights and not height_check_exempt:
         med_bh = float(np.median(body_heights))
         baseline_bh = float(ref_body_height) if ref_body_height else med_bh
         max_dev = max(abs(bh - baseline_bh) for bh in body_heights)
@@ -223,7 +418,27 @@ def run_state_qc(
                     "message": f"Frame body height drift {body_scale_drift_pct:.1f}% exceeds {max_body_scale_drift_pct:.1f}%.",
                 }
             )
-    if foot_bottoms:
+    elif body_heights and height_check_exempt:
+        med_bh = float(np.median(body_heights))
+        baseline_bh = float(ref_body_height) if ref_body_height else med_bh
+        max_dev = max(abs(bh - baseline_bh) for bh in body_heights)
+        body_scale_drift_pct = round((max_dev / max(1.0, baseline_bh)) * 100.0, 2)
+
+    if resolved_anchor == "hover_body":
+        # Role-aware: floating_support uses hover body center instead of ground foot baseline
+        if body_centers_y:
+            med_cy = float(np.median(body_centers_y))
+            hover_drift_px = round(max(abs(cy - med_cy) for cy in body_centers_y), 2)
+            if hover_drift_px > max_hover_drift_px:
+                issues.append(
+                    {
+                        "code": "HOVER_ANCHOR_DRIFT",
+                        "severity": "WARN",
+                        "category": "animation_temporal",
+                        "message": f"Hover body-center Y drift {hover_drift_px:.1f}px exceeds {max_hover_drift_px}px.",
+                    }
+                )
+    elif foot_bottoms:
         med_fb = int(round(float(np.median(foot_bottoms))))
         foot_drift_px = max(abs(fb - med_fb) for fb in foot_bottoms)
         if foot_drift_px > max_foot_drift_px:
@@ -241,18 +456,26 @@ def run_state_qc(
     status = "FAIL" if has_fail else ("WARN" if has_warn else "PASS")
     confidence = "low" if empty_frames else ("medium" if info["format"] == "JPEG" else "high")
     classification = classify_qc_failure({"issues": issues})
+    issue_categories = sorted(
+        {str(i.get("category", "")) for i in issues if i.get("severity") in ("WARN", "FAIL") and i.get("category")}
+    )
 
     return {
         "schema_version": QC_SCHEMA_VERSION,
         "state": state_name,
+        "role": role,
+        "anchor_mode": resolved_anchor,
+        "height_check_exempt": height_check_exempt,
         "status": status,
         "confidence": confidence,
         "failure_classification": classification,
+        "issue_categories": issue_categories,
         "source_format": info["format"],
         "source_size": [w, h],
         "grid": f"{rows}x{cols}",
         "cell_estimate": [cell_w, cell_h],
         "frames_checked": len(frames),
+        "frame_index_base": 0,
         "metrics": {
             "grid_even": grid_even,
             "chroma_uniformity": chroma_uniformity,
@@ -262,8 +485,13 @@ def run_state_qc(
             "semi_alpha_pixels": semi_alpha_total,
             "exact_duplicate_pairs": [list(p) for p in exact_dups],
             "near_duplicate_pairs": [list(p) for p in near_dups],
+            "row_repeats": row_repeats,
+            "loop_seam_diff": loop_seam_diff,
+            "facing_flagged_frames": facing_info["flagged_frames"],
+            "defeat_hold_ok": defeat_hold_ok,
             "body_scale_drift_pct": body_scale_drift_pct,
             "foot_baseline_drift_px": foot_drift_px,
+            "hover_anchor_drift_px": hover_drift_px,
             "median_body_height": round(float(np.median(body_heights)), 2) if body_heights else 0.0,
         },
         "issues": issues,
@@ -271,15 +499,13 @@ def run_state_qc(
 
 
 def classify_qc_failure(qc_report: dict[str, Any]) -> str:
-    """Classify QC issues as 'none', 'deterministic_postprocess', 'ai_art_failure', or 'mixed'."""
+    """Classify QC issues into 'none', a taxonomy category, or 'mixed'."""
     cats = {str(i.get("category", "")) for i in qc_report.get("issues", []) if i.get("severity") in ("WARN", "FAIL")}
     cats.discard("")
     if not cats:
         return "none"
-    if cats == {"deterministic_postprocess"}:
-        return "deterministic_postprocess"
-    if cats == {"ai_art_failure"}:
-        return "ai_art_failure"
+    if len(cats) == 1:
+        return next(iter(cats))
     return "mixed"
 
 
@@ -325,6 +551,11 @@ def run_project_qc(
             expected_frames=int(st_plan["frames"]),
             key_color=str(proj["key_color"]),
             ref_body_height=ref_body_height if st_name != "idle" else None,
+            role=str(proj.get("role", "combatant")),
+            anchor_mode=st_plan.get("anchor_mode") or plan.get("anchor_mode"),
+            loop=bool(st_plan.get("loop", False)),
+            hold=bool(st_plan.get("hold", False)),
+            expected_facing=str(proj.get("facing", "right")),
         )
         if st_name == "idle" and qc["metrics"]["median_body_height"] > 0:
             ref_body_height = float(qc["metrics"]["median_body_height"])
