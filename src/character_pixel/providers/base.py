@@ -24,9 +24,10 @@ def compute_job_id(
     attempt: int,
     mode: str,
     repair_frames: list[int] | None = None,
+    raw_rev: str | None = None,
 ) -> str:
     """Compute a deterministic job identifier from canonical inputs."""
-    payload = {
+    payload: dict[str, Any] = {
         "attempt": int(attempt),
         "canonical_rev_hash": canonical_rev_hash,
         "character_id": character_id,
@@ -36,6 +37,8 @@ def compute_job_id(
         "repair_frames": sorted(int(i) for i in (repair_frames or [])),
         "state": state,
     }
+    if raw_rev is not None:
+        payload["raw_rev"] = str(raw_rev)
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
     return f"job_{hashlib.sha256(encoded).hexdigest()[:16]}"
 

@@ -103,11 +103,17 @@ def _find_job_record(
     character_id: str,
     job_id: str,
 ) -> tuple[str, str, dict[str, Any], dict[str, Any]]:
-    """Locate (state_name, raw_rev, journal, job_entry) across project raw revisions."""
+    """Locate (state_name, raw_rev, journal, job_entry) across project raw revisions.
+
+    Fails closed with ``DUPLICATE_JOB_ID_COLLISION`` if the same job_id exists in
+    more than one state/revision journal so an older revision can never be silently
+    overwritten.
+    """
     pdir = project_dir_for(projects_root, character_id)
     raw_root = resolve_safe_path(pdir, "raw")
     if not raw_root.is_dir():
         raise FactoryError("JOB_NOT_FOUND", f"No raw directory found for '{character_id}'")
+    matches: list[tuple[str, str, dict[str, Any], dict[str, Any]]] = []
     for state_dir in sorted(raw_root.iterdir()):
         if not state_dir.is_dir() or state_dir.is_symlink():
             continue
@@ -120,8 +126,20 @@ def _find_job_record(
             journal = load_job_journal(projects_root, character_id, state_dir.name, rev_dir.name)
             entry = journal.get("jobs", {}).get(job_id)
             if entry is not None:
-                return state_dir.name, rev_dir.name, journal, entry
-    raise FactoryError("JOB_NOT_FOUND", f"Job '{job_id}' not found in project '{character_id}'")
+                matches.append((state_dir.name, rev_dir.name, journal, entry))
+    if not matches:
+        raise FactoryError("JOB_NOT_FOUND", f"Job '{job_id}' not found in project '{character_id}'")
+    if len(matches) > 1:
+        locations = [f"{st}/{rv}" for st, rv, _, _ in matches]
+        raise FactoryError(
+            "DUPLICATE_JOB_ID_COLLISION",
+            (
+                f"Job '{job_id}' collides across multiple revisions ({', '.join(locations)}); "
+                "refusing to write to avoid silently overwriting a prior revision."
+            ),
+            details={"job_id": job_id, "locations": locations},
+        )
+    return matches[0]
 
 
 def list_jobs(
@@ -260,13 +278,17 @@ def dispatch_state_job(
     journal = load_job_journal(projects_root, character_id, state_name, resolved_rev)
     _check_unresolved_inflight(journal, state_name)
 
-    # Check bounded retry & permanent block state
+    # Check bounded retry & permanent block state across ALL revisions of this state
+    # sharing the same canonical_rev_hash so rev_002 increments attempt cleanly instead of resetting to 1.
     jobs_map = journal.setdefault("jobs", {})
-    prior_attempts = [
-        int(j.get("attempt", 0))
-        for j in jobs_map.values()
-        if j.get("canonical_rev_hash") == canonical_hash
-    ]
+    prior_attempts: list[int] = []
+    for rev_name in sorted(set(existing_raw_revs) | {resolved_rev}):
+        rev_journal = journal if rev_name == resolved_rev else load_job_journal(
+            projects_root, character_id, state_name, rev_name
+        )
+        for j in rev_journal.get("jobs", {}).values():
+            if j.get("canonical_rev_hash") == canonical_hash:
+                prior_attempts.append(int(j.get("attempt", 0)))
     attempt = (max(prior_attempts) + 1) if prior_attempts else 1
     max_attempts = max_retries + 1
 
@@ -319,6 +341,7 @@ def dispatch_state_job(
                 attempt=int(last_same.get("attempt", 1)),
                 mode=mode,
                 repair_frames=repair_frames,
+                raw_rev=resolved_rev,
             )
             if last_same.get("job_id") == same_id and last_same.get("status") == "WAITING_FOR_AGENT":
                 return dict(last_same)
@@ -338,6 +361,7 @@ def dispatch_state_job(
         attempt=attempt,
         mode=mode,
         repair_frames=repair_frames,
+        raw_rev=resolved_rev,
     )
 
     output_target = f"raw/{state_name}/{resolved_rev}/{state_name}.png"

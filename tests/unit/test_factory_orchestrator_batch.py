@@ -30,6 +30,7 @@ from character_pixel.factory import (
     record_job_failure,
     register_canonical_candidate,
     resume_batch,
+    rollback_state_revision,
     run_batch,
 )
 from character_pixel.providers import AntigravityImageProvider, get_provider
@@ -227,3 +228,62 @@ def test_batch_pause_resume_skips_accepted_and_cancel(tmp_path: Path) -> None:
     with pytest.raises(FactoryError) as exc_info:
         resume_batch(root, batch_dir2)
     assert exc_info.value.code == "BATCH_CANCELLED"
+
+
+def test_repair_revision_distinct_job_id_preserves_prior_and_rolls_back(tmp_path: Path) -> None:
+    """Regression test for #93: rev_002 repair must get attempt=2, distinct job_id, and preserve rev_001."""
+    root = tmp_path / "projects"
+    _setup_ready_project(root, "repair_rev_bot", tmp_path, states=["attack"])
+
+    # Attempt 1 -> rev_001
+    job1 = dispatch_state_job(root, "repair_rev_bot", "attack", mode="agent_assisted")
+    assert job1["raw_rev"] == "rev_001"
+    assert job1["attempt"] == 1
+    sheet1 = _make_sheet(tmp_path / "attack_a1.png", rows=2, cols=3, cell=32, fmt="PNG")
+    sha1 = sha256_file(sheet1)
+    rcpt1 = import_job_result(root, "repair_rev_bot", job1["job_id"], sheet1, expected_sha256=sha1)
+    rev1_path = root / "repair_rev_bot" / rcpt1["output_path"]
+    assert rev1_path.is_file()
+    assert sha256_file(rev1_path) == sha1
+
+    # Attempt 2 -> rev_002 (same canonical_rev_hash & same prompt)
+    job2 = dispatch_state_job(root, "repair_rev_bot", "attack", mode="agent_assisted")
+    assert job2["raw_rev"] == "rev_002"
+    assert job2["attempt"] == 2
+    assert job2["job_id"] != job1["job_id"]
+
+    # Create visually distinct sheet for attempt 2
+    sheet2_img = Image.new("RGB", (96, 64), (0, 255, 0))
+    arr2 = np.array(sheet2_img, dtype=np.uint8)
+    for r in range(2):
+        for c in range(3):
+            arr2[r * 32 + 4 : r * 32 + 28, c * 32 + 6 : c * 32 + 26] = (230, 80 + r * 40, 60 + c * 30)
+    sheet2 = tmp_path / "attack_a2.png"
+    Image.fromarray(arr2, mode="RGB").save(sheet2, format="PNG")
+    sha2 = sha256_file(sheet2)
+    assert sha2 != sha1
+
+    rcpt2 = import_job_result(root, "repair_rev_bot", job2["job_id"], sheet2, expected_sha256=sha2)
+    rev2_path = root / "repair_rev_bot" / rcpt2["output_path"]
+    assert rev2_path.is_file()
+    assert sha256_file(rev2_path) == sha2
+    # rev_001 MUST remain untouched byte-for-byte
+    assert sha256_file(rev1_path) == sha1
+
+    # Rollback rev_002 -> rev_001 -> rev_002
+    rb1 = rollback_state_revision(root, "repair_rev_bot", "attack", "rev_001")
+    assert rb1["current_rev"] == "rev_001"
+    assert load_animation_plan(root, "repair_rev_bot")["states"]["attack"]["raw_rev"] == "rev_001"
+    rb2 = rollback_state_revision(root, "repair_rev_bot", "attack", "rev_002")
+    assert rb2["current_rev"] == "rev_002"
+    assert load_animation_plan(root, "repair_rev_bot")["states"]["attack"]["raw_rev"] == "rev_002"
+
+    # Defense-in-depth: duplicate job_id planted across revisions must fail closed
+    j1 = load_job_journal(root, "repair_rev_bot", "attack", "rev_001")
+    j2 = load_job_journal(root, "repair_rev_bot", "attack", "rev_002")
+    j2["jobs"][job1["job_id"]] = dict(j1["jobs"][job1["job_id"]])
+    j2_path = root / "repair_rev_bot" / "raw" / "attack" / "rev_002" / "journal.json"
+    j2_path.write_text(json.dumps(j2, indent=2), encoding="utf-8")
+    with pytest.raises(FactoryError) as exc_dup:
+        import_job_result(root, "repair_rev_bot", job1["job_id"], sheet1, expected_sha256=sha1)
+    assert exc_dup.value.code == "DUPLICATE_JOB_ID_COLLISION"
