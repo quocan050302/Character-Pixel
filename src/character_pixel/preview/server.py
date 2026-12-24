@@ -2792,7 +2792,7 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
                     code = str(getattr(exc, "code", "") or "").upper()
                     if code == "OVERWRITE_REFUSED":
                         self._send_json(HTTPStatus.CONFLICT, {"error": str(exc), "code": code})
-                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY")):
+                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY", "INVALID_PATH")):
                         self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc), "code": code})
                     elif code:
                         self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "code": code})
@@ -2805,7 +2805,7 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
                         raise
                     if code == "OVERWRITE_REFUSED":
                         self._send_json(HTTPStatus.CONFLICT, {"error": str(exc), "code": code})
-                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY")):
+                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY", "INVALID_PATH")):
                         self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc), "code": code})
                     else:
                         self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "code": code})
@@ -2856,7 +2856,7 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
                     code = str(getattr(exc, "code", "") or "").upper()
                     if code == "OVERWRITE_REFUSED":
                         self._send_json(HTTPStatus.CONFLICT, {"error": str(exc), "code": code})
-                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY")):
+                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY", "INVALID_PATH")):
                         self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc), "code": code})
                     elif code:
                         self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "code": code})
@@ -2869,7 +2869,7 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
                         raise
                     if code == "OVERWRITE_REFUSED":
                         self._send_json(HTTPStatus.CONFLICT, {"error": str(exc), "code": code})
-                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY")):
+                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY", "INVALID_PATH")):
                         self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc), "code": code})
                     else:
                         self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "code": code})
@@ -2916,7 +2916,7 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
                     code = str(getattr(exc, "code", "") or "").upper()
                     if code == "OVERWRITE_REFUSED":
                         self._send_json(HTTPStatus.CONFLICT, {"error": str(exc), "code": code})
-                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY")):
+                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY", "INVALID_PATH")):
                         self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc), "code": code})
                     elif code:
                         self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "code": code})
@@ -2929,7 +2929,7 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
                         raise
                     if code == "OVERWRITE_REFUSED":
                         self._send_json(HTTPStatus.CONFLICT, {"error": str(exc), "code": code})
-                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY")):
+                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY", "INVALID_PATH")):
                         self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc), "code": code})
                     else:
                         self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "code": code})
