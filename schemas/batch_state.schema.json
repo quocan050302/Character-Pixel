@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/quocan050302/Character-Pixel/schemas/batch_state.schema.json",
+  "title": "Character-Pixel Batch Scheduler State",
+  "description": "Atomic checkpoint state for multi-character batch generation and resume.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "batch_id",
+    "mode",
+    "status",
+    "paused",
+    "cancelled",
+    "characters",
+    "summary"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "pattern": "^1\\.[0-9]+(\\.[0-9]+)?$" },
+    "batch_id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+    "mode": { "type": "string", "enum": ["agent_assisted", "offline_manual"] },
+    "status": {
+      "type": "string",
+      "enum": [
+        "PENDING",
+        "WAITING_FOR_AGENT",
+        "RUNNING",
+        "GENERATED",
+        "TECHNICAL_PASS",
+        "REVIEW_PENDING",
+        "NEEDS_REPAIR",
+        "BLOCKED",
+        "CANCELLED",
+        "APPROVED"
+      ]
+    },
+    "paused": { "type": "boolean" },
+    "cancelled": { "type": "boolean" },
+    "characters": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["character_id", "status", "states"],
+        "properties": {
+          "character_id": { "type": "string" },
+          "status": { "type": "string" },
+          "profile": { "type": "string" },
+          "canonical_rev": { "type": ["string", "null"] },
+          "last_error": { "type": ["string", "null"] },
+          "states": { "type": "object" }
+        }
+      }
+    },
+    "summary": { "type": "object" },
+    "events": { "type": "array", "items": { "type": "object" } }
+  }
+}

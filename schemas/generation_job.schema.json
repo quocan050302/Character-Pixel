@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/quocan050302/Character-Pixel/schemas/generation_job.schema.json",
+  "title": "Character-Pixel Generation Job Request",
+  "description": "Deterministic generation job request emitted for agent_assisted or offline_manual providers.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "job_id",
+    "mode",
+    "provider",
+    "character_id",
+    "state",
+    "grid",
+    "rows",
+    "cols",
+    "frames",
+    "fps",
+    "key_color",
+    "input_sha256",
+    "canonical_rev",
+    "canonical_rev_hash",
+    "prompt_template_version",
+    "rendered_prompt",
+    "attempt",
+    "max_attempts",
+    "status",
+    "output_target"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "pattern": "^1\\.[0-9]+(\\.[0-9]+)?$" },
+    "job_id": { "type": "string", "pattern": "^job_[a-f0-9]{16}$" },
+    "mode": { "type": "string", "enum": ["agent_assisted", "offline_manual"] },
+    "provider": { "type": "string", "minLength": 1 },
+    "character_id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+    "state": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+    "grid": { "type": "string", "pattern": "^[0-9]+x[0-9]+$" },
+    "rows": { "type": "integer", "minimum": 1 },
+    "cols": { "type": "integer", "minimum": 1 },
+    "frames": { "type": "integer", "minimum": 1 },
+    "fps": { "type": "number", "exclusiveMinimum": 0 },
+    "key_color": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+    "input_path": { "type": ["string", "null"] },
+    "input_sha256": { "type": ["string", "null"] },
+    "canonical_rev": { "type": "string", "minLength": 1 },
+    "canonical_rev_hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "prompt_template_version": { "type": "string", "minLength": 1 },
+    "rendered_prompt": { "type": "string", "minLength": 1 },
+    "attempt": { "type": "integer", "minimum": 1 },
+    "max_attempts": { "type": "integer", "minimum": 1 },
+    "status": {
+      "type": "string",
+      "enum": [
+        "PENDING",
+        "WAITING_FOR_AGENT",
+        "RUNNING",
+        "GENERATED",
+        "BLOCKED",
+        "FAILED",
+        "UNKNOWN_PROVIDER_RESULT",
+        "CANCELLED"
+      ]
+    },
+    "output_target": { "type": "string", "minLength": 1 },
+    "repair_frames": {
+      "type": "array",
+      "items": { "type": "integer", "minimum": 0 }
+    },
+    "dispatch_instructions": { "type": "string" }
+  }
+}

@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/quocan050302/Character-Pixel/schemas/factory_project.schema.json",
+  "title": "Character-Pixel Factory Project Metadata",
+  "description": "Versioned standalone character factory project definition stored at projects/<character_id>/project.json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "character_id",
+    "tier",
+    "role",
+    "facing",
+    "profile",
+    "key_color",
+    "cell",
+    "pivot",
+    "body_anchor",
+    "display_scale",
+    "state_selection",
+    "status",
+    "owner_approved",
+    "game_integration_ready"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "pattern": "^1\\.[0-9]+(\\.[0-9]+)?$" },
+    "character_id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+    "tier": { "type": "string", "enum": ["standard", "elite", "boss"] },
+    "role": { "type": "string", "minLength": 1 },
+    "facing": { "type": "string", "enum": ["right", "left", "front", "back"] },
+    "profile": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+    "key_color": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+    "cell": {
+      "type": "array",
+      "prefixItems": [
+        { "type": "integer", "minimum": 16, "maximum": 1024 },
+        { "type": "integer", "minimum": 16, "maximum": 1024 }
+      ],
+      "items": false,
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "pivot": {
+      "type": "array",
+      "prefixItems": [
+        { "type": "integer", "minimum": 0 },
+        { "type": "integer", "minimum": 0 }
+      ],
+      "items": false,
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "body_anchor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y"],
+      "properties": {
+        "x": { "type": "integer", "minimum": 0 },
+        "y": { "type": "integer", "minimum": 0 },
+        "target_body_width": { "type": ["integer", "null"], "minimum": 1 },
+        "safe_margin": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "display_scale": { "type": "number", "exclusiveMinimum": 0 },
+    "state_selection": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+      "minItems": 1
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "PENDING",
+        "WAITING_FOR_AGENT",
+        "RUNNING",
+        "GENERATED",
+        "TECHNICAL_PASS",
+        "REVIEW_PENDING",
+        "NEEDS_REPAIR",
+        "BLOCKED",
+        "CANCELLED",
+        "APPROVED"
+      ]
+    },
+    "current_canonical_rev": { "type": ["string", "null"] },
+    "approved_canonical_rev": { "type": ["string", "null"] },
+    "current_build_rev": { "type": ["string", "null"] },
+    "inputs": { "type": "object" },
+    "revisions": { "type": "object" },
+    "releases": {
+      "type": "array",
+      "items": { "type": "object" }
+    },
+    "license": {
+      "oneOf": [
+        { "type": "string" },
+        { "type": "object" }
+      ]
+    },
+    "owner_approved": { "type": "boolean" },
+    "game_integration_ready": { "type": "boolean", "const": false },
+    "notes": { "type": ["string", "null"] },
+    "migrated_from": { "type": ["string", "null"] }
+  }
+}

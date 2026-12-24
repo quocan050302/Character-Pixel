@@ -17,6 +17,38 @@ from character_pixel.config import (
     find_repo_root,
     normalize_hex_color,
 )
+from character_pixel.factory import (
+    FactoryError,
+    apply_frame_patch,
+    approve_canonical,
+    build_identity_lock,
+    build_project,
+    cancel_batch,
+    create_animation_plan,
+    create_batch,
+    dispatch_state_job,
+    export_project,
+    get_provider_status,
+    import_job_result,
+    import_project_reference,
+    init_project,
+    list_jobs,
+    list_projects,
+    load_animation_plan,
+    load_batch,
+    load_project,
+    migrate_legacy_config,
+    pause_batch,
+    plan_targeted_repair,
+    register_canonical_candidate,
+    reconcile_unknown_job,
+    resume_batch,
+    rollback_project_release,
+    rollback_state_revision,
+    run_batch,
+    run_project_qc,
+    save_review_decision,
+)
 from character_pixel.integrations.apl import (
     SUPPORTED_PROFILES as APL_SUPPORTED_PROFILES,
     apply_apl_plan,
@@ -394,6 +426,353 @@ def _cmd_apl_rollback(args: argparse.Namespace) -> int:
     return 0
 
 
+def _parse_int_list(spec: str | None) -> list[int] | None:
+    if not spec:
+        return None
+    return [int(tok.strip()) for tok in spec.split(",") if tok.strip()]
+
+
+def _cmd_factory_init(args: argparse.Namespace) -> int:
+    root = Path(args.projects_root)
+    cell = _parse_pair(args.cell, "x") if args.cell else None
+    pivot = _parse_pair(args.pivot, ",") if args.pivot else None
+    states = [s.strip() for s in args.states.split(",") if s.strip()] if args.states else None
+    proj = init_project(
+        root,
+        args.character_id,
+        tier=args.tier,
+        role=args.role,
+        facing=args.facing,
+        profile=args.profile,
+        key_color=args.key_color,
+        cell=cell,
+        pivot=pivot,
+        display_scale=args.display_scale,
+        state_selection=states,
+        notes=args.notes,
+        force=args.force,
+    )
+    if args.reference:
+        crop = [int(v.strip()) for v in args.crop_box.split(",")] if args.crop_box else None
+        import_project_reference(root, args.character_id, Path(args.reference), crop_box=crop, allow_replace=args.force)
+    if args.canonical:
+        register_canonical_candidate(root, args.character_id, Path(args.canonical))
+        build_identity_lock(root, args.character_id)
+    plan = create_animation_plan(root, args.character_id)
+    proj = load_project(root, args.character_id)
+    payload = {"ok": True, "project": proj, "total_frames": plan["total_frames"], "state_count": len(plan["states"])}
+    _emit(
+        payload,
+        args.json,
+        [f"Initialized factory project '{proj['character_id']}' ({proj['tier']}, {proj['profile']}, {plan['total_frames']}f)"],
+    )
+    return 0
+
+
+def _cmd_factory_status(args: argparse.Namespace) -> int:
+    root = Path(args.projects_root)
+    providers = get_provider_status()
+    if not args.character_id:
+        items = list_projects(root)
+        payload = {
+            "ok": True,
+            "projects_count": len(items),
+            "projects": [
+                {
+                    "character_id": p["character_id"],
+                    "tier": p["tier"],
+                    "profile": p["profile"],
+                    "status": p["status"],
+                    "current_canonical_rev": p.get("current_canonical_rev"),
+                    "current_build_rev": p.get("current_build_rev"),
+                    "owner_approved": p.get("owner_approved", False),
+                    "game_integration_ready": False,
+                }
+                for p in items
+            ],
+            "providers": providers,
+        }
+        lines = [f"Factory projects: {len(items)} (direct_ai={providers['direct_ai_execution_available']})"]
+        for p in payload["projects"]:
+            lines.append(f"  {p['character_id']} [{p['status']}] tier={p['tier']} profile={p['profile']} build={p['current_build_rev']}")
+        _emit(payload, args.json, lines)
+        return 0
+
+    proj = load_project(root, args.character_id)
+    plan = None
+    try:
+        plan = load_animation_plan(root, args.character_id)
+    except FactoryError:
+        plan = None
+    jobs = list_jobs(root, args.character_id)
+    payload = {
+        "ok": True,
+        "project": proj,
+        "plan": plan,
+        "jobs": jobs,
+        "providers": providers,
+    }
+    lines = [
+        f"Project '{proj['character_id']}' status={proj['status']} tier={proj['tier']} profile={proj['profile']}",
+        f"  canonical={proj.get('current_canonical_rev')} build={proj.get('current_build_rev')} owner_approved={proj.get('owner_approved', False)} game_integration_ready=False",
+        f"  jobs={len(jobs)} direct_ai={providers['direct_ai_execution_available']}",
+    ]
+    _emit(payload, args.json, lines)
+    return 0
+
+
+def _cmd_factory_plan(args: argparse.Namespace) -> int:
+    root = Path(args.projects_root)
+    states = [s.strip() for s in args.states.split(",") if s.strip()] if args.states else None
+    plan = create_animation_plan(root, args.character_id, profile=args.profile, states=states)
+    _emit(
+        {"ok": True, "plan": plan},
+        args.json,
+        [f"Planned '{plan['character_id']}' ({plan['profile']}): {len(plan['states'])} states, {plan['total_frames']} frames"],
+    )
+    return 0
+
+
+def _cmd_factory_generate(args: argparse.Namespace) -> int:
+    root = Path(args.projects_root)
+    plan = load_animation_plan(root, args.character_id)
+    target_states = [args.state] if args.state else list(plan.get("state_order", []))
+    repair_frames = _parse_int_list(args.repair_frames)
+    dispatched: list[dict[str, Any]] = []
+    for st in target_states:
+        res = dispatch_state_job(
+            root,
+            args.character_id,
+            st,
+            mode=args.mode,
+            raw_rev=args.raw_rev,
+            max_retries=args.max_retries,
+            repair_frames=repair_frames,
+        )
+        dispatched.append(res)
+    payload = {
+        "ok": True,
+        "character_id": args.character_id,
+        "mode": args.mode,
+        "jobs_count": len(dispatched),
+        "jobs": dispatched,
+        "direct_ai_execution_available": False,
+    }
+    lines = [f"Dispatched {len(dispatched)} {args.mode} job(s) for '{args.character_id}' (status=WAITING_FOR_AGENT):"]
+    for j in dispatched:
+        lines.append(f"  {j['state']}: {j['job_id']} [{j['status']}] -> {j['request_path']}")
+    _emit(payload, args.json, lines)
+    return 0
+
+
+def _cmd_factory_import_result(args: argparse.Namespace) -> int:
+    root = Path(args.projects_root)
+    receipt = import_job_result(
+        root,
+        args.character_id,
+        args.job_id,
+        Path(args.image),
+        receipt_path=Path(args.receipt) if args.receipt else None,
+        expected_sha256=args.sha256,
+        model=args.model,
+    )
+    _emit(
+        {"ok": True, "receipt": receipt},
+        args.json,
+        [f"Imported '{receipt['state']}' job={receipt['job_id']} format={receipt['output_format']} sha256={receipt['output_sha256'][:12]}"],
+    )
+    return 0
+
+
+def _cmd_factory_review(args: argparse.Namespace) -> int:
+    root = Path(args.projects_root)
+    result: dict[str, Any] = {"ok": True, "character_id": args.character_id}
+    lines: list[str] = []
+    if args.approve_canonical:
+        meta = approve_canonical(
+            root,
+            args.character_id,
+            rev=args.canonical_rev,
+            reviewer=args.reviewer,
+            notes=args.notes,
+        )
+        build_identity_lock(root, args.character_id, canonical_rev=meta["revision"])
+        result["canonical_approval"] = meta
+        lines.append(f"Approved canonical '{meta['revision']}' for '{args.character_id}' by {args.reviewer}")
+    if args.qc or (not args.approve_canonical and not args.record_decision):
+        qc = run_project_qc(root, args.character_id)
+        result["qc"] = qc
+        lines.append(f"QC '{args.character_id}': {qc['overall_status']} (technical_pass={qc['technical_pass']})")
+    if args.record_decision:
+        dec = save_review_decision(
+            root,
+            args.character_id,
+            reviewer=args.reviewer,
+            visual_reviewer_pass=args.visual_pass,
+            owner_approved=args.owner_approve,
+            notes=args.notes or "",
+            state=args.state,
+        )
+        result["decision"] = dec
+        lines.append(f"Recorded review decision: visual_pass={dec['visual_reviewer_pass']} owner_approved={dec['owner_approved']}")
+    _emit(result, args.json, lines)
+    return 0
+
+
+def _cmd_factory_repair(args: argparse.Namespace) -> int:
+    root = Path(args.projects_root)
+    if args.rollback_rev:
+        res = rollback_state_revision(root, args.character_id, args.state, args.rollback_rev)
+        _emit(res, args.json, [f"Rolled back '{args.character_id}/{args.state}' -> {res['current_rev']}"])
+        return 0
+    if args.reconcile_job:
+        res = reconcile_unknown_job(
+            root,
+            args.character_id,
+            args.reconcile_job,
+            resolution=args.resolution,
+            notes=args.reason,
+        )
+        _emit({"ok": True, "job": res}, args.json, [f"Reconciled job '{args.reconcile_job}' -> {res['status']}"])
+        return 0
+    if args.patch_frame is not None:
+        if not args.patch_image:
+            raise FactoryError("MISSING_PATCH_IMAGE", "--patch-image is required with --patch-frame")
+        res = apply_frame_patch(
+            root,
+            args.character_id,
+            args.state,
+            {args.patch_frame: Path(args.patch_image)},
+            reason=args.reason,
+        )
+        _emit(
+            {"ok": True, **res},
+            args.json,
+            [f"Patched '{args.character_id}/{args.state}' frame {args.patch_frame} -> {res['new_rev']}"],
+        )
+        return 0
+
+    frames = _parse_int_list(args.frames)
+    ticket = plan_targeted_repair(
+        root,
+        args.character_id,
+        args.state,
+        frame_indices=frames,
+        reason=args.reason,
+    )
+    _emit(
+        {"ok": True, "ticket": ticket},
+        args.json,
+        [f"Planned targeted repair for '{args.character_id}/{args.state}' ({ticket['scope']}) -> {ticket['ticket_path']}"],
+    )
+    return 0
+
+
+def _cmd_factory_build(args: argparse.Namespace) -> int:
+    res = build_project(
+        Path(args.projects_root),
+        args.character_id,
+        build_rev=args.build_rev,
+        profile_override=args.profile,
+        schema_version=args.schema_version,
+        export_previews_flag=not args.no_previews,
+        validate_output=not args.skip_validate,
+    )
+    _emit(
+        res,
+        args.json,
+        [
+            f"Built factory project '{res['character_id']}' ({res['build_rev']}): "
+            f"{res['total_frames']}f across {res['pages_count']} page(s) qc={res['qc_overall_status']}",
+            f"  gates: technical={res['gates']['technical_pass']} visual={res['gates']['visual_reviewer_pass']} "
+            f"owner={res['gates']['owner_approved']} export_compat={res['gates']['export_compatible']} "
+            f"game_ready={res['gates']['game_integration_ready']}",
+        ],
+    )
+    return 0
+
+
+def _cmd_factory_export(args: argparse.Namespace) -> int:
+    res = export_project(
+        Path(args.projects_root),
+        args.character_id,
+        target=args.target,
+        output_dir=Path(args.output_dir),
+        build_rev=args.build_rev,
+        allow_aliases=args.allow_aliases,
+        allow_overwrite=args.allow_overwrite,
+    )
+    _emit(
+        res,
+        args.json,
+        [f"Exported '{args.character_id}' ({res['build_rev']}) target={args.target} -> {args.output_dir}"],
+    )
+    return 0
+
+
+def _cmd_factory_batch(args: argparse.Namespace) -> int:
+    root = Path(args.projects_root)
+    bdir = Path(args.batch_dir)
+    if args.cancel:
+        batch = cancel_batch(bdir, reason=args.reason or "cancelled via CLI")
+    elif args.pause:
+        batch = pause_batch(bdir, reason=args.reason or "paused via CLI")
+    elif args.status:
+        batch = load_batch(bdir)
+    elif args.characters:
+        cids = [c.strip() for c in args.characters.split(",") if c.strip()]
+        create_batch(root, bdir, cids, batch_id=args.batch_id, mode=args.mode)
+        batch = run_batch(root, bdir, force_states=args.force, max_retries=args.max_retries) if args.run else load_batch(bdir)
+    else:
+        batch = run_batch(root, bdir, force_states=args.force, max_retries=args.max_retries)
+    _emit(
+        {"ok": True, "batch": batch},
+        args.json,
+        [f"Batch '{batch['batch_id']}' status={batch['status']} paused={batch['paused']} cancelled={batch['cancelled']} chars={batch['summary'].get('total_characters', 0)}"],
+    )
+    return 0
+
+
+def _cmd_factory_resume(args: argparse.Namespace) -> int:
+    batch = resume_batch(Path(args.projects_root), Path(args.batch_dir), max_retries=args.max_retries)
+    _emit(
+        {"ok": True, "batch": batch},
+        args.json,
+        [f"Resumed batch '{batch['batch_id']}' status={batch['status']} chars={batch['summary'].get('total_characters', 0)}"],
+    )
+    return 0
+
+
+def _cmd_factory_migrate(args: argparse.Namespace) -> int:
+    res = migrate_legacy_config(
+        Path(args.config),
+        Path(args.projects_root),
+        character_id=args.character_id,
+        profile=args.profile,
+        role=args.role,
+        facing=args.facing,
+        copy_assets=not args.no_copy_assets,
+        force=args.force,
+    )
+    _emit(
+        {"ok": True, **res},
+        args.json,
+        [f"Migrated '{args.config}' -> project '{res['project']['character_id']}' ({len(res['copied_states'])} raw states copied)"],
+    )
+    return 0
+
+
+def _cmd_factory_rollback(args: argparse.Namespace) -> int:
+    res = rollback_project_release(
+        Path(args.projects_root),
+        args.character_id,
+        args.build_rev,
+        reason=args.reason,
+    )
+    _emit(res, args.json, [f"Rolled back '{args.character_id}' release {res['from_rev']} -> {res['current_build_rev']}"])
+    return 0
+
+
 def _cmd_demo(args: argparse.Namespace) -> int:
     repo_root = find_repo_root()
     candidates = [
@@ -568,6 +947,160 @@ def build_parser() -> argparse.ArgumentParser:
     p_apl_rb.add_argument("--json", action="store_true")
     p_apl_rb.set_defaults(func=_cmd_apl_rollback)
 
+    # standalone character factory
+    p_fac = sub.add_parser("factory", help="Standalone Character Generation Factory (R1-R6, R9)")
+    fac_sub = p_fac.add_subparsers(dest="factory_command", required=True)
+
+    pf_init = fac_sub.add_parser("init", help="Create a versioned factory project")
+    pf_init.add_argument("character_id", help="ASCII snake_case character ID")
+    pf_init.add_argument("--projects-root", default="projects")
+    pf_init.add_argument("--tier", default="standard", choices=("standard", "elite", "boss"))
+    pf_init.add_argument("--role", default="combatant")
+    pf_init.add_argument("--facing", default="right", choices=("right", "left", "front", "back"))
+    pf_init.add_argument("--profile", default="apl_legacy_9state")
+    pf_init.add_argument("--key-color", default="#00FF00")
+    pf_init.add_argument("--cell", help="Cell WxH override")
+    pf_init.add_argument("--pivot", help="Pivot X,Y override")
+    pf_init.add_argument("--display-scale", type=float, default=1.0)
+    pf_init.add_argument("--states", help="Comma-separated state selection override")
+    pf_init.add_argument("--reference", help="Optional reference image (PNG/JPEG/WebP)")
+    pf_init.add_argument("--crop-box", help="Optional crop box x0,y0,x1,y1")
+    pf_init.add_argument("--canonical", help="Optional canonical sprite image")
+    pf_init.add_argument("--notes")
+    pf_init.add_argument("--force", action="store_true")
+    pf_init.add_argument("--json", action="store_true")
+    pf_init.set_defaults(func=_cmd_factory_init)
+
+    pf_stat = fac_sub.add_parser("status", help="Show factory project(s) and honest provider status")
+    pf_stat.add_argument("character_id", nargs="?")
+    pf_stat.add_argument("--projects-root", default="projects")
+    pf_stat.add_argument("--json", action="store_true")
+    pf_stat.set_defaults(func=_cmd_factory_status)
+
+    pf_plan = fac_sub.add_parser("plan", help="Create/refresh animation_plan.json")
+    pf_plan.add_argument("character_id")
+    pf_plan.add_argument("--projects-root", default="projects")
+    pf_plan.add_argument("--profile")
+    pf_plan.add_argument("--states", help="Comma-separated state list override")
+    pf_plan.add_argument("--json", action="store_true")
+    pf_plan.set_defaults(func=_cmd_factory_plan)
+
+    pf_gen = fac_sub.add_parser("generate", help="Emit honest agent_assisted or offline_manual job request(s)")
+    pf_gen.add_argument("character_id")
+    pf_gen.add_argument("--projects-root", default="projects")
+    pf_gen.add_argument("--state", help="Single state to dispatch (default: all planned)")
+    pf_gen.add_argument("--mode", default="agent_assisted", choices=("agent_assisted", "offline_manual"))
+    pf_gen.add_argument("--raw-rev")
+    pf_gen.add_argument("--max-retries", type=int, default=2)
+    pf_gen.add_argument("--repair-frames", help="Comma-separated frame indices for targeted repair")
+    pf_gen.add_argument("--json", action="store_true")
+    pf_gen.set_defaults(func=_cmd_factory_generate)
+
+    pf_imp = fac_sub.add_parser("import-result", help="Import generated/manual sheet with SHA-256 verification")
+    pf_imp.add_argument("character_id")
+    pf_imp.add_argument("--projects-root", default="projects")
+    pf_imp.add_argument("--job-id", required=True)
+    pf_imp.add_argument("--image", required=True)
+    pf_imp.add_argument("--receipt")
+    pf_imp.add_argument("--sha256")
+    pf_imp.add_argument("--model", default="agent_image_generator")
+    pf_imp.add_argument("--json", action="store_true")
+    pf_imp.set_defaults(func=_cmd_factory_import_result)
+
+    pf_rev = fac_sub.add_parser("review", help="Run machine QC and/or record explicit review/approval")
+    pf_rev.add_argument("character_id")
+    pf_rev.add_argument("--projects-root", default="projects")
+    pf_rev.add_argument("--qc", action="store_true")
+    pf_rev.add_argument("--approve-canonical", action="store_true")
+    pf_rev.add_argument("--canonical-rev")
+    pf_rev.add_argument("--record-decision", action="store_true")
+    pf_rev.add_argument("--visual-pass", action="store_true")
+    pf_rev.add_argument("--owner-approve", action="store_true")
+    pf_rev.add_argument("--state")
+    pf_rev.add_argument("--reviewer", default="owner")
+    pf_rev.add_argument("--notes")
+    pf_rev.add_argument("--json", action="store_true")
+    pf_rev.set_defaults(func=_cmd_factory_review)
+
+    pf_rep = fac_sub.add_parser("repair", help="Plan targeted repair, patch frame, rollback state, or reconcile job")
+    pf_rep.add_argument("character_id")
+    pf_rep.add_argument("--projects-root", default="projects")
+    pf_rep.add_argument("--state", required=True)
+    pf_rep.add_argument("--frames", help="Comma-separated frame indices for repair ticket")
+    pf_rep.add_argument("--patch-frame", type=int)
+    pf_rep.add_argument("--patch-image")
+    pf_rep.add_argument("--rollback-rev")
+    pf_rep.add_argument("--reconcile-job")
+    pf_rep.add_argument("--resolution", default="failed", choices=("failed", "cancelled"))
+    pf_rep.add_argument("--reason", default="targeted repair")
+    pf_rep.add_argument("--json", action="store_true")
+    pf_rep.set_defaults(func=_cmd_factory_repair)
+
+    pf_bld = fac_sub.add_parser("build", help="Build factory project revision via deterministic offline pipeline")
+    pf_bld.add_argument("character_id")
+    pf_bld.add_argument("--projects-root", default="projects")
+    pf_bld.add_argument("--build-rev")
+    pf_bld.add_argument("--profile")
+    pf_bld.add_argument("--schema-version", default="2.0.0")
+    pf_bld.add_argument("--no-previews", action="store_true")
+    pf_bld.add_argument("--skip-validate", action="store_true")
+    pf_bld.add_argument("--json", action="store_true")
+    pf_bld.set_defaults(func=_cmd_factory_build)
+
+    pf_exp = fac_sub.add_parser("export", help="Export built factory project revision")
+    pf_exp.add_argument("character_id")
+    pf_exp.add_argument("--projects-root", default="projects")
+    pf_exp.add_argument("--target", required=True, choices=("generic", "roblox"))
+    pf_exp.add_argument("-o", "--output-dir", required=True)
+    pf_exp.add_argument("--build-rev")
+    pf_exp.add_argument("--allow-aliases", action="store_true")
+    pf_exp.add_argument("--allow-overwrite", action="store_true")
+    pf_exp.add_argument("--json", action="store_true")
+    pf_exp.set_defaults(func=_cmd_factory_export)
+
+    pf_bat = fac_sub.add_parser("batch", help="Create, run, inspect, pause, or cancel a batch checkpoint")
+    pf_bat.add_argument("--projects-root", default="projects")
+    pf_bat.add_argument("--batch-dir", required=True)
+    pf_bat.add_argument("--batch-id", default="batch_default")
+    pf_bat.add_argument("--characters", help="Comma-separated character IDs to initialize batch")
+    pf_bat.add_argument("--mode", default="agent_assisted", choices=("agent_assisted", "offline_manual"))
+    pf_bat.add_argument("--run", action="store_true")
+    pf_bat.add_argument("--pause", action="store_true")
+    pf_bat.add_argument("--cancel", action="store_true")
+    pf_bat.add_argument("--status", action="store_true")
+    pf_bat.add_argument("--force", action="store_true")
+    pf_bat.add_argument("--max-retries", type=int, default=2)
+    pf_bat.add_argument("--reason")
+    pf_bat.add_argument("--json", action="store_true")
+    pf_bat.set_defaults(func=_cmd_factory_batch)
+
+    pf_res = fac_sub.add_parser("resume", help="Resume a paused batch without re-running accepted states")
+    pf_res.add_argument("--projects-root", default="projects")
+    pf_res.add_argument("--batch-dir", required=True)
+    pf_res.add_argument("--max-retries", type=int, default=2)
+    pf_res.add_argument("--json", action="store_true")
+    pf_res.set_defaults(func=_cmd_factory_resume)
+
+    pf_mig = fac_sub.add_parser("migrate", help="Migrate legacy configs/*.json into factory layout")
+    pf_mig.add_argument("config")
+    pf_mig.add_argument("--projects-root", default="projects")
+    pf_mig.add_argument("--character-id")
+    pf_mig.add_argument("--profile", default="apl_legacy_9state")
+    pf_mig.add_argument("--role", default="combatant")
+    pf_mig.add_argument("--facing", default="right", choices=("right", "left", "front", "back"))
+    pf_mig.add_argument("--no-copy-assets", action="store_true")
+    pf_mig.add_argument("--force", action="store_true")
+    pf_mig.add_argument("--json", action="store_true")
+    pf_mig.set_defaults(func=_cmd_factory_migrate)
+
+    pf_rb = fac_sub.add_parser("rollback", help="Roll back project release pointer to a prior build revision")
+    pf_rb.add_argument("character_id")
+    pf_rb.add_argument("--projects-root", default="projects")
+    pf_rb.add_argument("--build-rev", required=True)
+    pf_rb.add_argument("--reason", default="rollback via CLI")
+    pf_rb.add_argument("--json", action="store_true")
+    pf_rb.set_defaults(func=_cmd_factory_rollback)
+
     return parser
 
 
@@ -578,6 +1111,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         return int(args.func(args))
+    except FactoryError as exc:
+        if getattr(args, "json", False):
+            print(json.dumps(exc.to_dict(), indent=2, sort_keys=True, ensure_ascii=True))
+        else:
+            logger.error("%s", exc)
+        return 2
     except AplBridgeError as exc:
         if getattr(args, "json", False):
             print(
