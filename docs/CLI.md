@@ -150,6 +150,7 @@ All CP-05 factory commands accept `--projects-root <dir>` and `--json`.
 - `factory skill propose <id> [--tier standard|elite|mini_boss|boss|raid_boss] [--role <role>] [--element <elem>] [--weapon <weapon>] [--count N] [--overwrite] [--projects-root <dir>] [--json]`
 - `factory skill add <id> --spec <file|json> [--allow-existing] [--projects-root <dir>] [--json]`
 - `factory skill list <id> [--category <cat>] [--phase-id <pid>] [--projects-root <dir>] [--json]`
+- `factory skill normalize <char_id> --skill-id <sid> --source <rel> --grid ROWSxCOLS [--projects-root P] [--fps N] [--phase-id <pid>] [--key-color HEX] [--loop] [--hold] [--json]`
 - `factory skill validate <id> [--strict-refs] [--projects-root <dir>] [--json]`
 
 ### `character-pixel factory vfx`
@@ -178,6 +179,10 @@ All CP-05 factory commands accept `--projects-root <dir>` and `--json`.
 
 ### `character-pixel factory verify-runtime`
 - `factory verify-runtime <runtime_zip_or_dir> [--max-opaque-key-ratio 0.02] [--json]`
-  - Standalone offline runtime-only playback verifier (zero authoring project access). Checks `raw_jpeg_count`, `opaque_key_ratio_max`, skills, VFX clips, boss phases, and composites; exits `0` when `production_ok: true`, `1` otherwise with exact `blocker_codes`.
+  - Standalone offline runtime-only playback verifier (zero authoring project access). Checks `raw_jpeg_count`, `opaque_key_ratio_max`, full expected/rendered coverage ledger (`skills_expected`/`skills_rendered`, `phase_variants_expected`/`phase_variants_rendered`, `layers_expected`/`layers_rendered`, `timeline_samples_expected`/`timeline_samples_rendered`, `composites_checked`, `events_checked`, `missing_or_skipped`, `per_skill_results`), VFX clips, and boss phases (zero Phase 1 fallback); exits `0` when `production_ok: true`, `1` otherwise with exact `blocker_codes` (e.g. `SKILL_PLAYBACK_EMPTY`, `SKILL_BINDING_MISSING`, `SKILL_COVERAGE_INCOMPLETE`, `PHASE_SKILL_CLIP_MISSING`, `PHASE_FALLBACK_TO_PHASE1`, `RUNTIME_REF_UNRESOLVED`).
 
-See [`CP05_WORKER_EXECUTION_CONTRACT.md`](CP05_WORKER_EXECUTION_CONTRACT.md), [`CP05_SKILL_CONTRACT.md`](CP05_SKILL_CONTRACT.md), [`CP05_VFX_COMPONENT_CONTRACT.md`](CP05_VFX_COMPONENT_CONTRACT.md), [`CP05_BOSS_PHASE_CONTRACT.md`](CP05_BOSS_PHASE_CONTRACT.md), [`CP05_UNIFIED_EXPORT_CONTRACT.md`](CP05_UNIFIED_EXPORT_CONTRACT.md), [`EXPORT_SCHEMA.md`](EXPORT_SCHEMA.md), [`BLOCKER_CODE_REGISTRY.md`](BLOCKER_CODE_REGISTRY.md), and [`APL_IMPORT_CONTRACT.md`](APL_IMPORT_CONTRACT.md).
+### `character-pixel factory render-runtime-previews`
+- `factory render-runtime-previews <runtime_zip_or_dir> -o <dir> [--max-opaque-key-ratio 0.02] [--json]`
+  - Extracts ONLY the runtime ZIP/dir into an isolated temp directory and renders full-timeline GIFs (body-only, effect-only, composite, plus Boss `phase_1 -> transition -> phase_2` sequence) with an exact SHA-256 ledger.
+
+See [`RUNTIME_PLAYBACK_GATE.md`](RUNTIME_PLAYBACK_GATE.md), [`CP05_WORKER_EXECUTION_CONTRACT.md`](CP05_WORKER_EXECUTION_CONTRACT.md), [`CP05_SKILL_CONTRACT.md`](CP05_SKILL_CONTRACT.md), [`CP05_VFX_COMPONENT_CONTRACT.md`](CP05_VFX_COMPONENT_CONTRACT.md), [`CP05_BOSS_PHASE_CONTRACT.md`](CP05_BOSS_PHASE_CONTRACT.md), [`CP05_UNIFIED_EXPORT_CONTRACT.md`](CP05_UNIFIED_EXPORT_CONTRACT.md), [`EXPORT_SCHEMA.md`](EXPORT_SCHEMA.md), [`BLOCKER_CODE_REGISTRY.md`](BLOCKER_CODE_REGISTRY.md), and [`APL_IMPORT_CONTRACT.md`](APL_IMPORT_CONTRACT.md).

@@ -58,6 +58,7 @@ def main() -> int:
                 assert r.status == 200 and "view-library" in html and "view-batch" in html
                 assert "view-skills" in html and "view-vfx" in html and "view-phases" in html
                 assert "vfxNormalizeBtn" in html and "phNormalizeBtn" in html and "expVerifyRuntimeBtn" in html
+                assert "skNormalizeBtn" in html and "expRuntimeCoverage" in html and "covSkills" in html and "covComposites" in html
                 assert "capabilityBanner" in html and "capExecutor" in html and "layerModeGroup" in html and "workerSummary" in html
             with urllib.request.urlopen(f"{base}/api/health", timeout=10) as r:
                 health = json.loads(r.read().decode("utf-8"))
@@ -178,6 +179,20 @@ def main() -> int:
             )
             assert vr_code in (200, 422), f"Unexpected verify-runtime status {vr_code}: {vr_resp}"
             assert isinstance(vr_resp.get("blocker_codes"), list)
+            for cov_key in (
+                "skills_expected",
+                "skills_rendered",
+                "phase_variants_expected",
+                "phase_variants_rendered",
+                "layers_expected",
+                "layers_rendered",
+                "timeline_samples_expected",
+                "timeline_samples_rendered",
+                "composites_checked",
+                "events_checked",
+                "missing_or_skipped",
+            ):
+                assert cov_key in vr_resp, f"Missing verify-runtime coverage key {cov_key}"
 
             vr_trav_code, _ = _post_json(
                 f"{base}/api/projects/smoke_hero/export/verify-runtime",

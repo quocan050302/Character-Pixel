@@ -1681,6 +1681,36 @@
       });
     });
 
+    if ($("skNormalizeBtn")) {
+      $("skNormalizeBtn").addEventListener("click", async () => {
+        if (!state.activeProjectId) return;
+        const skillId = $("skId") ? $("skId").value.trim() : "";
+        if (!skillId) {
+          $("skillsOutput").classList.add("output-error");
+          $("skillsOutput").textContent = "ERROR: Enter a Skill ID to normalize its dedicated body sheet.";
+          return;
+        }
+        const payload = { skill_id: skillId };
+        const src = $("skNormSource") ? $("skNormSource").value.trim() : "";
+        const grid = $("skNormGrid") ? $("skNormGrid").value.trim() : "";
+        const kc = $("skNormKeyColor") ? $("skNormKeyColor").value.trim() : "";
+        if (src) payload.source_path = src;
+        if (grid) payload.grid = grid;
+        if (kc) payload.key_color = kc;
+        try {
+          const res = await apiPost(`/api/projects/${encodeURIComponent(state.activeProjectId)}/skills/normalize`, payload);
+          $("skillsOutput").classList.remove("output-error");
+          $("skillsOutput").textContent = JSON.stringify(res, null, 2);
+          renderSkillsView();
+        } catch (err) {
+          $("skillsOutput").classList.add("output-error");
+          $("skillsOutput").textContent = err.data
+            ? `ERROR (${err.status}):\n${JSON.stringify(err.data, null, 2)}`
+            : `ERROR: ${err.message}`;
+        }
+      });
+    }
+
     if ($("vfxAddBtn")) {
       $("vfxAddBtn").addEventListener("click", async () => {
         if (!state.activeProjectId) return;
@@ -1830,6 +1860,58 @@
         }
       });
     }
+    function renderRuntimeCoverage(data, isError) {
+      const badge = $("covStatusBadge");
+      const setText = (id, val) => {
+        const el = $(id);
+        if (el) el.textContent = val;
+      };
+      if (!data || typeof data !== "object") {
+        if (badge) {
+          badge.className = "pill pill-err";
+          badge.textContent = "FAIL";
+        }
+        setText("covSkills", "— / —");
+        setText("covPhaseVariants", "— / —");
+        setText("covLayers", "— / —");
+        setText("covTimelineSamples", "— / —");
+        setText("covComposites", "—");
+        setText("covEvents", "—");
+        setText("covMissing", "—");
+        setText("covBlockers", isError ? "REQUEST_FAILED" : "—");
+        return;
+      }
+      const sExp = Number(data.skills_expected ?? 0);
+      const sRen = Number(data.skills_rendered ?? 0);
+      const pExp = Number(data.phase_variants_expected ?? 0);
+      const pRen = Number(data.phase_variants_rendered ?? 0);
+      const lExp = Number(data.layers_expected ?? 0);
+      const lRen = Number(data.layers_rendered ?? 0);
+      const tExp = Number(data.timeline_samples_expected ?? 0);
+      const tRen = Number(data.timeline_samples_rendered ?? 0);
+      const comps = Number(data.composites_checked ?? 0);
+      const evts = Number(data.events_checked ?? 0);
+      const missing = Array.isArray(data.missing_or_skipped) ? data.missing_or_skipped : [];
+      const blockers = Array.isArray(data.blocker_codes) ? data.blocker_codes : [];
+
+      const zeroCompsFail = sExp > 0 && comps === 0;
+      const incompleteFail = sExp > 0 && (sRen < sExp || pRen < pExp || tRen < tExp);
+      const failed = Boolean(isError) || data.ok === false || data.production_ok === false || zeroCompsFail || incompleteFail;
+
+      setText("covSkills", `${sRen} / ${sExp}`);
+      setText("covPhaseVariants", `${pRen} / ${pExp}`);
+      setText("covLayers", `${lRen} / ${lExp}`);
+      setText("covTimelineSamples", `${tRen} / ${tExp}`);
+      setText("covComposites", zeroCompsFail ? `${comps} (EMPTY!)` : String(comps));
+      setText("covEvents", String(evts));
+      setText("covMissing", missing.length ? missing.join(", ") : "none");
+      setText("covBlockers", blockers.length ? blockers.join(", ") : "none");
+      if (badge) {
+        badge.className = failed ? "pill pill-err" : "pill pill-ok";
+        badge.textContent = failed ? (zeroCompsFail ? "FAIL (EMPTY 0)" : "FAIL (BLOCKED)") : "PASS";
+      }
+    }
+
     if ($("expVerifyRuntimeBtn")) {
       $("expVerifyRuntimeBtn").addEventListener("click", async () => {
         if (!state.activeProjectId) {
@@ -1838,13 +1920,18 @@
         }
         try {
           const res = await apiPost(`/api/projects/${encodeURIComponent(state.activeProjectId)}/export/verify-runtime`, {});
-          $("expOutput").classList.remove("output-error");
+          const sExp = Number(res.skills_expected ?? 0);
+          const comps = Number(res.composites_checked ?? 0);
+          const emptyOrIncomplete = sExp > 0 && (comps === 0 || Number(res.skills_rendered ?? 0) < sExp);
+          $("expOutput").classList.toggle("output-error", emptyOrIncomplete || res.production_ok === false);
           $("expOutput").textContent = JSON.stringify(res, null, 2);
+          renderRuntimeCoverage(res, emptyOrIncomplete || res.production_ok === false);
         } catch (err) {
           $("expOutput").classList.add("output-error");
           $("expOutput").textContent = err.data
             ? `ERROR (${err.status}):\n${JSON.stringify(err.data, null, 2)}`
             : `ERROR: ${err.message}`;
+          renderRuntimeCoverage(err.data || null, true);
         }
       });
     }

@@ -67,10 +67,12 @@ See [`FACTORY_WORKFLOW.md`](FACTORY_WORKFLOW.md) and [`BATCH_RESUME.md`](BATCH_R
 
 See [`CP04_AUTOMATION_CONTRACT.md`](CP04_AUTOMATION_CONTRACT.md) and [`PROJECT_PORTABILITY.md`](PROJECT_PORTABILITY.md).
 
-## CP-05 / CP-05.2 Unified Skill, VFX, Boss Phase & Export Verification (macOS bash)
+## CP-05 / CP-05.2 / CP-05.2.1 Unified Skill, VFX, Boss Phase & Export Verification (macOS bash)
 
 ```bash
 .venv/bin/python -m character_pixel factory skill propose ci_smoke_hero --projects-root outputs/factory_smoke/projects --tier boss --role boss --element shadow --weapon greatsword --overwrite --json
+# Optional dedicated skill body sheet normalization (e.g. custom melee sheet):
+# .venv/bin/python -m character_pixel factory skill normalize <char_id> --skill-id <sid> --source <rel> --grid 2x3 --projects-root outputs/factory_smoke/projects --json
 .venv/bin/python -m character_pixel factory skill validate ci_smoke_hero --projects-root outputs/factory_smoke/projects --json
 .venv/bin/python -m character_pixel factory vfx normalize ci_smoke_hero --projects-root outputs/factory_smoke/projects --json
 .venv/bin/python -m character_pixel factory vfx validate ci_smoke_hero --projects-root outputs/factory_smoke/projects --json
@@ -79,8 +81,9 @@ See [`CP04_AUTOMATION_CONTRACT.md`](CP04_AUTOMATION_CONTRACT.md) and [`PROJECT_P
 .venv/bin/python -m character_pixel factory export-unified ci_smoke_hero --projects-root outputs/factory_smoke/projects -o outputs/factory_smoke/unified --mode preview --allow-overwrite --json
 .venv/bin/python -m character_pixel factory export-runtime ci_smoke_hero --projects-root outputs/factory_smoke/projects -o outputs/factory_smoke/runtime --mode preview --allow-overwrite --json
 .venv/bin/python -m character_pixel factory verify-runtime outputs/factory_smoke/runtime --json
+.venv/bin/python -m character_pixel factory render-runtime-previews outputs/factory_smoke/runtime -o outputs/factory_smoke/runtime_previews --json
 # Strict production mode fails closed (non-zero exit) on incomplete fixtures:
 # .venv/bin/python -m character_pixel factory export-unified ci_smoke_hero --projects-root outputs/factory_smoke/projects -o outputs/factory_smoke/unified_prod --mode production --json
 ```
 
-See [`CP05_WORKER_EXECUTION_CONTRACT.md`](CP05_WORKER_EXECUTION_CONTRACT.md), [`CP05_UNIFIED_EXPORT_CONTRACT.md`](CP05_UNIFIED_EXPORT_CONTRACT.md), [`EXPORT_SCHEMA.md`](EXPORT_SCHEMA.md), and [`BLOCKER_CODE_REGISTRY.md`](BLOCKER_CODE_REGISTRY.md).
+See [`RUNTIME_PLAYBACK_GATE.md`](RUNTIME_PLAYBACK_GATE.md), [`CP05_WORKER_EXECUTION_CONTRACT.md`](CP05_WORKER_EXECUTION_CONTRACT.md), [`CP05_UNIFIED_EXPORT_CONTRACT.md`](CP05_UNIFIED_EXPORT_CONTRACT.md), [`EXPORT_SCHEMA.md`](EXPORT_SCHEMA.md), and [`BLOCKER_CODE_REGISTRY.md`](BLOCKER_CODE_REGISTRY.md).

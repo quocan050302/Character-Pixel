@@ -1,4 +1,4 @@
-# Export Schema & Package Contract (CP-05.2)
+# Export Schema & Package Contract (CP-05.2 / CP-05.2.1)
 
 This document defines the strict separation between **preview** and **production** export modes, safe atomic managed-overwrite semantics, zero-raw-JPEG runtime packaging, and the distinction between **minimal runtime packages** and **full portable authoring bundles**.
 
@@ -40,10 +40,11 @@ Common blocker code categories include (full table in [`BLOCKER_CODE_REGISTRY.md
 - Missing required character identity or canonical reference assets (`MISSING_BODY_ART`, `PORTFOLIO_INCOMPLETE`)
 - Opaque chroma-key background flood leaked into normalized frames or composites (`OPAQUE_KEY_FLOOD`)
 - Raw `.jpg`/`.jpeg` animation assets present in a minimal runtime package (`RAW_JPEG_IN_RUNTIME`)
-- Incomplete or unvalidated skill definitions / referenced skill assets (`MISSING_SKILL_ART`)
+- Incomplete or unvalidated skill definitions / referenced skill assets (`MISSING_SKILL_ART`, `SKILL_BINDING_MISSING`)
+- Empty or incomplete full-timeline runtime playback coverage (`SKILL_PLAYBACK_EMPTY`, `SKILL_COVERAGE_INCOMPLETE`, preventing `12/0` fail-open passes)
 - Missing or invalid VFX component metadata, textures, or stale normalization QA (`MISSING_VFX_ART`)
-- Missing or incomplete boss phase manifests, transition references, or Phase 2 combat clips (`PHASE_CLIPS_INCOMPLETE`)
-- Dangling authoring/source refs in runtime packages (`AUTHORING_REF_IN_RUNTIME`)
+- Missing or incomplete boss phase manifests, transition references, Phase 2 combat clips, or disallowed Phase 1 fallback (`PHASE_CLIPS_INCOMPLETE`, `PHASE_SKILL_CLIP_MISSING`, `PHASE_FALLBACK_TO_PHASE1`)
+- Dangling authoring/source or unresolved runtime refs in runtime packages (`AUTHORING_REF_IN_RUNTIME`, `RUNTIME_REF_UNRESOLVED`)
 - Broken dependency graph entries or mismatched SHA-256 checksums (`CHECKSUM_MISMATCH`)
 
 ---
@@ -57,7 +58,7 @@ To prevent partial outputs, accidental deletion, or corrupted exports:
 3. **Protected ancestor & descendant paths:** Output paths targeting filesystem roots, user home, repo root, `projects_root`, project roots, OR any **descendant** of protected project/input source directories are rejected even with `--allow-overwrite` (`UNSAFE_OUTPUT_DIR` / `PROTECTED_DESCENDANT_DIR` / HTTP `403 Forbidden`).
 4. **Path confinement:** Output paths and internal archive/manifest entries MUST use relative POSIX paths, reject traversal (`..`), absolute paths, drive letters, and symlinks escaping allowed roots.
 5. **Stage-then-commit (atomic swap):** Files are written to a staging location and verified before replacing the final destination, ensuring an interrupted or failed production validation never deletes or truncates a previously valid export.
-6. **Zero raw JPEGs in runtime:** Minimal runtime packages materialize **only** normalized transparent RGBA `.png` atlases plus JSON manifests/rects/page slots (`RAW_JPEG_ANIMATION_ASSETS_IN_RUNTIME == 0` in production). All `animation_ref` / `media` paths are rewritten to package-internal normalized PNG atlas paths.
+6. **Zero raw JPEGs & preserved skill/phase bindings in runtime:** Minimal runtime packages materialize **only** normalized transparent RGBA `.png` atlases plus JSON manifests/rects/page slots (`RAW_JPEG_ANIMATION_ASSETS_IN_RUNTIME == 0` in production). Dedicated skill body atlases are preserved under `skills/media/<skill_id>/...` and explicit `phase_body_clips` / `phase_clip_map` entries are retained (zero silent fallback to `phase_1`). See [`RUNTIME_PLAYBACK_GATE.md`](RUNTIME_PLAYBACK_GATE.md).
 7. **Determinism:** Identical inputs produce byte-deterministic manifests and checksum files (`SHA256SUMS.txt`). Timestamps, machine hostnames, and absolute local paths are excluded.
 
 ---
@@ -82,4 +83,4 @@ Export commands NEVER conflate technical validity with human sign-off or game in
 - `production_ready`: Fail-closed (`false`) until technical, contract, and owner gates all pass.
 - `game_integration_ready`: Always `false` within Character-Pixel (downstream game repositories are read-only / untouched).
 
-See also: [`BLOCKER_CODE_REGISTRY.md`](BLOCKER_CODE_REGISTRY.md), [`CP05_UNIFIED_EXPORT_CONTRACT.md`](CP05_UNIFIED_EXPORT_CONTRACT.md), [`PROJECT_PORTABILITY.md`](PROJECT_PORTABILITY.md), [`QUALITY_GATES.md`](QUALITY_GATES.md), and [`APL_IMPORT_CONTRACT.md`](APL_IMPORT_CONTRACT.md).
+See also: [`RUNTIME_PLAYBACK_GATE.md`](RUNTIME_PLAYBACK_GATE.md), [`BLOCKER_CODE_REGISTRY.md`](BLOCKER_CODE_REGISTRY.md), [`CP05_UNIFIED_EXPORT_CONTRACT.md`](CP05_UNIFIED_EXPORT_CONTRACT.md), [`PROJECT_PORTABILITY.md`](PROJECT_PORTABILITY.md), [`QUALITY_GATES.md`](QUALITY_GATES.md), and [`APL_IMPORT_CONTRACT.md`](APL_IMPORT_CONTRACT.md).

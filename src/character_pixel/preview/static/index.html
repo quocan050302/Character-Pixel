@@ -607,6 +607,20 @@
               <dt>contract_compatible</dt><dd id="gateContract">—</dd>
               <dt>production_ready</dt><dd id="gateProd">false (fail-closed)</dd>
             </dl>
+            <div class="section-head mt-12">
+              <h2>Runtime Playback Coverage</h2>
+              <span id="covStatusBadge" class="pill pill-muted">NOT RUN</span>
+            </div>
+            <dl id="expRuntimeCoverage" class="kv-grid">
+              <dt>skills (rendered / expected)</dt><dd id="covSkills">— / —</dd>
+              <dt>phase_variants (rendered / expected)</dt><dd id="covPhaseVariants">— / —</dd>
+              <dt>layers (rendered / expected)</dt><dd id="covLayers">— / —</dd>
+              <dt>timeline_samples (rendered / expected)</dt><dd id="covTimelineSamples">— / —</dd>
+              <dt>composites_checked</dt><dd id="covComposites">—</dd>
+              <dt>events_checked</dt><dd id="covEvents">—</dd>
+              <dt>missing_or_skipped</dt><dd id="covMissing">—</dd>
+              <dt>blocker_codes</dt><dd id="covBlockers">—</dd>
+            </dl>
           </div>
         </div>
 
@@ -790,10 +804,14 @@
               <label class="field"><span>Event Markers JSON</span><input id="skEvents" type="text" value='[{"name":"impact","frame":2}]' /></label>
               <label class="field"><span>Telegraph Hint JSON</span><input id="skTelegraph" type="text" value='{"shape":"circle","radius":48,"debug_preview_only":true}' /></label>
               <label class="field"><span>Projectile Hint JSON</span><input id="skProjectile" type="text" value='{"enabled":false,"speed":0,"arc":"straight"}' /></label>
+              <label class="field"><span>Body Sheet Source (optional)</span><input id="skNormSource" type="text" placeholder="e.g. skills/warding_slash/raw.jpg" /></label>
+              <label class="field"><span>Normalize Grid (ROWSxCOLS)</span><input id="skNormGrid" type="text" placeholder="e.g. 2x3" /></label>
+              <label class="field"><span>Key Color Hex</span><input id="skNormKeyColor" type="text" value="#00FF00" /></label>
             </div>
             <div class="action-row">
               <button id="skAddBtn" class="btn btn-cyan" type="button">Add Skill</button>
               <button id="skUpdateBtn" class="btn btn-gold" type="button">Update Skill</button>
+              <button id="skNormalizeBtn" class="btn btn-secondary" type="button">Normalize Skill Body</button>
             </div>
             <pre id="skillsOutput" class="output-box mt-8">Ready.</pre>
           </div>
