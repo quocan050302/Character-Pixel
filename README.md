@@ -22,12 +22,13 @@ UI, and Roblox/generic export bundles.
   enhanced visual/temporal QC, body/VFX layer metadata, portable `.zip` project bundles
   (`factory bundle {export,verify,import}` — see [`docs/PROJECT_PORTABILITY.md`](docs/PROJECT_PORTABILITY.md)),
   and a 10-view local dark-studio UI with capability banner (`AI_EXECUTOR_CONNECTED` / `WAITING_FOR_EXECUTOR`), worker lease/reconcile controls, layer mode toggle, Skill Designer (`view-skills`), VFX & Projectile Workspace (`view-vfx`), and Boss Phase Manager (`view-phases`).
-- **CP-05 / CP-05.1 Unified Skill, VFX, Boss Phase & Strict Export:**
-  `factory skill {propose,add,list,validate}`, `factory vfx {add,list,validate,compose}`,
-  `factory phase {add,list,validate}`, `factory export-unified --mode preview|production`, and
-  `factory export-runtime --mode preview|production` — plus Portable v2 (`2.0.0`) bundles backward-compatible with CP-04 `1.x`.
-  Strict `mode="production"` fails closed (non-zero CLI / HTTP 422 UI with `production_ok: false` + `blocker_codes`) on incomplete packages.
-  `game_integration_ready` is always `false`. See [`docs/EXPORT_SCHEMA.md`](docs/EXPORT_SCHEMA.md) and [`docs/APL_IMPORT_CONTRACT.md`](docs/APL_IMPORT_CONTRACT.md).
+- **CP-05 / CP-05.1 / CP-05.2 Unified Skill, VFX, Boss Phase & Strict Export:**
+  `factory skill {propose,add,list,validate}`, `factory vfx {add,list,normalize,validate,compose}`,
+  `factory phase {add,list,normalize,validate}`, `factory export-unified --mode preview|production`,
+  `factory export-runtime --mode preview|production`, and `factory verify-runtime <runtime_zip_or_dir>` — plus Portable v2 (`2.0.0`) bundles backward-compatible with CP-04 `1.x`.
+  Minimal runtime packages emit **normalized transparent RGBA PNG atlases only** (zero raw JPEGs in production), enforce `.character_pixel_managed_export.json` on overwrites, and protect project/input descendant paths (`UNMANAGED_OUTPUT_DIR` / `PROTECTED_DESCENDANT_DIR` -> HTTP 403; `OVERWRITE_REFUSED` -> HTTP 409).
+  Strict `mode="production"` fails closed (non-zero CLI / HTTP 422 UI with `production_ok: false` + `blocker_codes`) on incomplete packages (`OPAQUE_KEY_FLOOD`, `RAW_JPEG_IN_RUNTIME`, `PHASE_CLIPS_INCOMPLETE`, `PORTFOLIO_INCOMPLETE`).
+  `game_integration_ready` is always `false`. See [`docs/EXPORT_SCHEMA.md`](docs/EXPORT_SCHEMA.md), [`docs/BLOCKER_CODE_REGISTRY.md`](docs/BLOCKER_CODE_REGISTRY.md), and [`docs/APL_IMPORT_CONTRACT.md`](docs/APL_IMPORT_CONTRACT.md).
 
 ## Two Modes
 

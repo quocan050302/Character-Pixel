@@ -776,3 +776,177 @@ def test_cp05_skills_vfx_phases_unified_export_and_executor_honesty(isolated_ui_
         html_text = html_bytes.decode("utf-8")
         assert 'id="expMode"' in html_text
         assert 'id="expRuntimeExportBtn"' in html_text
+        assert 'id="expVerifyRuntimeBtn"' in html_text
+        assert 'id="vfxNormalizeBtn"' in html_text
+        assert 'id="phNormalizeBtn"' in html_text
+
+
+def test_cp052_ui_error_status_mapping_and_normalize_verify_routes(isolated_ui_sandbox: Path, monkeypatch: Any) -> None:
+    """CP-05.2 (T22): verify 403/409/422 mappings, blocker_codes parity, and normalize/verify-runtime delegation."""
+    from character_pixel.factory import runtime_export as rexp_mod
+    from character_pixel.factory import security as sec_mod
+    from character_pixel.factory import unified_export as uexp_mod
+    from character_pixel import factory as factory_mod
+
+    bundle_dir = isolated_ui_sandbox / "outputs" / "demo"
+    projects_root = isolated_ui_sandbox / "projects"
+
+    with _running_server(bundle_dir, projects_root) as base_url:
+        # Create project
+        st, _, body = _http_request(
+            f"{base_url}/api/projects",
+            method="POST",
+            json_body={
+                "character_id": "t22_boss",
+                "display_name": "T22 Boss",
+                "tier": "boss",
+                "role": "boss",
+                "profile": "apl_legacy_9state",
+                "states": ["idle", "attack"],
+                "reference_image": _make_data_url("PNG", (64, 64), (20, 40, 60)),
+            },
+        )
+        assert st == 201, body.decode("utf-8", errors="replace")
+
+        # 1. Safe-export error codes -> HTTP 403 (UNMANAGED_OUTPUT_DIR, PROTECTED_DESCENDANT_DIR, UNSAFE_OUTPUT_DIR, RESERVED_NAME)
+        for err_code in ("UNMANAGED_OUTPUT_DIR", "PROTECTED_DESCENDANT_DIR", "UNSAFE_OUTPUT_DIR", "RESERVED_NAME"):
+            def _raise_403(*args: Any, _code: str = err_code, **kwargs: Any) -> Any:
+                raise sec_mod.FactoryError(_code, f"Simulated {_code}")
+
+            monkeypatch.setattr(uexp_mod, "export_unified_package", _raise_403)
+            st, _, b = _http_request(
+                f"{base_url}/api/projects/t22_boss/export/unified",
+                method="POST",
+                json_body={"allow_overwrite": True, "mode": "preview"},
+            )
+            assert st == 403, f"Expected 403 for {err_code}, got {st}: {b.decode('utf-8', errors='replace')}"
+            assert json.loads(b.decode("utf-8"))["code"] == err_code
+
+        # 2. OVERWRITE_REFUSED -> HTTP 409
+        def _raise_409(*args: Any, **kwargs: Any) -> Any:
+            raise sec_mod.FactoryError("OVERWRITE_REFUSED", "Simulated overwrite refusal")
+
+        monkeypatch.setattr(rexp_mod, "export_minimal_runtime_package", _raise_409)
+        st, _, b = _http_request(
+            f"{base_url}/api/projects/t22_boss/export/runtime",
+            method="POST",
+            json_body={"allow_overwrite": False, "mode": "preview"},
+        )
+        assert st == 409, f"Expected 409 for OVERWRITE_REFUSED, got {st}"
+        assert json.loads(b.decode("utf-8"))["code"] == "OVERWRITE_REFUSED"
+
+        # 3. Strict production failure -> HTTP 422 with exact CP-05.2 blocker_codes
+        expected_blockers = ["OPAQUE_KEY_FLOOD", "PHASE_CLIPS_INCOMPLETE", "RAW_JPEG_IN_RUNTIME"]
+
+        def _fail_prod(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            return {
+                "ok": False,
+                "production_ok": False,
+                "mode": "production",
+                "blocker_codes": list(expected_blockers),
+                "error": "Strict CP-05.2 validation failed.",
+            }
+
+        monkeypatch.setattr(rexp_mod, "export_minimal_runtime_package", _fail_prod)
+        st, _, b = _http_request(
+            f"{base_url}/api/projects/t22_boss/export/runtime",
+            method="POST",
+            json_body={"allow_overwrite": True, "mode": "production"},
+        )
+        assert st == 422, f"Expected 422 for production_ok=False, got {st}"
+        payload = json.loads(b.decode("utf-8"))
+        assert payload["production_ok"] is False
+        assert payload["blocker_codes"] == expected_blockers
+
+        # 4. VFX & Phase normalize routes delegate cleanly
+        monkeypatch.setattr(
+            factory_mod,
+            "normalize_component_sheet",
+            lambda root, cid, eid, **kw: {"ok": True, "effect_id": eid, "grid": kw.get("grid")},
+            raising=False,
+        )
+        monkeypatch.setattr(
+            factory_mod,
+            "normalize_phase_sheet",
+            lambda root, cid, pid, **kw: {"ok": True, "phase_id": pid, "art_status": "TRANSITION_NORMALIZED"},
+            raising=False,
+        )
+        st, _, b = _http_request(
+            f"{base_url}/api/projects/t22_boss/vfx/normalize",
+            method="POST",
+            json_body={"effect_id": "shadow_wave", "grid": [2, 3], "key_color": "#00FF00"},
+        )
+        assert st == 200, b.decode("utf-8", errors="replace")
+        vfx_n = json.loads(b.decode("utf-8"))
+        assert vfx_n["ok"] is True and vfx_n["normalized_count"] == 1
+        assert vfx_n["results"][0]["effect_id"] == "shadow_wave"
+
+        st, _, b = _http_request(
+            f"{base_url}/api/projects/t22_boss/phases/normalize",
+            method="POST",
+            json_body={"phase_id": "phase_2", "sheet_kind": "transition"},
+        )
+        assert st == 200, b.decode("utf-8", errors="replace")
+        ph_n = json.loads(b.decode("utf-8"))
+        assert ph_n["ok"] is True and ph_n["normalized_count"] == 1
+        assert ph_n["results"][0]["art_status"] == "TRANSITION_NORMALIZED"
+
+        # Invalid hex key_color rejected -> 400
+        st, _, _ = _http_request(
+            f"{base_url}/api/projects/t22_boss/vfx/normalize",
+            method="POST",
+            json_body={"effect_id": "shadow_wave", "key_color": "green"},
+        )
+        assert st == 400
+
+        # 5. export/verify-runtime traversal rejected -> 403
+        st, _, _ = _http_request(
+            f"{base_url}/api/projects/t22_boss/export/verify-runtime",
+            method="POST",
+            json_body={"runtime_path": "../../etc"},
+        )
+        assert st == 403
+
+        # 6. export/verify-runtime delegates and maps production_ok=False -> 422 with exact blocker_codes
+        rt_dir = projects_root / "t22_boss" / "builds" / "runtime_latest"
+        rt_dir.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setattr(
+            factory_mod,
+            "verify_runtime_only_playback",
+            lambda p, max_opaque_key_ratio=0.02: {
+                "ok": False,
+                "production_ok": False,
+                "raw_jpeg_count": 1,
+                "blocker_codes": ["RAW_JPEG_IN_RUNTIME"],
+            },
+            raising=False,
+        )
+        st, _, b = _http_request(
+            f"{base_url}/api/projects/t22_boss/export/verify-runtime",
+            method="POST",
+            json_body={},
+        )
+        assert st == 422, b.decode("utf-8", errors="replace")
+        vr = json.loads(b.decode("utf-8"))
+        assert vr["production_ok"] is False and vr["blocker_codes"] == ["RAW_JPEG_IN_RUNTIME"]
+
+        monkeypatch.setattr(
+            factory_mod,
+            "verify_runtime_only_playback",
+            lambda p, max_opaque_key_ratio=0.02: {
+                "ok": True,
+                "production_ok": True,
+                "raw_jpeg_count": 0,
+                "opaque_key_ratio_max": 0.0,
+                "blocker_codes": [],
+            },
+            raising=False,
+        )
+        st, _, b = _http_request(
+            f"{base_url}/api/projects/t22_boss/export/verify-runtime",
+            method="POST",
+            json_body={},
+        )
+        assert st == 200, b.decode("utf-8", errors="replace")
+        vr_ok = json.loads(b.decode("utf-8"))
+        assert vr_ok["ok"] is True and vr_ok["production_ok"] is True and vr_ok["raw_jpeg_count"] == 0

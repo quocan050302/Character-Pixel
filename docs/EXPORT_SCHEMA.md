@@ -1,6 +1,6 @@
-# Export Schema & Package Contract (CP-05.1)
+# Export Schema & Package Contract (CP-05.2)
 
-This document defines the strict separation between **preview** and **production** export modes, safe atomic overwrite semantics, and the distinction between **minimal runtime packages** and **full portable authoring bundles**.
+This document defines the strict separation between **preview** and **production** export modes, safe atomic managed-overwrite semantics, zero-raw-JPEG runtime packaging, and the distinction between **minimal runtime packages** and **full portable authoring bundles**.
 
 > **Offline-first & public-safe:** All export validation runs locally on CPU with zero network calls, zero external game repo writes, and zero embedded personal paths or timestamps.
 
@@ -36,12 +36,15 @@ When strict production validation fails, callers receive a structured error payl
 }
 ```
 
-Common blocker code categories include:
-- Missing required character identity or canonical reference assets
-- Incomplete or unvalidated skill definitions / referenced skill assets
-- Missing or invalid VFX component metadata or textures
-- Missing or incomplete boss phase manifests / transition references
-- Broken dependency graph entries or mismatched SHA-256 checksums
+Common blocker code categories include (full table in [`BLOCKER_CODE_REGISTRY.md`](BLOCKER_CODE_REGISTRY.md)):
+- Missing required character identity or canonical reference assets (`MISSING_BODY_ART`, `PORTFOLIO_INCOMPLETE`)
+- Opaque chroma-key background flood leaked into normalized frames or composites (`OPAQUE_KEY_FLOOD`)
+- Raw `.jpg`/`.jpeg` animation assets present in a minimal runtime package (`RAW_JPEG_IN_RUNTIME`)
+- Incomplete or unvalidated skill definitions / referenced skill assets (`MISSING_SKILL_ART`)
+- Missing or invalid VFX component metadata, textures, or stale normalization QA (`MISSING_VFX_ART`)
+- Missing or incomplete boss phase manifests, transition references, or Phase 2 combat clips (`PHASE_CLIPS_INCOMPLETE`)
+- Dangling authoring/source refs in runtime packages (`AUTHORING_REF_IN_RUNTIME`)
+- Broken dependency graph entries or mismatched SHA-256 checksums (`CHECKSUM_MISMATCH`)
 
 ---
 
@@ -49,10 +52,13 @@ Common blocker code categories include:
 
 To prevent partial outputs, accidental deletion, or corrupted exports:
 
-1. **No silent overwrite:** Exporting to an existing non-empty output directory fails closed (`FileExistsError` / HTTP `409 Conflict`) unless `allow_overwrite=True` / `--allow-overwrite` is explicitly requested.
-2. **Path confinement:** Output paths and internal archive/manifest entries MUST use relative POSIX paths, reject traversal (`..`), absolute paths, drive letters, and symlinks escaping allowed roots.
-3. **Stage-then-commit (atomic swap):** Files are written to a staging location and verified before replacing the final destination, ensuring an interrupted or failed production validation never deletes or truncates a previously valid export.
-4. **Determinism:** Identical inputs produce byte-deterministic manifests and checksum files (`SHA256SUMS.txt`). Timestamps, machine hostnames, and absolute local paths are excluded.
+1. **No silent overwrite:** Exporting to an existing non-empty output directory fails closed (`OVERWRITE_REFUSED` / HTTP `409 Conflict`) unless `allow_overwrite=True` / `--allow-overwrite` is explicitly requested.
+2. **Managed export marker:** Even with `--allow-overwrite`, overwriting a non-empty directory is **refused** (`UNMANAGED_OUTPUT_DIR` / HTTP `403 Forbidden`) unless the directory contains a `.character_pixel_managed_export.json` marker matching the target `character_id`.
+3. **Protected ancestor & descendant paths:** Output paths targeting filesystem roots, user home, repo root, `projects_root`, project roots, OR any **descendant** of protected project/input source directories are rejected even with `--allow-overwrite` (`UNSAFE_OUTPUT_DIR` / `PROTECTED_DESCENDANT_DIR` / HTTP `403 Forbidden`).
+4. **Path confinement:** Output paths and internal archive/manifest entries MUST use relative POSIX paths, reject traversal (`..`), absolute paths, drive letters, and symlinks escaping allowed roots.
+5. **Stage-then-commit (atomic swap):** Files are written to a staging location and verified before replacing the final destination, ensuring an interrupted or failed production validation never deletes or truncates a previously valid export.
+6. **Zero raw JPEGs in runtime:** Minimal runtime packages materialize **only** normalized transparent RGBA `.png` atlases plus JSON manifests/rects/page slots (`RAW_JPEG_ANIMATION_ASSETS_IN_RUNTIME == 0` in production). All `animation_ref` / `media` paths are rewritten to package-internal normalized PNG atlas paths.
+7. **Determinism:** Identical inputs produce byte-deterministic manifests and checksum files (`SHA256SUMS.txt`). Timestamps, machine hostnames, and absolute local paths are excluded.
 
 ---
 
@@ -61,7 +67,7 @@ To prevent partial outputs, accidental deletion, or corrupted exports:
 | Artifact Type | Command / Route | Intended Consumer | Contents |
 | --- | --- | --- | --- |
 | **Unified Authoring Export** | `factory export-unified <id> -o <dir> --mode preview\|production` / `POST /api/projects/<id>/export/unified` | Pipelines, QA reviewers, downstream adapters | `schemas/unified_export.schema.json`: `unified_manifest.json`, core identity & animations, `skill_set.json` (`schemas/skill_set.schema.json` with `aliases`) + `skills/`, `component_registry.json` + `effects/`, `phase_manifest.json` + `phases/`, RGBA pixel hashes, dependency graph |
-| **Minimal Runtime Package** | `factory export-runtime <id> -o <dir> [--mode preview\|production]` (default: `production`) / `POST /api/projects/<id>/export/runtime` | Game engines & runtime loaders | `schemas/runtime_export.schema.json`: `runtime_manifest.json`, `RUNTIME_README.md`, runtime PNG atlases, sanitized JSON manifests/page slots, `asset_graph.json`, `SHA256SUMS.txt` (`package_kind: "minimal_runtime"`; excludes raw source sheets, authoring drafts, review GIFs, and intermediate logs) |
+| **Minimal Runtime Package** | `factory export-runtime <id> -o <dir> [--mode preview\|production]` (default: `production`) / `POST /api/projects/<id>/export/runtime` | Game engines & runtime loaders | `schemas/runtime_export.schema.json`: `runtime_manifest.json`, `RUNTIME_README.md`, **normalized transparent RGBA PNG atlases only** (zero raw JPEGs in production), sanitized JSON manifests/page slots, `asset_graph.json`, `SHA256SUMS.txt` (`package_kind: "minimal_runtime"`; excludes raw source sheets, authoring drafts, review GIFs, and intermediate logs) |
 | **Full Portable Bundle (`.zip`)** | `factory bundle export <id> --output <file.zip>` | Cross-machine backup & team handoff (macOS <-> Windows) | Complete authoring project state: canonical ref, raw sheets, configs, jobs, `skills/`, `effects/`, `phases/`, `skill_set.json`, `phase_manifest.json`, `component_registry.json`, `SHA256SUMS.txt` (schema v2, backward-compatible with CP-04 v1.x) |
 
 ---
@@ -76,4 +82,4 @@ Export commands NEVER conflate technical validity with human sign-off or game in
 - `production_ready`: Fail-closed (`false`) until technical, contract, and owner gates all pass.
 - `game_integration_ready`: Always `false` within Character-Pixel (downstream game repositories are read-only / untouched).
 
-See also: [`CP05_UNIFIED_EXPORT_CONTRACT.md`](CP05_UNIFIED_EXPORT_CONTRACT.md), [`PROJECT_PORTABILITY.md`](PROJECT_PORTABILITY.md), [`QUALITY_GATES.md`](QUALITY_GATES.md), and [`APL_IMPORT_CONTRACT.md`](APL_IMPORT_CONTRACT.md).
+See also: [`BLOCKER_CODE_REGISTRY.md`](BLOCKER_CODE_REGISTRY.md), [`CP05_UNIFIED_EXPORT_CONTRACT.md`](CP05_UNIFIED_EXPORT_CONTRACT.md), [`PROJECT_PORTABILITY.md`](PROJECT_PORTABILITY.md), [`QUALITY_GATES.md`](QUALITY_GATES.md), and [`APL_IMPORT_CONTRACT.md`](APL_IMPORT_CONTRACT.md).

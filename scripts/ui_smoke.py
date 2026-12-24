@@ -57,6 +57,7 @@ def main() -> int:
                 html = r.read().decode("utf-8")
                 assert r.status == 200 and "view-library" in html and "view-batch" in html
                 assert "view-skills" in html and "view-vfx" in html and "view-phases" in html
+                assert "vfxNormalizeBtn" in html and "phNormalizeBtn" in html and "expVerifyRuntimeBtn" in html
                 assert "capabilityBanner" in html and "capExecutor" in html and "layerModeGroup" in html and "workerSummary" in html
             with urllib.request.urlopen(f"{base}/api/health", timeout=10) as r:
                 health = json.loads(r.read().decode("utf-8"))
@@ -170,6 +171,19 @@ def main() -> int:
             )
             assert rexp_prod_code == 422, f"Expected 422 on incomplete production runtime export, got {rexp_prod_code}"
             assert rexp_prod_resp["production_ok"] is False and isinstance(rexp_prod_resp.get("blocker_codes"), list)
+
+            vr_code, vr_resp = _post_json(
+                f"{base}/api/projects/smoke_hero/export/verify-runtime",
+                {},
+            )
+            assert vr_code in (200, 422), f"Unexpected verify-runtime status {vr_code}: {vr_resp}"
+            assert isinstance(vr_resp.get("blocker_codes"), list)
+
+            vr_trav_code, _ = _post_json(
+                f"{base}/api/projects/smoke_hero/export/verify-runtime",
+                {"runtime_path": "../../etc"},
+            )
+            assert vr_trav_code == 403, f"Expected 403 on verify-runtime traversal, got {vr_trav_code}"
 
             # Security checks: traversal 403 + cross-origin POST 403
             blocked = False
