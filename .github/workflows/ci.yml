@@ -173,7 +173,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $py -m character_pixel factory verify-runtime "$rOut" --json | Tee-Object -FilePath "$evDir\factory_verify_runtime.json"
           $vrRc = $LASTEXITCODE
-          & $py -c "import json,sys; d=json.load(open(sys.argv[1], encoding='utf-8')); rc=int(sys.argv[2]); assert all(k in d for k in ('production_ok','raw_jpeg_count','blocker_codes','skills_expected','composites_checked')); assert (rc==0) == bool(d['production_ok']); print('VERIFY_RUNTIME_CHECK_OK', rc, d['production_ok'], d['skills_expected'], d['composites_checked'])" "$evDir\factory_verify_runtime.json" $vrRc
+          & $py -c "import json,sys; d=json.load(open(sys.argv[1], encoding='utf-8')); rc=int(sys.argv[2]); assert all(k in d for k in ('production_ok','raw_jpeg_count','blocker_codes','skills_expected','composites_checked')); assert d.get('timebase_unit','rational_ms')=='rational_ms'; assert (d.get('source_frame_coverage') is None) or isinstance(d['source_frame_coverage'], dict); assert (rc==0) == bool(d['production_ok']); print('VERIFY_RUNTIME_CHECK_OK', rc, d['production_ok'], d['skills_expected'], d['composites_checked'], d.get('timebase_unit'), d.get('logical_samples_total'))" "$evDir\factory_verify_runtime.json" $vrRc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $py -m character_pixel factory bundle export ci_smoke_hero --projects-root "$facWork\projects" --output "$bundleZipV2" --allow-overwrite --json | Tee-Object -FilePath "$evDir\factory_bundle_v2_export.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -270,7 +270,7 @@ jobs:
           "$PY" -m character_pixel factory export-runtime ci_smoke_hero --projects-root "$FAC_WORK/projects" -o "$R_OUT" --mode preview --allow-overwrite --json | tee "$EV_DIR/factory_export_runtime.json"
           VR_RC=0
           "$PY" -m character_pixel factory verify-runtime "$R_OUT" --json | tee "$EV_DIR/factory_verify_runtime.json" || VR_RC=$?
-          "$PY" -c "import json,sys; d=json.load(open(sys.argv[1], encoding='utf-8')); rc=int(sys.argv[2]); assert all(k in d for k in ('production_ok','raw_jpeg_count','blocker_codes','skills_expected','composites_checked')); assert (rc==0) == bool(d['production_ok']); print('VERIFY_RUNTIME_CHECK_OK', rc, d['production_ok'], d['skills_expected'], d['composites_checked'])" "$EV_DIR/factory_verify_runtime.json" "$VR_RC"
+          "$PY" -c "import json,sys; d=json.load(open(sys.argv[1], encoding='utf-8')); rc=int(sys.argv[2]); assert all(k in d for k in ('production_ok','raw_jpeg_count','blocker_codes','skills_expected','composites_checked')); assert d.get('timebase_unit','rational_ms')=='rational_ms'; assert (d.get('source_frame_coverage') is None) or isinstance(d['source_frame_coverage'], dict); assert (rc==0) == bool(d['production_ok']); print('VERIFY_RUNTIME_CHECK_OK', rc, d['production_ok'], d['skills_expected'], d['composites_checked'], d.get('timebase_unit'), d.get('logical_samples_total'))" "$EV_DIR/factory_verify_runtime.json" "$VR_RC"
           "$PY" -m character_pixel factory bundle export ci_smoke_hero --projects-root "$FAC_WORK/projects" --output "$BUNDLE_ZIP_V2" --allow-overwrite --json | tee "$EV_DIR/factory_bundle_v2_export.json"
           "$PY" -m character_pixel factory bundle verify "$BUNDLE_ZIP_V2" --json | tee "$EV_DIR/factory_bundle_v2_verify.json"
 

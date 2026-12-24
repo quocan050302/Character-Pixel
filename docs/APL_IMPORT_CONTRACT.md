@@ -49,6 +49,23 @@ A downstream importer consumes Character-Pixel's **minimal runtime package** (`f
 | `phase_manifest.json` / `phases/` | Multi-phase boss appearance & transition descriptors |
 | `SHA256SUMS.txt` | Integrity verification before downstream ingest |
 
+### Legacy 9-State vs CP-05.2.2 Runtime Contract Delta
+
+| Dimension | Legacy 9-State (`apl_legacy_9state`) | CP-05.2.2 Minimal Runtime Extension |
+| --- | --- | --- |
+| Animation scope | Fixed 9 rows / 63 core frames (`idle`..`awaken`) | Legacy 9-state preserved unchanged **plus** dedicated skill body clips (`skills/media/<skill_id>/...`), independent VFX/projectile/impact/telegraph atlases (`effects/`), and per-phase boss clips (`phases/<phase_id>/...`) |
+| Phase ownership | Single base form | Explicit `phase_id` + `order` + package-local namespace ownership; zero silent fallback from `phase_2+` to `phase_1` or base manifest |
+| Body scale & pivot | Uniform cell size per character (e.g., `160x160`, `256x256`) | Non-destructive `body_transform` metadata (`uniform_scale`, `landmark_bbox`, `logical_pivot`, `foot_baseline_y`, `facing`) calibrating different native sheet sizes without mutating PNG pixels |
+| Timing model | Single-track frame count + FPS | Authoritative `executable_timing` (exact rational `[k/fps, (k+1)/fps)` intervals, `layer_timings`, composite duration, visual-only event timestamps) separated from non-authoritative `design_intent_timing` |
+| VFX anchoring | Single-layer baked effects | Named anchors (`ground`, `body_center`, `hand_weapon`, optional `weapon_tip`/`projectile_origin`) with explicit coordinate space (`native`/`logical`/`normalized`), facing mirror, independent VFX scale, and deterministic `behind`/`body`/`front` z-order |
+
+### Why Roblox Runtime Requires Zero Python
+
+Character-Pixel's Python tooling is **strictly an offline build, normalization, packing, and verification pipeline** executed at authoring/CI time:
+
+- The exported minimal runtime package contains **only static transparent RGBA `.png` atlas pages and deterministic JSON metadata** (`runtime_manifest.json`, rects, page slots, `body_transform`, `executable_timing`, named anchor coordinates, `SHA256SUMS.txt`).
+- A Roblox/Luau client consumes those uploaded PNG assets and JSON descriptors natively via `ImageLabel` / `ImageRectOffset` / `ImageRectSize` and rational elapsed-time playback math — **no Python interpreter, no Pillow, no NumPy, and no external server calls are ever needed in Roblox**.
+
 ---
 
 ## 4. Mapping File Contract
@@ -78,4 +95,4 @@ Downstream binding metadata is supplied externally via a JSON mapping file (neve
 4. **No external writes:** Character-Pixel outputs stay inside its own `outputs/` directory or explicitly specified temp/sandbox path.
 5. **Reversible sandbox apply:** Every `apl apply` writes a pre-apply receipt so `apl rollback` restores exact prior SHA-256 hashes.
 
-See also: [`APL_BRIDGE.md`](APL_BRIDGE.md), [`EXPORT_SCHEMA.md`](EXPORT_SCHEMA.md), [`PROFILE_MATRIX.md`](PROFILE_MATRIX.md), and [`QUALITY_GATES.md`](QUALITY_GATES.md).
+See also: [`APL_BRIDGE.md`](APL_BRIDGE.md), [`TIMELINE_CONTRACT.md`](TIMELINE_CONTRACT.md), [`VFX_ANCHOR_CONTRACT.md`](VFX_ANCHOR_CONTRACT.md), [`RUNTIME_PLAYBACK_GATE.md`](RUNTIME_PLAYBACK_GATE.md), [`EXPORT_SCHEMA.md`](EXPORT_SCHEMA.md), [`PROFILE_MATRIX.md`](PROFILE_MATRIX.md), and [`QUALITY_GATES.md`](QUALITY_GATES.md).

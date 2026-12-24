@@ -611,16 +611,25 @@
               <h2>Runtime Playback Coverage</h2>
               <span id="covStatusBadge" class="pill pill-muted">NOT RUN</span>
             </div>
-            <dl id="expRuntimeCoverage" class="kv-grid">
+            <p class="view-sub" id="covPreviewNote">Authoritative check: offline exact rational timeline verification (<code>rational_ms</code>). Pre-rendered GIF preview playback is visual-only (10ms delay quantization).</p>
+            <dl id="expRuntimeCoverage" class="kv-grid mt-8">
+              <dt>timebase_unit</dt><dd id="covTimebase">—</dd>
               <dt>skills (rendered / expected)</dt><dd id="covSkills">— / —</dd>
               <dt>phase_variants (rendered / expected)</dt><dd id="covPhaseVariants">— / —</dd>
               <dt>layers (rendered / expected)</dt><dd id="covLayers">— / —</dd>
+              <dt>source_frame_coverage (body / vfx)</dt><dd id="covSourceFrame">—</dd>
               <dt>timeline_samples (rendered / expected)</dt><dd id="covTimelineSamples">— / —</dd>
+              <dt>logical_samples vs encoded_gif_frames</dt><dd id="covLogicalVsGif">—</dd>
               <dt>composites_checked</dt><dd id="covComposites">—</dd>
               <dt>events_checked</dt><dd id="covEvents">—</dd>
               <dt>missing_or_skipped</dt><dd id="covMissing">—</dd>
               <dt>blocker_codes</dt><dd id="covBlockers">—</dd>
             </dl>
+            <div class="section-head mt-12">
+              <h2>Per-Skill Source Coverage, Scale, Anchors &amp; Timing</h2>
+              <span class="meta-dim">executable_timing (auth) vs design_intent_timing (non-auth)</span>
+            </div>
+            <pre id="covPerSkillDetails" class="output-box mt-8">Run "Verify Runtime Playback" to inspect per-skill/per-phase body &amp; VFX instance coverage, body_transform metrics, resolved named anchors (ground / body_center / hand_weapon), and authoritative timing.</pre>
           </div>
         </div>
 

@@ -236,8 +236,16 @@ PRODUCTION_BLOCKER_HTTP422_CODES = frozenset(
         "SKILL_PLAYBACK_EMPTY",
         "SKILL_BINDING_MISSING",
         "SKILL_COVERAGE_INCOMPLETE",
+        "BODY_FRAME_COVERAGE_INCOMPLETE",
+        "VFX_FRAME_COVERAGE_INCOMPLETE",
+        "INVALID_PLAYBACK_TIMING",
         "PHASE_SKILL_CLIP_MISSING",
         "PHASE_FALLBACK_TO_PHASE1",
+        "PHASE_OWNERSHIP_VIOLATION",
+        "TIMING_CONTRACT_CONFLICT",
+        "INVALID_EVENT_TIMESTAMP",
+        "VFX_ANCHOR_UNRESOLVED",
+        "INVALID_TRANSFORM_CONTRACT",
         "RUNTIME_REF_UNRESOLVED",
         "RAW_JPEG_IN_RUNTIME",
         "CORRUPT_RUNTIME_IMAGE",
@@ -3618,6 +3626,8 @@ class PreviewState:
                 res = verify_fn(target_path, max_opaque_key_ratio=max_ratio)
                 if isinstance(res, dict):
                     blocker_codes = list(res.get("blocker_codes") or res.get("blockers") or [])
+                    raw_sfc = res.get("source_frame_coverage")
+                    sfc_dict = raw_sfc if isinstance(raw_sfc, dict) else None
                     coverage_fields = {
                         "skills_expected": int(res.get("skills_expected", 0) or 0),
                         "skills_rendered": int(res.get("skills_rendered", 0) or 0),
@@ -3630,9 +3640,35 @@ class PreviewState:
                         "composites_checked": int(res.get("composites_checked", 0) or 0),
                         "events_checked": int(res.get("events_checked", 0) or 0),
                         "missing_or_skipped": list(res.get("missing_or_skipped") or []),
+                        "timebase_unit": res.get("timebase_unit") or "rational_ms",
+                        "source_frame_coverage": sfc_dict,
+                        "logical_samples_total": int(
+                            res.get("logical_samples_total", res.get("timeline_samples_rendered", 0)) or 0
+                        ),
+                        "encoded_gif_frames_total": (
+                            int(res["encoded_gif_frames_total"])
+                            if res.get("encoded_gif_frames_total") is not None
+                            else None
+                        ),
+                        "preview_timing_note": str(
+                            res.get("preview_timing_note")
+                            or "Pre-rendered GIF preview frames are quantized to 10ms delays; offline exact rational verification (rational_ms) is authoritative."
+                        ),
+                        "anchor_overlays": list(res.get("anchor_overlays") or []),
+                        "scale_comparison_strips": list(res.get("scale_comparison_strips") or []),
+                        "per_skill_results": list(res.get("per_skill_results") or []),
                     }
-                    # Fail-closed guard: 12 skills / 0 composites or incomplete coverage can never look green.
+                    # Fail-closed guard: 12 skills / 0 composites, incomplete counts, or missing source frames can never look green.
                     skills_exp = coverage_fields["skills_expected"]
+                    body_missing_total = int((sfc_dict or {}).get("body_missing_total", 0) or 0)
+                    vfx_missing_total = int((sfc_dict or {}).get("vfx_missing_total", 0) or 0)
+                    sfc_failed = sfc_dict is not None and (
+                        sfc_dict.get("ok") is False or body_missing_total > 0 or vfx_missing_total > 0
+                    )
+                    if body_missing_total > 0 and "BODY_FRAME_COVERAGE_INCOMPLETE" not in blocker_codes:
+                        blocker_codes.append("BODY_FRAME_COVERAGE_INCOMPLETE")
+                    if vfx_missing_total > 0 and "VFX_FRAME_COVERAGE_INCOMPLETE" not in blocker_codes:
+                        blocker_codes.append("VFX_FRAME_COVERAGE_INCOMPLETE")
                     if skills_exp > 0:
                         if coverage_fields["composites_checked"] == 0 and "SKILL_PLAYBACK_EMPTY" not in blocker_codes:
                             blocker_codes.append("SKILL_PLAYBACK_EMPTY")
@@ -3645,11 +3681,14 @@ class PreviewState:
 
                     prod_ok = res.get("production_ok")
                     is_ok = bool(res.get("ok", True))
-                    has_coverage_failure = skills_exp > 0 and (
-                        coverage_fields["composites_checked"] == 0
-                        or coverage_fields["skills_rendered"] < skills_exp
-                        or coverage_fields["phase_variants_rendered"] < coverage_fields["phase_variants_expected"]
-                        or coverage_fields["timeline_samples_rendered"] < coverage_fields["timeline_samples_expected"]
+                    has_coverage_failure = sfc_failed or (
+                        skills_exp > 0
+                        and (
+                            coverage_fields["composites_checked"] == 0
+                            or coverage_fields["skills_rendered"] < skills_exp
+                            or coverage_fields["phase_variants_rendered"] < coverage_fields["phase_variants_expected"]
+                            or coverage_fields["timeline_samples_rendered"] < coverage_fields["timeline_samples_expected"]
+                        )
                     )
                     if not is_ok or prod_ok is False or has_coverage_failure:
                         err_payload: dict[str, Any] = {
@@ -3695,6 +3734,14 @@ class PreviewState:
                     "composites_checked": 0,
                     "events_checked": 0,
                     "missing_or_skipped": [],
+                    "timebase_unit": "rational_ms",
+                    "source_frame_coverage": None,
+                    "logical_samples_total": 0,
+                    "encoded_gif_frames_total": None,
+                    "preview_timing_note": "Pre-rendered GIF preview frames are quantized to 10ms delays; offline exact rational verification (rational_ms) is authoritative.",
+                    "anchor_overlays": [],
+                    "scale_comparison_strips": [],
+                    "per_skill_results": [],
                     "blocker_codes": [],
                     "source": "factory.verify_runtime_only_playback",
                 }
@@ -3716,6 +3763,14 @@ class PreviewState:
             "composites_checked": 0,
             "events_checked": 0,
             "missing_or_skipped": [],
+            "timebase_unit": "rational_ms",
+            "source_frame_coverage": None,
+            "logical_samples_total": 0,
+            "encoded_gif_frames_total": None,
+            "preview_timing_note": "Pre-rendered GIF preview frames are quantized to 10ms delays; offline exact rational verification (rational_ms) is authoritative.",
+            "anchor_overlays": [],
+            "scale_comparison_strips": [],
+            "per_skill_results": [],
             "blocker_codes": ["FALLBACK_EXPORTER_NOT_PRODUCTION_VERIFIED"],
             "source": "ui_fallback",
             "error": "factory.verify_runtime_only_playback is not available (fallback mode).",

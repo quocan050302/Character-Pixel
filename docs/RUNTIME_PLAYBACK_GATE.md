@@ -1,6 +1,6 @@
-# Runtime Playback Gate (CP-05.2.1)
+# Runtime Playback Gate (CP-05.2.1 / CP-05.2.2)
 
-Authoritative contract for **full-timeline multi-layer runtime playback verification**, **per-phase skill clip resolution (zero Phase 1 fallback)**, **dedicated skill body normalization**, and the **expected/rendered coverage ledger**.
+Authoritative contract for **full-timeline exact rational multi-layer runtime playback verification**, **per-source and per-instance frame coverage**, **per-phase strict ownership (zero Phase 1 fallback)**, **non-destructive logical body scale & foot-baseline calibration**, **named VFX anchor resolution**, **dedicated skill body normalization**, and the **expected/rendered coverage ledger**.
 
 > **Offline-first & fail-closed:** All checks run strictly against an extracted minimal runtime package in an isolated temporary directory with zero access to authoring project folders, raw source sheets, or external game repositories.
 
@@ -23,10 +23,12 @@ CP-05.2.1 closes that gap with a **strict invariant**:
 1. **Package-local assets only:** Resolves all body atlases, dedicated skill body atlases (`skills/media/<skill_id>/...`), VFX atlases, and phase combat/transition atlases strictly within the runtime package. Any dangling or non-local reference triggers `RUNTIME_REF_UNRESOLVED` (or `AUTHORING_REF_IN_RUNTIME`).
 2. **Zero raw JPEGs:** Every animated image asset must be a valid decoded transparent RGBA PNG (`raw_jpeg_count == 0`). Disguised or corrupted non-PNG images fail closed with `RAW_JPEG_IN_RUNTIME`.
 3. **Executable VFX bindings:** A skill that declares `uses_vfx` or requires VFX must provide executable `vfx_layers` (`effect_id`, `layer_order`, `start_offset_ms`, `fps`, `loop`, `anchor`, `role`), unless explicitly marked `body_only_skill: true`, `vfx_applicable: false`, or `vfx_not_applicable: true`. Missing executable bindings fail closed with `SKILL_BINDING_MISSING`.
-4. **Full-timeline sampling & compositing:** Samples timeline boundaries from start/anticipation through impact/events to recovery/hold, builds real multi-layer RGBA composites from package-local PNG atlases, and verifies:
-   - Event crossings at `0.5x`, `1x`, and `2x` playback speeds (visual cues only; no duplicate triggers on one-shot events).
-   - Non-loop/hold behavior (e.g., `defeat` holds on final frame) and clean replay reset.
-5. **Preview rendering:** `character-pixel factory render-runtime-previews <runtime_zip_or_dir> -o <dir> [--max-opaque-key-ratio R] [--json]` renders full-timeline GIFs (body-only, effect-only, composite, plus Boss `phase_1 -> transition -> phase_2` sequence) strictly from the extracted runtime package with a SHA-256 ledger.
+4. **Exact rational timeline sampling, source-frame coverage & compositing (CP-05.2.2):** Uses `fractions.Fraction` (`timebase_unit: "rational_ms"`, `[k/fps, (k+1)/fps)`) across the boundary union of body + every independent VFX layer instance + events + final hold (see [`TIMELINE_CONTRACT.md`](TIMELINE_CONTRACT.md)):
+   - Tracks `expected`, `visited`, `missing`, `unexpected`, and `visit_counts` per body clip AND per distinct VFX layer **instance** (never collapsed by `effect_id`). Duplicate sample counts cannot mask missing source frames (`BODY_FRAME_COVERAGE_INCOMPLETE` / `VFX_FRAME_COVERAGE_INCOMPLETE`).
+   - Resolves `body_transform` (non-destructive scale/pivot/foot baseline, stable logical viewport) and named VFX anchors (`ground`, `body_center`, `hand_weapon`, optional `weapon_tip`/`projectile_origin`) with zero silent canvas-center fallback (see [`VFX_ANCHOR_CONTRACT.md`](VFX_ANCHOR_CONTRACT.md)).
+   - Checks visual-only event crossings (`category: "visual_only"`, `authoritative_damage: false`) at `0.5x`, `1x`, and `2x` playback speeds, irregular/long `dt`, and clean replay reset.
+   - Non-loop/hold behavior (e.g., `defeat` holds on final frame) verified cleanly.
+5. **Preview rendering:** `character-pixel factory render-runtime-previews <runtime_zip_or_dir> -o <dir> [--max-opaque-key-ratio R] [--render-anchor-overlays] [--json]` renders full-timeline GIFs (reporting `logical_sample_count` vs `encoded_gif_frame_count` separately), optional anchor overlay PNGs (`anchor_overlays`), and logical scale comparison strips (`scale_comparison_strips`) strictly from the extracted runtime package with a SHA-256 `preview_ledger.json`.
 
 ---
 
@@ -67,7 +69,14 @@ Both `factory verify-runtime --json` and `POST /api/projects/<id>/export/verify-
 | `composites_checked` | `int` | Real multi-layer RGBA composites checked (`> 0` required whenever `skills_expected > 0`). |
 | `events_checked` | `int` | Timeline event boundary crossings verified at `0.5x`/`1x`/`2x`. |
 | `missing_or_skipped` | `list[str]` | Explicit list of any missing, unresolved, or skipped skill/phase/layer entries. |
-| `per_skill_results` | `list[dict]` / `dict` | Per-skill breakdown including phase resolution and sample/event check status. |
+| `timebase_unit` | `str` | Always `"rational_ms"` (exact `fractions.Fraction` timebase). |
+| `source_frame_coverage` | `dict` | Summary `{ok, body_variants_full, body_variants_total, vfx_instances_full, vfx_instances_total, body_missing_total, vfx_missing_total}`. |
+| `logical_samples_total` | `int` | Exact rational logical sample count across all variants. |
+| `encoded_gif_frames_total` | `int \| null` | Total encoded GIF frames (separate from exact logical samples; 10ms GIF delay quantization). |
+| `preview_timing_note` | `str` | Explicit honesty note distinguishing pre-rendered GIF preview frames from exact rational verification. |
+| `anchor_overlays` | `list[str]` | Relative POSIX paths to generated anchor diagnostic overlay PNGs (when `--render-anchor-overlays` is enabled). |
+| `scale_comparison_strips` | `list[str]` | Relative POSIX paths to logical body scale comparison strip PNGs. |
+| `per_skill_results` | `list[dict]` / `dict` | Per-skill/per-phase breakdown including `source_frame_coverage`, `body_transform`, `viewport`, `executable_timing`, `design_intent_timing`, and `resolved_anchors`. |
 
 ---
 
@@ -79,7 +88,15 @@ Both `factory verify-runtime --json` and `POST /api/projects/<id>/export/verify-
 | `SKILL_BINDING_MISSING` | Skill declares `uses_vfx` or requires VFX but lacks executable `vfx_layers` (and is not explicitly marked `body_only_skill` / `vfx_applicable: false`). |
 | `SKILL_COVERAGE_INCOMPLETE` | One or more expected skills, phase variants, or timeline samples were not rendered/verified. |
 | `PHASE_SKILL_CLIP_MISSING` | Non-base boss phase skill lacks both an explicit `phase_body_clips[phase_id]` entry and a normalized phase combat clip for its `body_state`. |
-| `PHASE_FALLBACK_TO_PHASE1` | Non-base boss phase skill attempted to fall back to `phase_1` or the base `character/manifest.json` body clip. |
+| `PHASE_FALLBACK_TO_PHASE1` | Non-base boss phase skill or combat clip attempted to fall back to `phase_1` or the base `character/manifest.json` body clip. |
+| `PHASE_OWNERSHIP_VIOLATION` | Phase clip violates package-local `phases/<phase_id>/...` namespace, `owner_phase_id`, or explicit `order` ownership rules (even when SHA-256 matches). |
+| `BODY_FRAME_COVERAGE_INCOMPLETE` | One or more required body source frame indices are missing or unexpected (duplicate sample counts do not pass). |
+| `VFX_FRAME_COVERAGE_INCOMPLETE` | One or more distinct VFX layer instances are missing required source frame indices or report unexpected indices. |
+| `INVALID_PLAYBACK_TIMING` | Invalid timing parameter (`fps <= 0`, `NaN`/`Inf`, negative offset/time, or sample count exceeding `MAX_TIMELINE_SAMPLES = 4096`). |
+| `TIMING_CONTRACT_CONFLICT` | Authoritative `executable_timing` fields contradict actual normalized clip metadata or each other (no silent `max()` patching). |
+| `INVALID_EVENT_TIMESTAMP` | Event marker timestamp is negative, non-finite, or out of clip range. |
+| `VFX_ANCHOR_UNRESOLVED` | Named VFX anchor is unknown, uses an invalid coordinate space, or lacks required coordinates (no silent center fallback). |
+| `INVALID_TRANSFORM_CONTRACT` | Non-finite, zero, or negative scale, invalid pivot, or malformed `body_transform` / VFX transform contract. |
 | `RUNTIME_REF_UNRESOLVED` | A skill, VFX layer, or phase entry references an asset path that cannot be resolved inside the minimal runtime package. |
 
-See also: [`BLOCKER_CODE_REGISTRY.md`](BLOCKER_CODE_REGISTRY.md), [`EXPORT_SCHEMA.md`](EXPORT_SCHEMA.md), [`CLI.md`](CLI.md), [`CP05_SKILL_CONTRACT.md`](CP05_SKILL_CONTRACT.md), [`CP05_BOSS_PHASE_CONTRACT.md`](CP05_BOSS_PHASE_CONTRACT.md).
+See also: [`TIMELINE_CONTRACT.md`](TIMELINE_CONTRACT.md), [`VFX_ANCHOR_CONTRACT.md`](VFX_ANCHOR_CONTRACT.md), [`BLOCKER_CODE_REGISTRY.md`](BLOCKER_CODE_REGISTRY.md), [`EXPORT_SCHEMA.md`](EXPORT_SCHEMA.md), [`CLI.md`](CLI.md), [`CP05_SKILL_CONTRACT.md`](CP05_SKILL_CONTRACT.md), [`CP05_BOSS_PHASE_CONTRACT.md`](CP05_BOSS_PHASE_CONTRACT.md).

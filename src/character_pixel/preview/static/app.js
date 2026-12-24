@@ -1860,6 +1860,18 @@
         }
       });
     }
+    function formatIndexCoverage(entry) {
+      if (!entry || typeof entry !== "object") return "n/a";
+      const exp = Array.isArray(entry.expected) ? entry.expected.length : 0;
+      const vis = Array.isArray(entry.visited) ? entry.visited.length : 0;
+      const miss = Array.isArray(entry.missing) ? entry.missing : [];
+      const unexp = Array.isArray(entry.unexpected) ? entry.unexpected : [];
+      const parts = [`${vis}/${exp}`];
+      if (miss.length) parts.push(`missing=[${miss.join(",")}]`);
+      if (unexp.length) parts.push(`unexpected=[${unexp.join(",")}]`);
+      return parts.join(" ");
+    }
+
     function renderRuntimeCoverage(data, isError) {
       const badge = $("covStatusBadge");
       const setText = (id, val) => {
@@ -1871,14 +1883,18 @@
           badge.className = "pill pill-err";
           badge.textContent = "FAIL";
         }
+        setText("covTimebase", "—");
         setText("covSkills", "— / —");
         setText("covPhaseVariants", "— / —");
         setText("covLayers", "— / —");
+        setText("covSourceFrame", "—");
         setText("covTimelineSamples", "— / —");
+        setText("covLogicalVsGif", "—");
         setText("covComposites", "—");
         setText("covEvents", "—");
         setText("covMissing", "—");
         setText("covBlockers", isError ? "REQUEST_FAILED" : "—");
+        setText("covPerSkillDetails", isError ? "Runtime playback verification failed before returning coverage details." : "No coverage data.");
         return;
       }
       const sExp = Number(data.skills_expected ?? 0);
@@ -1893,22 +1909,91 @@
       const evts = Number(data.events_checked ?? 0);
       const missing = Array.isArray(data.missing_or_skipped) ? data.missing_or_skipped : [];
       const blockers = Array.isArray(data.blocker_codes) ? data.blocker_codes : [];
+      const sfc = data.source_frame_coverage && typeof data.source_frame_coverage === "object" ? data.source_frame_coverage : null;
+      const bodyMiss = Number(sfc ? sfc.body_missing_total ?? 0 : 0);
+      const vfxMiss = Number(sfc ? sfc.vfx_missing_total ?? 0 : 0);
+      const sfcFailed = Boolean(sfc && (sfc.ok === false || bodyMiss > 0 || vfxMiss > 0));
 
       const zeroCompsFail = sExp > 0 && comps === 0;
       const incompleteFail = sExp > 0 && (sRen < sExp || pRen < pExp || tRen < tExp);
-      const failed = Boolean(isError) || data.ok === false || data.production_ok === false || zeroCompsFail || incompleteFail;
+      const failed = Boolean(isError) || data.ok === false || data.production_ok === false || zeroCompsFail || incompleteFail || sfcFailed;
 
+      setText("covTimebase", String(data.timebase_unit || "rational_ms"));
       setText("covSkills", `${sRen} / ${sExp}`);
       setText("covPhaseVariants", `${pRen} / ${pExp}`);
       setText("covLayers", `${lRen} / ${lExp}`);
+      if (sfc) {
+        setText(
+          "covSourceFrame",
+          `body ${sfc.body_variants_full ?? 0}/${sfc.body_variants_total ?? 0} (miss=${bodyMiss}) | vfx ${sfc.vfx_instances_full ?? 0}/${sfc.vfx_instances_total ?? 0} (miss=${vfxMiss})`
+        );
+      } else {
+        setText("covSourceFrame", "not reported");
+      }
       setText("covTimelineSamples", `${tRen} / ${tExp}`);
+      const logSamples = data.logical_samples_total ?? tRen;
+      const gifFrames = data.encoded_gif_frames_total;
+      setText(
+        "covLogicalVsGif",
+        gifFrames !== null && gifFrames !== undefined
+          ? `${logSamples} logical (exact) vs ${gifFrames} GIF frames (10ms preview)`
+          : `${logSamples} logical (exact); GIF frames n/a (verify-runtime only)`
+      );
+      if (data.preview_timing_note) {
+        setText("covPreviewNote", String(data.preview_timing_note));
+      }
       setText("covComposites", zeroCompsFail ? `${comps} (EMPTY!)` : String(comps));
       setText("covEvents", String(evts));
       setText("covMissing", missing.length ? missing.join(", ") : "none");
       setText("covBlockers", blockers.length ? blockers.join(", ") : "none");
+
+      const perSkill = Array.isArray(data.per_skill_results) ? data.per_skill_results : [];
+      if (!perSkill.length) {
+        setText("covPerSkillDetails", sExp === 0 ? "0 skills declared (core-only package)." : "No per-skill breakdown reported.");
+      } else {
+        const lines = perSkill.map((sr) => {
+          const id = `${sr.skill_id || "?"} [${sr.phase_id || "base"}]`;
+          const sc = sr.source_frame_coverage && typeof sr.source_frame_coverage === "object" ? sr.source_frame_coverage : null;
+          const bodyCov = sc ? formatIndexCoverage(sc.body) : "n/a";
+          const vfxList = sc && Array.isArray(sc.vfx_instances) ? sc.vfx_instances : [];
+          const vfxCov = vfxList.length
+            ? vfxList.map((v) => `${v.instance_id || v.effect_id || "fx"}=${formatIndexCoverage(v)}`).join(", ")
+            : "none";
+          const bt = sr.body_transform && typeof sr.body_transform === "object" ? sr.body_transform : null;
+          const btStr = bt
+            ? `scale=${bt.uniform_scale ?? "?"} pivot=${JSON.stringify(bt.logical_pivot ?? null)} foot_y=${bt.foot_baseline_y ?? "?"} facing=${bt.facing ?? "?"} status=${bt.calibration_status ?? "?"}`
+            : "n/a";
+          const et = sr.executable_timing && typeof sr.executable_timing === "object" ? sr.executable_timing : null;
+          const dit = sr.design_intent_timing && typeof sr.design_intent_timing === "object" ? sr.design_intent_timing : null;
+          const etStr = et
+            ? `${et.body_frame_count ?? "?"}f @ ${et.body_fps ?? "?"}fps (${et.composite_duration_ms ?? et.body_duration_ms ?? "?"}ms, auth)`
+            : "n/a";
+          const ditStr = dit
+            ? `${dit.frame_count ?? dit.body_frame_count ?? "?"}f / ${dit.duration_ms ?? dit.composite_duration_ms ?? "?"}ms (non-auth)`
+            : "none";
+          const anchors = Array.isArray(sr.resolved_anchors) ? sr.resolved_anchors : [];
+          const ancStr = anchors.length
+            ? anchors
+                .map(
+                  (a) =>
+                    `${a.instance_id || a.effect_id || "fx"}:${a.resolved_anchor || a.requested_anchor}(${a.coordinate_space || "?"})@${JSON.stringify(a.anchor_xy_logical ?? null)}[${a.layer_order || "?"}]`
+                )
+                .join("; ")
+            : "none";
+          return [
+            `• ${id}`,
+            `  coverage: body=${bodyCov} | vfx=[${vfxCov}]`,
+            `  transform: ${btStr}`,
+            `  timing: executable=${etStr} | design_intent=${ditStr}`,
+            `  anchors: ${ancStr}`,
+          ].join("\n");
+        });
+        setText("covPerSkillDetails", lines.join("\n"));
+      }
+
       if (badge) {
         badge.className = failed ? "pill pill-err" : "pill pill-ok";
-        badge.textContent = failed ? (zeroCompsFail ? "FAIL (EMPTY 0)" : "FAIL (BLOCKED)") : "PASS";
+        badge.textContent = failed ? (zeroCompsFail ? "FAIL (EMPTY 0)" : sfcFailed ? "FAIL (FRAME GAP)" : "FAIL (BLOCKED)") : "PASS";
       }
     }
 
