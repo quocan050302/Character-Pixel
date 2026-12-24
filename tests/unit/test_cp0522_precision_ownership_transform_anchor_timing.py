@@ -992,3 +992,136 @@ def test_t29_worker_protocol_cli_overlays_and_schemas(tmp_path: Path) -> None:
 
     assert "VFX_ANCHOR_UNRESOLVED" in CP0522_BLOCKER_CODES
     assert PLAYBACK_CONTRACT_SCHEMA_VERSION == "1.1.0"
+
+
+# ---------------------------------------------------------------------------
+# T30: Phase 2 Red-Team Defect Regressions (#299 / #300)
+# ---------------------------------------------------------------------------
+
+
+def test_t30_redteam_phase2_defect_regressions(tmp_path: Path) -> None:
+    # Defect 1 & 2: swapped phase_order, duplicate non-zero order & combat_clip cross-state alias (defeat -> hit)
+    rt_orig = _build_two_phase_boss_runtime(tmp_path, "t30_boss")
+
+    # 1a. Swapped phase_order=["phase_2", "phase_1"] with valid SHA256SUMS.txt
+    rt_swap = tmp_path / "t30_swap"
+    shutil.copytree(rt_orig, rt_swap)
+    pm_p = rt_swap / "phases" / "phase_manifest.json"
+    pm = json.loads(pm_p.read_text(encoding="utf-8"))
+    pm["phase_order"] = ["phase_2", "phase_1"]
+    atomic_write_json(pm_p, pm, sort_keys=True)
+    _write_sha256sums(rt_swap)
+    v_swap = verify_runtime_only_playback(rt_swap)
+    assert v_swap["checks"]["checksums_ok"] is True
+    assert v_swap["ok"] is False
+    assert v_swap["production_ok"] is False
+    assert "PHASE_OWNERSHIP_VIOLATION" in v_swap["blocker_codes"]
+
+    # 1b. Duplicate non-zero order (phase_2=1, phase_3=1)
+    own_dup = resolve_phase_ownership(
+        {
+            "phase_1": {"phase_id": "phase_1", "order": 0, "combat_clips": {}},
+            "phase_2": {"phase_id": "phase_2", "order": 1, "combat_clips": {}},
+            "phase_3": {"phase_id": "phase_3", "order": 1, "combat_clips": {}},
+        },
+        target_phase_id="phase_2",
+    )
+    assert own_dup["ok"] is False
+    assert any(i["code"] == "PHASE_OWNERSHIP_VIOLATION" for i in own_dup["issues"])
+
+    # 2. Cross-state combat clip alias: phase_2.combat_clips.defeat -> phases/phase_2/combat/hit/atlas_manifest.json
+    rt_alias = tmp_path / "t30_alias"
+    shutil.copytree(rt_orig, rt_alias)
+    pm_a_p = rt_alias / "phases" / "phase_manifest.json"
+    pm_a = json.loads(pm_a_p.read_text(encoding="utf-8"))
+    pm_a["phases"]["phase_2"]["combat_clips"]["defeat"]["atlas_manifest_path"] = "phases/phase_2/combat/hit/atlas_manifest.json"
+    atomic_write_json(pm_a_p, pm_a, sort_keys=True)
+    _write_sha256sums(rt_alias)
+    v_alias = verify_runtime_only_playback(rt_alias)
+    assert v_alias["checks"]["checksums_ok"] is True
+    assert v_alias["ok"] is False
+    assert "PHASE_OWNERSHIP_VIOLATION" in v_alias["blocker_codes"]
+
+    # 3. Non-numeric intentional_scale_factor -> INVALID_TRANSFORM_CONTRACT (never uncaught ValueError!)
+    rt_isf = tmp_path / "t30_isf"
+    shutil.copytree(rt_orig, rt_isf)
+    pm_i_p = rt_isf / "phases" / "phase_manifest.json"
+    pm_i = json.loads(pm_i_p.read_text(encoding="utf-8"))
+    pm_i["phases"]["phase_2"]["intentional_scale_factor"] = "not_a_number"
+    atomic_write_json(pm_i_p, pm_i, sort_keys=True)
+    _write_sha256sums(rt_isf)
+    v_isf = verify_runtime_only_playback(rt_isf)
+    assert v_isf["ok"] is False
+    assert "INVALID_TRANSFORM_CONTRACT" in v_isf["blocker_codes"]
+
+    # 4. validate_executable_timing catches layer start_offset_ms/duration_ms/end_ms/loop/hold AND declared events
+    base_layers = [{"instance_index": 0, "instance_id": "vfx_inst_00:fx", "effect_id": "fx", "frame_count": 6, "fps": 12, "loop": False, "hold": False, "start_offset_ms": 0}]
+    good_et = build_executable_timing(
+        body_clip_ref="character/manifest.json#ultimate",
+        body_frame_count=10,
+        body_fps=12,
+        body_loop=True,
+        body_hold_last_frame=False,
+        layer_timings=base_layers,
+        event_markers=[{"name": "hit", "frame": 7, "time_ms_rational": "7000/12"}],
+    )
+    for bad_layer_patch in (
+        {"start_offset_ms": 120.0, "start_offset_ms_rational": "120/1"},
+        {"duration_ms": 250.0, "duration_ms_rational": "250/1"},
+        {"end_ms": 999.0, "end_ms_rational": "999/1"},
+        {"loop": True},
+        {"hold": True},
+    ):
+        bad_et = {**good_et, "layer_timings": [{**good_et["layer_timings"][0], **bad_layer_patch}]}
+        iss = validate_executable_timing(
+            bad_et,
+            actual_body_clip_ref="character/manifest.json#ultimate",
+            actual_body_frame_count=10,
+            actual_body_fps=12,
+            actual_body_loop=True,
+            actual_body_hold=False,
+            actual_layer_timings=base_layers,
+        )
+        assert any(i["code"] == "TIMING_CONTRACT_CONFLICT" for i in iss), bad_layer_patch
+
+    bad_ev_et = {**good_et, "events": [{"name": "oob", "frame": 99, "time_ms": 9999.0}]}
+    ev_iss = validate_executable_timing(
+        bad_ev_et,
+        actual_body_clip_ref="character/manifest.json#ultimate",
+        actual_body_frame_count=10,
+        actual_body_fps=12,
+        actual_body_loop=True,
+        actual_body_hold=False,
+        actual_layer_timings=base_layers,
+    )
+    assert any(i["code"] == "TIMING_CONTRACT_CONFLICT" for i in ev_iss)
+    assert any(i["code"] == "INVALID_EVENT_TIMESTAMP" for i in ev_iss)
+
+    # 5. ground anchor MUST equal body_root_xy[1] even when reference_foot_baseline_y != logical_pivot[1]
+    body_fr = _make_sprite_frame((420, 433), (110, 73, 310, 398))
+    bt_drift = compute_body_transform(
+        frames=[body_fr],
+        source_pivot=(210, 216),
+        reference_landmark_height=136.0,
+        reference_foot_baseline_y=151.0,
+    )
+    assert bt_drift["foot_baseline_y"] != bt_drift["logical_pivot"][1]
+    g_anc = resolve_vfx_anchor_point(anchor_name="ground", body_transform=bt_drift, body_root_xy=(200, 300))
+    assert g_anc["anchor_xy_logical"] == [200.0, 300.0]
+
+    # 6. source_frame_coverage.ok MUST be False when skills_expected > 0 and body_variants_total == 0
+    rt_unres = tmp_path / "t30_unres"
+    shutil.copytree(rt_orig, rt_unres)
+    ss_p = rt_unres / "skills" / "skill_set.json"
+    ss = json.loads(ss_p.read_text(encoding="utf-8"))
+    for srec in ss["skills"].values():
+        for vl in srec.get("vfx_layers") or []:
+            vl["anchor"] = "hand_weapon"  # Missing explicit coords -> skipped with VFX_ANCHOR_UNRESOLVED
+    atomic_write_json(ss_p, ss, sort_keys=True)
+    _write_sha256sums(rt_unres)
+    v_unres = verify_runtime_only_playback(rt_unres)
+    assert v_unres["ok"] is False
+    assert "VFX_ANCHOR_UNRESOLVED" in v_unres["blocker_codes"]
+    assert v_unres["source_frame_coverage"]["body_variants_total"] == 0
+    assert v_unres["source_frame_coverage"]["ok"] is False
+

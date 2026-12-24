@@ -648,7 +648,10 @@ def _normalize_phase_spec(
         "spec_path": f"phases/{pid}/{ver}/phase.json",
     }
     if raw.get("intentional_scale_factor") is not None:
-        base_spec["intentional_scale_factor"] = float(raw["intentional_scale_factor"])
+        raw_isf = raw["intentional_scale_factor"]
+        if isinstance(raw_isf, bool) or not isinstance(raw_isf, (int, float)) or not (0.0 < float(raw_isf) < float("inf")):
+            raise FactoryError("INVALID_TRANSFORM_CONTRACT", f"Phase '{pid}' intentional_scale_factor must be finite > 0, got {raw_isf!r}")
+        base_spec["intentional_scale_factor"] = float(raw_isf)
     if isinstance(raw.get("body_transform"), dict):
         base_spec["body_transform"] = dict(raw["body_transform"])
     if pdir is not None and (appearance or trans_anim or combat_clips):

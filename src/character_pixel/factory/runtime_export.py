@@ -38,6 +38,17 @@ from character_pixel.factory.playback_contract import (
     validate_executable_timing,
     verify_event_marker_crossings_exact,
 )
+
+
+def _parse_intentional_scale(raw_value: Any) -> float:
+    if raw_value is None:
+        return 1.0
+    if isinstance(raw_value, bool) or not isinstance(raw_value, (int, float)):
+        raise FactoryError("INVALID_TRANSFORM_CONTRACT", f"intentional_scale_factor must be a positive finite number, got {raw_value!r}")
+    val = float(raw_value)
+    if not math.isfinite(val) or val <= 0.0:
+        raise FactoryError("INVALID_TRANSFORM_CONTRACT", f"intentional_scale_factor must be finite and > 0, got {raw_value!r}")
+    return val
 from character_pixel.factory.security import (
     FactoryError,
     resolve_safe_path,
@@ -795,7 +806,7 @@ def export_minimal_runtime_package(
                 "art_status": prec_art_status,
             }
             if prec.get("intentional_scale_factor") is not None:
-                ph_entry["intentional_scale_factor"] = float(prec["intentional_scale_factor"])
+                ph_entry["intentional_scale_factor"] = _parse_intentional_scale(prec["intentional_scale_factor"])
             if isinstance(prec.get("body_transform"), dict):
                 ph_entry["body_transform"] = dict(prec["body_transform"])
             clean_phases[pid] = ph_entry
@@ -879,12 +890,13 @@ def export_minimal_runtime_package(
                         target_phase_id=_pid,
                         phase_rec=_prec,
                         skill_set=clean_skill_set if clean_skill_set else None,
+                        phase_order=list(phase_manifest.get("phase_order") or []) or None,
                         require_runtime_namespace=True,
                     )
                     phase_ownership_map[_pid] = {"ok": _own["ok"], "order": _own["order"], "is_base_phase": _own["is_base_phase"], "owner_phase_id": _pid}
                     if export_mode == "production" and not _own["ok"]:
                         raise FactoryError(_own["issues"][0]["code"], _own["issues"][0]["message"])
-                    _p_intent = float(_prec.get("intentional_scale_factor", 1.0))
+                    _p_intent = _parse_intentional_scale(_prec.get("intentional_scale_factor"))
                     _p_standing_scale: float | None = None
                     _p_clips = _prec.get("combat_clips") or {}
                     for _st_key in ("idle", "attack", "cast", "ultimate", "hit", "defeat"):
@@ -1025,7 +1037,7 @@ def export_minimal_runtime_package(
                             reference_frames=_ref_idle_frames,
                             reference_cell=_ref_cell,
                             facing=_rt_facing,
-                            intentional_scale_factor=float((_pr or {}).get("intentional_scale_factor", 1.0)),
+                            intentional_scale_factor=_parse_intentional_scale((_pr or {}).get("intentional_scale_factor")),
                             is_defeat=((_sr.get("clip_refs") or {}).get("body_state") == "defeat"),
                         )
                         computed_body_transforms[f"skill:{_vlabel}"] = _bt_v
@@ -1931,10 +1943,16 @@ def _evaluate_runtime_package(
                     phase_rec=prec,
                     atlas_manifests=phase_am_map,
                     skill_set=sset,
+                    phase_order=list(pm.get("phase_order") or []) or None,
                     require_runtime_namespace=True,
                 )
                 for o_iss in own_chk["issues"]:
                     _add(o_iss["code"], o_iss["section"], o_iss["message"])
+                if prec.get("intentional_scale_factor") is not None:
+                    try:
+                        _parse_intentional_scale(prec["intentional_scale_factor"])
+                    except FactoryError as exc:
+                        _add(exc.code, "phases", f"Phase '{pid}': {exc.message}")
 
                 is_base_order = bool(own_chk["is_base_phase"])
                 is_base = is_base_order and not (norm_app or norm_tr or clips)
@@ -2257,7 +2275,7 @@ def _evaluate_runtime_package(
                     reference_frames=ref_idle_frames,
                     reference_cell=tuple(char_cell),
                     facing=rt_facing,
-                    intentional_scale_factor=float((prec or {}).get("intentional_scale_factor", 1.0)),
+                    intentional_scale_factor=_parse_intentional_scale((prec or {}).get("intentional_scale_factor")),
                     is_defeat=(clip_refs.get("body_state") == "defeat"),
                 )
                 viewport = precompute_stable_logical_viewport(
@@ -2631,10 +2649,12 @@ def _evaluate_runtime_package(
             "logical_samples_total": timeline_samples_rendered,
             "source_frame_coverage": {
                 "ok": (
-                    body_variants_full == body_variants_total
+                    (skills_expected == 0 or body_variants_total > 0)
+                    and body_variants_full == body_variants_total
                     and vfx_instances_full == vfx_instances_total
                     and body_missing_total == 0
                     and vfx_missing_total == 0
+                    and not missing_or_skipped
                 ),
                 "body_variants_full": body_variants_full,
                 "body_variants_total": body_variants_total,

@@ -758,6 +758,19 @@ def check_phase_clip_ownership(
                         "message": f"Phase '{phase_id}' {clip_kind}:{clip_name} must live under '{expected_pref}', got '{ref_s}'",
                     }
                 )
+            elif clip_kind == "combat_clip" and clip_name:
+                expected_combat_pref = f"phases/{phase_id.lower()}/combat/{clip_name.lower()}/"
+                if not low.startswith(expected_combat_pref):
+                    issues.append(
+                        {
+                            "code": "PHASE_OWNERSHIP_VIOLATION",
+                            "section": "phases",
+                            "message": (
+                                f"Phase '{phase_id}' combat_clip:{clip_name} must live under "
+                                f"'{expected_combat_pref}', got '{ref_s}' (cross-state alias forbidden)"
+                            ),
+                        }
+                    )
 
     # Semantic owner metadata check on atlas manifest
     if isinstance(atlas_manifest, dict):
@@ -806,6 +819,7 @@ def resolve_phase_ownership(
     phase_rec: dict[str, Any] | None = None,
     atlas_manifests: dict[str, dict[str, Any]] | None = None,
     skill_set: dict[str, Any] | None = None,
+    phase_order: list[str] | None = None,
     require_runtime_namespace: bool = True,
 ) -> dict[str, Any]:
     """Strict shared boss phase ownership resolver (explicit phase_id, order, ALL clips, skill overrides & aliases)."""
@@ -840,18 +854,35 @@ def resolve_phase_ownership(
         )
         return {"ok": False, "phase_id": target_phase_id, "order": None, "is_base_phase": False, "issues": issues}
 
-    # Check duplicate order=0 or non-base phase pretending to be base order=0
-    order_zero_owners = [
-        pid for pid, p in phases_map.items() if isinstance(p, dict) and isinstance(p.get("order"), int) and not isinstance(p.get("order"), bool) and p.get("order") == 0
-    ]
-    if len(order_zero_owners) > 1 and order == 0:
+    # Check duplicate order values (both order=0 and any non-zero order!)
+    order_owners: dict[int, list[str]] = {}
+    for pid, p in phases_map.items():
+        if isinstance(p, dict) and isinstance(p.get("order"), int) and not isinstance(p.get("order"), bool) and p.get("order") >= 0:
+            order_owners.setdefault(int(p["order"]), []).append(pid)
+    if len(order_owners.get(order, [])) > 1:
         issues.append(
             {
                 "code": "PHASE_OWNERSHIP_VIOLATION",
                 "section": "phases",
-                "message": f"Multiple phases claim order=0 base ownership: {sorted(order_zero_owners)}",
+                "message": f"Multiple phases share duplicate order={order}: {sorted(order_owners[order])}",
             }
         )
+    if isinstance(phase_order, list) and phase_order:
+        valid_order_map = {
+            pid: int(p["order"])
+            for pid, p in phases_map.items()
+            if isinstance(p, dict) and isinstance(p.get("order"), int) and not isinstance(p.get("order"), bool) and p.get("order") >= 0
+        }
+        expected_seq = [pid for pid, _ord in sorted(valid_order_map.items(), key=lambda kv: (kv[1], kv[0]))]
+        present_seq = [str(pid) for pid in phase_order if str(pid) in valid_order_map]
+        if present_seq != expected_seq or len(present_seq) != len(set(present_seq)):
+            issues.append(
+                {
+                    "code": "PHASE_OWNERSHIP_VIOLATION",
+                    "section": "phases",
+                    "message": f"phase_order={phase_order} disagrees with ascending order sequence {expected_seq}",
+                }
+            )
     if target_phase_id != "phase_1" and order == 0 and "phase_1" in phases_map:
         issues.append(
             {
@@ -1409,16 +1440,101 @@ def validate_executable_timing(
                         }
                     )
                 if dl.get("fps") is not None:
-                    df = to_exact_fraction(dl["fps"], field_name=f"{el['instance_id']}.fps", allow_zero=False)
-                    ef = to_exact_fraction(el["fps_rational"], field_name=f"expected.{el['instance_id']}.fps", allow_zero=False)
-                    if abs(df - ef) > Fraction(1, 1000):
+                    try:
+                        df = to_exact_fraction(dl["fps"], field_name=f"{el['instance_id']}.fps", allow_zero=False)
+                        ef = to_exact_fraction(el["fps_rational"], field_name=f"expected.{el['instance_id']}.fps", allow_zero=False)
+                        if abs(df - ef) > Fraction(1, 1000):
+                            issues.append(
+                                {
+                                    "code": "TIMING_CONTRACT_CONFLICT",
+                                    "section": "timing",
+                                    "message": f"layer '{el['instance_id']}' fps={float(df)} != {float(ef)}",
+                                }
+                            )
+                    except FactoryError as exc:
+                        issues.append({"code": "INVALID_PLAYBACK_TIMING", "section": "timing", "message": exc.message})
+                for l_dur_key in ("start_offset_ms", "duration_ms", "end_ms"):
+                    l_rat_key = f"{l_dur_key}_rational"
+                    l_raw = dl.get(l_rat_key) if dl.get(l_rat_key) is not None else dl.get(l_dur_key)
+                    if l_raw is not None:
+                        try:
+                            ldq = to_exact_fraction(l_raw, field_name=f"{el['instance_id']}.{l_dur_key}", allow_zero=(l_dur_key == "start_offset_ms"))
+                            leq = to_exact_fraction(el[l_rat_key], field_name=f"expected.{el['instance_id']}.{l_dur_key}", allow_zero=(l_dur_key == "start_offset_ms"))
+                            l_tol = Fraction(0, 1) if dl.get(l_rat_key) is not None else LEGACY_TIMESTAMP_ROUND_TOLERANCE_MS
+                            if abs(ldq - leq) > l_tol:
+                                issues.append(
+                                    {
+                                        "code": "TIMING_CONTRACT_CONFLICT",
+                                        "section": "timing",
+                                        "message": f"layer '{el['instance_id']}' {l_dur_key}={float(ldq):.6f} != {float(leq):.6f}",
+                                    }
+                                )
+                        except FactoryError as exc:
+                            issues.append({"code": "INVALID_PLAYBACK_TIMING", "section": "timing", "message": exc.message})
+                for l_bool_key in ("loop", "hold"):
+                    if l_bool_key in dl and dl[l_bool_key] is not None and bool(dl[l_bool_key]) != bool(el[l_bool_key]):
                         issues.append(
                             {
                                 "code": "TIMING_CONTRACT_CONFLICT",
                                 "section": "timing",
-                                "message": f"layer '{el['instance_id']}' fps={float(df)} != {float(ef)}",
+                                "message": f"layer '{el['instance_id']}' {l_bool_key}={dl[l_bool_key]} != {el[l_bool_key]}",
                             }
                         )
+                if dl.get("layer_order") is not None:
+                    d_ord = "behind" if str(dl["layer_order"]).strip().lower() in _BEHIND_LAYER_NAMES else "front"
+                    if d_ord != el["layer_order"]:
+                        issues.append(
+                            {
+                                "code": "TIMING_CONTRACT_CONFLICT",
+                                "section": "timing",
+                                "message": f"layer '{el['instance_id']}' layer_order={d_ord!r} != {el['layer_order']!r}",
+                            }
+                        )
+                if dl.get("anchor") is not None and el.get("anchor") is not None and str(dl["anchor"]).strip().lower() != str(el["anchor"]).strip().lower():
+                    issues.append(
+                        {
+                            "code": "TIMING_CONTRACT_CONFLICT",
+                            "section": "timing",
+                            "message": f"layer '{el['instance_id']}' anchor={dl['anchor']!r} != {el['anchor']!r}",
+                        }
+                    )
+
+    if declared.get("events") is not None:
+        d_events = declared["events"]
+        if not isinstance(d_events, list):
+            issues.append(
+                {
+                    "code": "TIMING_CONTRACT_CONFLICT",
+                    "section": "timing",
+                    "message": "executable_timing.events must be a list",
+                }
+            )
+        else:
+            comp_dur_q = to_exact_fraction(expected["composite_duration_ms_rational"], field_name="composite_duration_ms", allow_zero=False)
+            body_fps_q = to_exact_fraction(expected["body_fps_rational"], field_name="body_fps", allow_zero=False)
+            for ei, ev in enumerate(d_events):
+                if not isinstance(ev, dict):
+                    issues.append({"code": "INVALID_EVENT_TIMESTAMP", "section": "timing", "message": f"events[{ei}] must be an object"})
+                    continue
+                ef = ev.get("frame")
+                if isinstance(ef, bool) or not isinstance(ef, int) or ef < 0 or ef >= expected["body_frame_count"]:
+                    issues.append(
+                        {
+                            "code": "TIMING_CONTRACT_CONFLICT",
+                            "section": "timing",
+                            "message": f"events[{ei}] frame={ef!r} out of range 0..{expected['body_frame_count'] - 1}",
+                        }
+                    )
+                try:
+                    _resolve_event_time_q(
+                        ev,
+                        duration_q=comp_dur_q,
+                        fps_q=body_fps_q,
+                        frame_count=expected["body_frame_count"],
+                        allow_legacy_rounding=(ev.get("time_ms_rational") is None),
+                    )
+                except FactoryError as exc:
+                    issues.append({"code": exc.code, "section": "timing", "message": f"events[{ei}]: {exc.message}"})
 
     return issues
 
@@ -1572,7 +1688,7 @@ def resolve_vfx_anchor_point(
         coord_space = space
     elif canon_anchor == "ground":
         vx_anchor = float(body_root_xy[0])
-        vy_anchor = body_tl_y + float(foot_y)
+        vy_anchor = float(body_root_xy[1])
         coord_space = "logical"
         anchor_source = "body_landmark.ground"
     elif canon_anchor == "body_center":
