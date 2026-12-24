@@ -1102,3 +1102,218 @@ def test_cp052_ui_error_status_mapping_and_normalize_verify_routes(isolated_ui_s
         )
         assert st == 422, b.decode("utf-8", errors="replace")
         assert json.loads(b.decode("utf-8"))["blocker_codes"] == ["SKILL_PLAYBACK_EMPTY"]
+
+
+def test_cp0522_ui_coverage_diagnostics_and_422_codes(isolated_ui_sandbox: Path, monkeypatch: Any) -> None:
+    """CP-05.2.2 (T27): verify new coverage panel fields, GIF-vs-rational wording, all 8 new 422 codes, and 403/409 parity."""
+    from character_pixel import factory as factory_mod
+    from character_pixel.factory import runtime_export as rexp_mod
+    from character_pixel.factory import security as sec_mod
+
+    bundle_dir = isolated_ui_sandbox / "outputs" / "demo"
+    projects_root = isolated_ui_sandbox / "projects"
+
+    with _running_server(bundle_dir, projects_root) as base_url:
+        # 1. All 10 views + new CP-05.2.2 coverage diagnostic elements & honest GIF-vs-rational label
+        st, _, html_bytes = _http_request(f"{base_url}/")
+        assert st == 200
+        html = html_bytes.decode("utf-8")
+        for view_id in (
+            "view-library",
+            "view-new",
+            "view-canonical",
+            "view-factory",
+            "view-review",
+            "view-export",
+            "view-batch",
+            "view-skills",
+            "view-vfx",
+            "view-phases",
+        ):
+            assert view_id in html, f"Missing view {view_id}"
+        for elem_id in (
+            "covTimebase",
+            "covSourceFrame",
+            "covLogicalVsGif",
+            "covPreviewNote",
+            "covPerSkillDetails",
+        ):
+            assert f'id="{elem_id}"' in html, f"Missing CP-05.2.2 element {elem_id}"
+        assert "rational_ms" in html
+        assert "GIF" in html and "10ms" in html
+        assert "executable_timing" in html and "design_intent_timing" in html
+
+        # 2. Create project + runtime export target directory
+        st, _, body = _http_request(
+            f"{base_url}/api/projects",
+            method="POST",
+            json_body={
+                "character_id": "t27_hero",
+                "display_name": "T27 Hero",
+                "tier": "boss",
+                "role": "boss",
+                "profile": "apl_legacy_9state",
+                "states": ["idle", "attack"],
+                "reference_image": _make_data_url("PNG", (64, 64), (25, 35, 75)),
+            },
+        )
+        assert st == 201, body.decode("utf-8", errors="replace")
+        rt_dir = projects_root.resolve().parent / "outputs" / "exports" / "runtime" / "t27_hero"
+        rt_dir.mkdir(parents=True, exist_ok=True)
+
+        # 3. Full CP-05.2.2 verify-runtime payload -> HTTP 200 with all new fields preserved
+        rich_payload = {
+            "ok": True,
+            "production_ok": True,
+            "raw_jpeg_count": 0,
+            "timebase_unit": "rational_ms",
+            "skills_expected": 1,
+            "skills_rendered": 1,
+            "phase_variants_expected": 1,
+            "phase_variants_rendered": 1,
+            "layers_expected": 3,
+            "layers_rendered": 3,
+            "timeline_samples_expected": 12,
+            "timeline_samples_rendered": 12,
+            "logical_samples_total": 12,
+            "encoded_gif_frames_total": 10,
+            "preview_timing_note": "GIF preview is 10ms quantized; rational_ms verification is authoritative.",
+            "anchor_overlays": ["previews/warding_slash_anchors.png"],
+            "scale_comparison_strips": ["previews/scale_comparison.png"],
+            "composites_checked": 12,
+            "events_checked": 3,
+            "missing_or_skipped": [],
+            "blocker_codes": [],
+            "source_frame_coverage": {
+                "ok": True,
+                "body_variants_full": 1,
+                "body_variants_total": 1,
+                "vfx_instances_full": 2,
+                "vfx_instances_total": 2,
+                "body_missing_total": 0,
+                "vfx_missing_total": 0,
+            },
+            "per_skill_results": [
+                {
+                    "skill_id": "warding_slash",
+                    "phase_id": "phase_1",
+                    "source_frame_coverage": {
+                        "body": {"expected": [0, 1, 2, 3, 4, 5], "visited": [0, 1, 2, 3, 4, 5], "missing": [], "unexpected": [], "ok": True},
+                        "vfx_instances": [
+                            {"instance_index": 0, "instance_id": "fx_0", "effect_id": "slash_arc", "expected": [0, 1, 2, 3], "visited": [0, 1, 2, 3], "missing": [], "unexpected": [], "ok": True},
+                            {"instance_index": 1, "instance_id": "fx_1", "effect_id": "slash_arc", "expected": [0, 1, 2, 3], "visited": [0, 1, 2, 3], "missing": [], "unexpected": [], "ok": True},
+                        ],
+                    },
+                    "body_transform": {
+                        "native_size": [420, 433],
+                        "logical_size": [160, 165],
+                        "uniform_scale": 0.39,
+                        "logical_pivot": [80, 152],
+                        "foot_baseline_y": 152,
+                        "facing": "right",
+                        "calibration_status": "CALIBRATED",
+                    },
+                    "executable_timing": {
+                        "body_frame_count": 6,
+                        "body_fps": 10,
+                        "composite_duration_ms": 600,
+                        "timebase_unit": "rational_ms",
+                    },
+                    "design_intent_timing": {
+                        "authoritative": False,
+                        "frame_count": 6,
+                        "duration_ms": 500,
+                    },
+                    "resolved_anchors": [
+                        {
+                            "instance_index": 0,
+                            "instance_id": "fx_0",
+                            "effect_id": "slash_arc",
+                            "requested_anchor": "hand_weapon",
+                            "resolved_anchor": "hand_weapon",
+                            "coordinate_space": "logical",
+                            "anchor_xy_logical": [98, 102],
+                            "vfx_origin_xy_logical": [98, 102],
+                            "layer_order": "front",
+                        }
+                    ],
+                }
+            ],
+        }
+        monkeypatch.setattr(factory_mod, "verify_runtime_only_playback", lambda p, max_opaque_key_ratio=0.02: rich_payload, raising=False)
+        st, _, b = _http_request(f"{base_url}/api/projects/t27_hero/export/verify-runtime", method="POST", json_body={})
+        assert st == 200, b.decode("utf-8", errors="replace")
+        vr = json.loads(b.decode("utf-8"))
+        assert vr["timebase_unit"] == "rational_ms"
+        assert vr["logical_samples_total"] == 12
+        assert vr["encoded_gif_frames_total"] == 10
+        assert vr["source_frame_coverage"]["vfx_instances_full"] == 2
+        assert vr["anchor_overlays"] == ["previews/warding_slash_anchors.png"]
+        assert vr["scale_comparison_strips"] == ["previews/scale_comparison.png"]
+        assert vr["per_skill_results"][0]["body_transform"]["foot_baseline_y"] == 152
+        assert vr["per_skill_results"][0]["design_intent_timing"]["authoritative"] is False
+        assert vr["per_skill_results"][0]["resolved_anchors"][0]["resolved_anchor"] == "hand_weapon"
+
+        # 4. Fail-closed 422 when source_frame_coverage reports missing body or VFX frames even if mock says ok=True
+        gap_payload = dict(rich_payload)
+        gap_payload["source_frame_coverage"] = {
+            "ok": False,
+            "body_variants_full": 0,
+            "body_variants_total": 1,
+            "vfx_instances_full": 1,
+            "vfx_instances_total": 2,
+            "body_missing_total": 1,
+            "vfx_missing_total": 2,
+        }
+        monkeypatch.setattr(factory_mod, "verify_runtime_only_playback", lambda p, max_opaque_key_ratio=0.02: gap_payload, raising=False)
+        st, _, b = _http_request(f"{base_url}/api/projects/t27_hero/export/verify-runtime", method="POST", json_body={})
+        assert st == 422, f"Expected 422 on missing source frames, got {st}"
+        vr_gap = json.loads(b.decode("utf-8"))
+        assert vr_gap["ok"] is False and vr_gap["production_ok"] is False
+        assert "BODY_FRAME_COVERAGE_INCOMPLETE" in vr_gap["blocker_codes"]
+        assert "VFX_FRAME_COVERAGE_INCOMPLETE" in vr_gap["blocker_codes"]
+
+        # 5. All 8 new CP-05.2.2 strict blocker codes map to HTTP 422
+        for err_code in (
+            "INVALID_PLAYBACK_TIMING",
+            "BODY_FRAME_COVERAGE_INCOMPLETE",
+            "VFX_FRAME_COVERAGE_INCOMPLETE",
+            "PHASE_OWNERSHIP_VIOLATION",
+            "TIMING_CONTRACT_CONFLICT",
+            "INVALID_EVENT_TIMESTAMP",
+            "VFX_ANCHOR_UNRESOLVED",
+            "INVALID_TRANSFORM_CONTRACT",
+        ):
+            def _raise_422(*args: Any, _code: str = err_code, **kwargs: Any) -> Any:
+                raise sec_mod.FactoryError(_code, f"Simulated {_code}")
+
+            monkeypatch.setattr(rexp_mod, "export_minimal_runtime_package", _raise_422)
+            st, _, b = _http_request(
+                f"{base_url}/api/projects/t27_hero/export/runtime",
+                method="POST",
+                json_body={"allow_overwrite": True, "mode": "production"},
+            )
+            assert st == 422, f"Expected 422 for {err_code}, got {st}: {b.decode('utf-8', errors='replace')}"
+            assert json.loads(b.decode("utf-8"))["code"] == err_code
+
+        # 6. Parity check: 403 traversal, 403 cross-origin, 409 overwrite refusal remain intact
+        st, _, _ = _http_request(f"{base_url}/api/file?path=../../etc/passwd")
+        assert st == 403
+        st, _, _ = _http_request(
+            f"{base_url}/api/validate",
+            method="POST",
+            json_body={},
+            extra_headers={"Origin": "https://evil.example"},
+        )
+        assert st == 403
+
+        def _raise_409(*args: Any, **kwargs: Any) -> Any:
+            raise sec_mod.FactoryError("OVERWRITE_REFUSED", "Existing managed dir")
+
+        monkeypatch.setattr(rexp_mod, "export_minimal_runtime_package", _raise_409)
+        st, _, _ = _http_request(
+            f"{base_url}/api/projects/t27_hero/export/runtime",
+            method="POST",
+            json_body={"allow_overwrite": False, "mode": "preview"},
+        )
+        assert st == 409

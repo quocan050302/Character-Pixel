@@ -1,4 +1,4 @@
-# Blocker & Error Code Registry (CP-05.2 / CP-05.2.1)
+# Blocker & Error Code Registry (CP-05.2 / CP-05.2.1 / CP-05.2.2)
 
 Canonical reference for strict production validation blockers, safe-export protection codes, and exact **CLI exit code** / **UI HTTP status** mappings across Character-Pixel.
 
@@ -33,10 +33,18 @@ Canonical reference for strict production validation blockers, safe-export prote
 
 ---
 
-## 3. CP-05.2 / CP-05.2.1 Art Normalization & Runtime Integrity Blockers (HTTP 422 / Exit 1)
+## 3. CP-05.2 / CP-05.2.1 / CP-05.2.2 Art Normalization, Precision & Runtime Integrity Blockers (HTTP 422 / Exit 1)
 
 | Blocker Code | Section | Meaning |
 | --- | --- | --- |
+| `INVALID_PLAYBACK_TIMING` | `timeline` / `runtime` | Invalid playback timing (`fps <= 0`, `NaN`/`Inf`, negative offset/time, or sample count exceeding `MAX_TIMELINE_SAMPLES = 4096`). |
+| `BODY_FRAME_COVERAGE_INCOMPLETE` | `timeline` / `runtime` | One or more required body source frame indices were omitted or unexpected during exact rational timeline sampling (even if total sample count matched by duplicates). |
+| `VFX_FRAME_COVERAGE_INCOMPLETE` | `timeline` / `vfx` / `runtime` | One or more distinct VFX layer instances omitted required source frame indices or reported unexpected indices. |
+| `PHASE_OWNERSHIP_VIOLATION` | `phase` / `runtime` | Boss phase clip violates explicit `phase_id`, `order`, `owner_phase_id`, or package-local `phases/<phase_id>/...` namespace ownership (rejected even when SHA-256 checksums match). |
+| `TIMING_CONTRACT_CONFLICT` | `timeline` / `skill` | Contradicting authoritative `executable_timing` metadata vs actual normalized clips (no silent `max()` patching). |
+| `INVALID_EVENT_TIMESTAMP` | `timeline` / `skill` | Visual event marker timestamp is negative, non-finite, or outside the executable clip duration. |
+| `VFX_ANCHOR_UNRESOLVED` | `anchor` / `vfx` | Named VFX anchor is unknown, uses an unsupported coordinate space, or lacks required coordinates (no silent canvas-center fallback). |
+| `INVALID_TRANSFORM_CONTRACT` | `transform` / `vfx` | Non-finite, zero, or negative `uniform_scale` / VFX scale, malformed pivot, or invalid `body_transform` metadata. |
 | `SKILL_PLAYBACK_EMPTY` | `runtime` / `skill` | Runtime verification checked zero composites (`composites_checked == 0`) while expecting skills (`skills_expected > 0`), preventing `12/0` fail-open passes. |
 | `SKILL_BINDING_MISSING` | `skill` / `runtime` | Skill lacks both a valid body clip and dedicated `animation_ref`, or declares `uses_vfx` without executable `vfx_layers` (unless marked `body_only_skill: true` / `vfx_applicable: false` / `vfx_not_applicable: true`). |
 | `SKILL_COVERAGE_INCOMPLETE` | `runtime` / `skill` | Rendered skills, phase variants, or timeline samples are less than expected counts in the runtime playback coverage ledger. |
@@ -83,6 +91,8 @@ Canonical reference for strict production validation blockers, safe-export prote
 
 ## 5. Related Contracts
 
+- [`TIMELINE_CONTRACT.md`](TIMELINE_CONTRACT.md) — Exact rational `rational_ms` timebase, source-frame coverage, `executable_timing` vs `design_intent_timing`
+- [`VFX_ANCHOR_CONTRACT.md`](VFX_ANCHOR_CONTRACT.md) — Non-destructive `body_transform`, landmark calibration, named anchor coordinate spaces, and z-order
 - [`RUNTIME_PLAYBACK_GATE.md`](RUNTIME_PLAYBACK_GATE.md) — Full-timeline multi-layer runtime verification, coverage ledger, and zero Phase 1 fallback
 - [`EXPORT_SCHEMA.md`](EXPORT_SCHEMA.md) — Export modes, managed export marker, minimal runtime vs portable v2 bundle
 - [`CP05_VFX_COMPONENT_CONTRACT.md`](CP05_VFX_COMPONENT_CONTRACT.md) — Role-aware normalization and `FRAME_NORMALIZATION_QA`
