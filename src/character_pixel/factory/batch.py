@@ -154,12 +154,17 @@ def create_batch(
         for st_name in state_order:
             st_entry = plan["states"][st_name]
             raw_st = str(st_entry.get("status", "PENDING"))
-            norm_st = raw_st if raw_st in BATCH_STATES else "PENDING"
+            if raw_st == "STALE":
+                norm_st = "NEEDS_REPAIR"
+                last_err: str | None = st_entry.get("stale_reason") or "stale canonical revision"
+            else:
+                norm_st = raw_st if raw_st in BATCH_STATES else "PENDING"
+                last_err = None
             st_map[st_name] = {
                 "status": norm_st,
                 "job_id": None,
                 "attempt": int(st_entry.get("attempts", 0)),
-                "last_error": None,
+                "last_error": last_err,
             }
         c_entry: dict[str, Any] = {
             "character_id": cid,

@@ -23,7 +23,12 @@ from character_pixel.factory.security import (
     resolve_safe_path,
     validate_revision_id,
 )
-from character_pixel.factory.vfx import evaluate_vfx_flags, export_review_package
+from character_pixel.factory.vfx import (
+    build_layer_metadata,
+    evaluate_vfx_flags,
+    export_review_package,
+    verify_atlas_roundtrip,
+)
 from character_pixel.pipeline import build_character
 
 
@@ -140,7 +145,14 @@ def build_project(
     )
 
     report = json.loads((out_dir / "build_report.json").read_text(encoding="utf-8"))
+    manifest_data = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
     vfx_flags = evaluate_vfx_flags(report.get("normalization", {}))
+    layers_meta = build_layer_metadata(
+        manifest_data,
+        vfx_flagged_states=vfx_flags.get("flagged_states", []),
+    )
+    atomic_write_json(out_dir / "layers.json", layers_meta, sort_keys=True)
+    roundtrip = verify_atlas_roundtrip(out_dir)
     qc_report = run_project_qc(projects_root, character_id) if run_raw_qc else None
 
     val_gates = build_res.get("gates") or {}
@@ -151,7 +163,7 @@ def build_project(
         visual_pass = bool(dec.get("latest", {}).get("visual_reviewer_pass", False))
 
     gates = evaluate_gates(
-        technical_pass=bool(val_gates.get("technical_export_valid", build_res.get("ok"))),
+        technical_pass=bool(val_gates.get("technical_export_valid", build_res.get("ok"))) and bool(roundtrip["ok"]),
         visual_reviewer_pass=visual_pass,
         owner_approved=bool(proj.get("owner_approved", False)),
         export_compatible=bool(val_gates.get("contract_compatible", False)),
@@ -179,6 +191,12 @@ def build_project(
         "pages_count": build_res["pages_count"],
         "built_states": build_res["built_states"],
         "vfx": vfx_flags,
+        "layers_path": f"{rel_bundle}/layers.json",
+        "atlas_roundtrip": {
+            "ok": roundtrip["ok"],
+            "frames_verified": roundtrip["frames_verified"],
+            "errors_count": roundtrip["errors_count"],
+        },
         "gates": gates,
     }
     build_revs[resolved_build_rev] = build_meta
@@ -188,7 +206,19 @@ def build_project(
         {"action": "build", "revision": resolved_build_rev, "manifest_sha256": manifest_sha}
     )
     save_project(projects_root, proj)
-    atomic_write_json(out_dir / "factory_gates.json", {"gates": gates, "vfx": vfx_flags}, sort_keys=True)
+    atomic_write_json(
+        out_dir / "factory_gates.json",
+        {
+            "gates": gates,
+            "vfx": vfx_flags,
+            "atlas_roundtrip": {
+                "ok": roundtrip["ok"],
+                "frames_verified": roundtrip["frames_verified"],
+                "errors_count": roundtrip["errors_count"],
+            },
+        },
+        sort_keys=True,
+    )
 
     return {
         "ok": True,
@@ -200,6 +230,11 @@ def build_project(
         "total_frames": build_res["total_frames"],
         "pages_count": build_res["pages_count"],
         "vfx": vfx_flags,
+        "atlas_roundtrip": {
+            "ok": roundtrip["ok"],
+            "frames_verified": roundtrip["frames_verified"],
+            "errors_count": roundtrip["errors_count"],
+        },
         "qc_overall_status": qc_report["overall_status"] if qc_report else None,
         "gates": gates,
     }
