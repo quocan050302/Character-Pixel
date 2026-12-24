@@ -3106,16 +3106,16 @@ class PreviewState:
             blocker_codes = list(res.get("blocker_codes") or res.get("blockers") or [])
             prod_ok = res.get("production_ok")
             is_ok = bool(res.get("ok", True))
-            if mode == "production" and (prod_ok is not True or not is_ok):
+            if not is_ok or (mode == "production" and prod_ok is not True):
                 err_payload: dict[str, Any] = {
                     **res,
                     "ok": False,
                     "production_ok": False,
-                    "mode": "production",
+                    "mode": res.get("mode", mode),
                     "character_id": safe_cid,
                     "blocker_codes": blocker_codes or ["PRODUCTION_VALIDATION_FAILED"],
                     "source": source,
-                    "error": str(res.get("error") or "Production export validation failed."),
+                    "error": str(res.get("error") or "Export validation failed."),
                 }
                 raise ProductionValidationError(err_payload["error"], payload=err_payload)
 
@@ -3246,9 +3246,17 @@ class PreviewState:
         out_dir = (self.projects_root / safe_cid / "builds" / "runtime_latest").resolve()
 
         try:
-            from character_pixel.factory import unified_export as uexp_mod  # type: ignore[attr-defined]
+            exp_fn = None
+            try:
+                from character_pixel.factory import runtime_export as rexp_mod  # type: ignore[attr-defined]
 
-            exp_fn = getattr(uexp_mod, "export_runtime_package", None)
+                exp_fn = getattr(rexp_mod, "export_minimal_runtime_package", None)
+            except ImportError:
+                exp_fn = None
+            if exp_fn is None:
+                from character_pixel import factory as factory_mod  # type: ignore[attr-defined]
+
+                exp_fn = getattr(factory_mod, "export_minimal_runtime_package", None)
             if callable(exp_fn):
                 try:
                     res = self._call_export_fn(exp_fn, safe_cid, out_dir, allow_overwrite=allow_overwrite, mode=mode)
@@ -3263,7 +3271,7 @@ class PreviewState:
                             "mode": "production",
                             "character_id": safe_cid,
                             "blocker_codes": list(blockers),
-                            "source": "factory.unified_export",
+                            "source": "factory.runtime_export",
                             "error": str(exc),
                         }
                         raise ProductionValidationError(str(exc), payload=err_payload) from exc
@@ -3273,7 +3281,7 @@ class PreviewState:
                     safe_cid=safe_cid,
                     out_dir=out_dir,
                     mode=mode,
-                    source="factory.unified_export",
+                    source="factory.runtime_export",
                     manifest_filename="runtime_manifest.json",
                 )
         except ImportError:
@@ -3614,7 +3622,7 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
                     code = str(getattr(exc, "code", "") or "").upper()
                     if code == "OVERWRITE_REFUSED":
                         self._send_json(HTTPStatus.CONFLICT, {"error": str(exc), "code": code})
-                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY", "INVALID_PATH")):
+                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY", "INVALID_PATH", "UNSAFE_OUTPUT")):
                         self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc), "code": code})
                     elif code:
                         self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "code": code})
@@ -3627,7 +3635,7 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
                         raise
                     if code == "OVERWRITE_REFUSED":
                         self._send_json(HTTPStatus.CONFLICT, {"error": str(exc), "code": code})
-                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY", "INVALID_PATH")):
+                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY", "INVALID_PATH", "UNSAFE_OUTPUT")):
                         self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc), "code": code})
                     else:
                         self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "code": code})
@@ -3678,7 +3686,7 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
                     code = str(getattr(exc, "code", "") or "").upper()
                     if code == "OVERWRITE_REFUSED":
                         self._send_json(HTTPStatus.CONFLICT, {"error": str(exc), "code": code})
-                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY", "INVALID_PATH")):
+                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY", "INVALID_PATH", "UNSAFE_OUTPUT")):
                         self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc), "code": code})
                     elif code:
                         self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "code": code})
@@ -3691,7 +3699,7 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
                         raise
                     if code == "OVERWRITE_REFUSED":
                         self._send_json(HTTPStatus.CONFLICT, {"error": str(exc), "code": code})
-                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY", "INVALID_PATH")):
+                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY", "INVALID_PATH", "UNSAFE_OUTPUT")):
                         self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc), "code": code})
                     else:
                         self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "code": code})
@@ -3759,7 +3767,7 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
                     code = str(getattr(exc, "code", "") or "").upper()
                     if code == "OVERWRITE_REFUSED":
                         self._send_json(HTTPStatus.CONFLICT, {"error": str(exc), "code": code})
-                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY", "INVALID_PATH")):
+                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY", "INVALID_PATH", "UNSAFE_OUTPUT")):
                         self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc), "code": code})
                     elif code:
                         self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "code": code})
@@ -3772,7 +3780,7 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
                         raise
                     if code == "OVERWRITE_REFUSED":
                         self._send_json(HTTPStatus.CONFLICT, {"error": str(exc), "code": code})
-                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY", "INVALID_PATH")):
+                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY", "INVALID_PATH", "UNSAFE_OUTPUT")):
                         self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc), "code": code})
                     else:
                         self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "code": code})

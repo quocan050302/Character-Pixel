@@ -169,7 +169,8 @@ All CP-05 factory commands accept `--projects-root <dir>` and `--json`.
   - `--mode production`: strict fail-closed validation; exits non-zero with `production_ok: false` and `blocker_codes` if any required artifact or check is incomplete.
 
 ### `character-pixel factory export-runtime`
-- `factory export-runtime <id> -o <dir> [--mode preview|production] [--allow-overwrite] [--projects-root <dir>] [--json]`
-  - Produces the lean minimal runtime package (excluding raw source sheets, review GIFs, and authoring logs). See [`EXPORT_SCHEMA.md`](EXPORT_SCHEMA.md).
+- `factory export-runtime <id> -o <dir> [--mode preview|production] [--build-rev <rev>] [--allow-overwrite] [--projects-root <dir>] [--json]`
+  - Defaults to `--mode production` (strict fail-closed, nonzero exit 1 when `ok: false`).
+  - Produces the lean minimal runtime package (`runtime_manifest.json`, `RUNTIME_README.md`, runtime PNG atlases, `asset_graph.json`, `SHA256SUMS.txt` — excluding raw source sheets, review GIFs, and authoring logs). See [`EXPORT_SCHEMA.md`](EXPORT_SCHEMA.md).
 
 See [`CP05_WORKER_EXECUTION_CONTRACT.md`](CP05_WORKER_EXECUTION_CONTRACT.md), [`CP05_SKILL_CONTRACT.md`](CP05_SKILL_CONTRACT.md), [`CP05_VFX_COMPONENT_CONTRACT.md`](CP05_VFX_COMPONENT_CONTRACT.md), [`CP05_BOSS_PHASE_CONTRACT.md`](CP05_BOSS_PHASE_CONTRACT.md), [`CP05_UNIFIED_EXPORT_CONTRACT.md`](CP05_UNIFIED_EXPORT_CONTRACT.md), [`EXPORT_SCHEMA.md`](EXPORT_SCHEMA.md), and [`APL_IMPORT_CONTRACT.md`](APL_IMPORT_CONTRACT.md).

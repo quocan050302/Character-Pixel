@@ -4,8 +4,8 @@ Unified export (`src/character_pixel/factory/unified_export.py`, `schemas/unifie
 
 ## 1. Function & Overwrite Safety
 
-`export_unified_package(root, id, output_dir, *, allow_overwrite=False, mode="preview")`
-`export_runtime_package(root, id, output_dir, *, allow_overwrite=False, mode="preview")`
+`export_unified_package(projects_root, character_id, output_dir, *, build_rev=None, allow_overwrite=False, mode="preview")`
+`export_minimal_runtime_package(projects_root, character_id, output_dir, *, mode="production", allow_overwrite=False, build_rev=None)`
 - Fails closed (HTTP 409 in UI / error in CLI) when `output_dir` already exists and `allow_overwrite=False`.
 - Strict `mode="production"` fails closed (HTTP **422** with `production_ok: false` + `blocker_codes` in UI, non-zero exit in CLI) on incomplete or unvalidated packages. See [`EXPORT_SCHEMA.md`](EXPORT_SCHEMA.md).
 - Writes byte-deterministic JSON using relative POSIX paths only (zero absolute paths, zero timestamps).
