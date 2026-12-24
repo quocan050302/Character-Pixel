@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,28 @@ from character_pixel.factory.vfx import (
     verify_atlas_roundtrip,
 )
 from character_pixel.pipeline import build_character
+
+
+def compute_preview_cache_key(
+    *,
+    character_id: str,
+    build_rev: str,
+    canonical_rev: str | None,
+    manifest_sha256: str,
+    bundle_rgba_sha256: str,
+    profile: str,
+) -> str:
+    """Deterministic preview cache key binding revision, canonical/asset hashes, and profile."""
+    payload = {
+        "build_rev": build_rev,
+        "bundle_rgba_sha256": bundle_rgba_sha256,
+        "canonical_rev": canonical_rev or "",
+        "character_id": character_id,
+        "manifest_sha256": manifest_sha256,
+        "profile": profile,
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    return f"prv_{hashlib.sha256(encoded).hexdigest()[:20]}"
 
 
 def build_project(
@@ -178,6 +201,28 @@ def build_project(
             export_review_package(out_dir, canonical_path=can_full, previous_bundle_dir=prev_bundle)
 
     manifest_sha = sha256_file(out_dir / "manifest.json")
+    preview_cache_key = compute_preview_cache_key(
+        character_id=character_id,
+        build_rev=resolved_build_rev,
+        canonical_rev=canonical_rev,
+        manifest_sha256=manifest_sha,
+        bundle_rgba_sha256=build_res["bundle_rgba_sha256"],
+        profile=target_profile,
+    )
+    if export_previews_flag:
+        atomic_write_json(
+            out_dir / "previews" / "cache_key.json",
+            {
+                "preview_cache_key": preview_cache_key,
+                "character_id": character_id,
+                "build_rev": resolved_build_rev,
+                "canonical_rev": canonical_rev,
+                "profile": target_profile,
+                "manifest_sha256": manifest_sha,
+                "bundle_rgba_sha256": build_res["bundle_rgba_sha256"],
+            },
+            sort_keys=True,
+        )
     rel_bundle = to_relative_posix(out_dir, pdir)
     build_meta = {
         "revision": resolved_build_rev,
@@ -185,6 +230,7 @@ def build_project(
         "manifest_path": f"{rel_bundle}/manifest.json",
         "manifest_sha256": manifest_sha,
         "bundle_rgba_sha256": build_res["bundle_rgba_sha256"],
+        "preview_cache_key": preview_cache_key,
         "profile": target_profile,
         "canonical_rev": canonical_rev,
         "total_frames": build_res["total_frames"],
@@ -210,6 +256,7 @@ def build_project(
         out_dir / "factory_gates.json",
         {
             "gates": gates,
+            "preview_cache_key": preview_cache_key,
             "vfx": vfx_flags,
             "atlas_roundtrip": {
                 "ok": roundtrip["ok"],
@@ -227,6 +274,7 @@ def build_project(
         "bundle_dir": rel_bundle,
         "manifest_sha256": manifest_sha,
         "bundle_rgba_sha256": build_res["bundle_rgba_sha256"],
+        "preview_cache_key": preview_cache_key,
         "total_frames": build_res["total_frames"],
         "pages_count": build_res["pages_count"],
         "vfx": vfx_flags,

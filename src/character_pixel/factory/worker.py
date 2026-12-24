@@ -213,7 +213,11 @@ def _append_event(entry: dict[str, Any], event: str, now_epoch: float, worker_id
         del hist[:-64]
 
 
-def worker_doctor(projects_root: Path | None = None) -> dict[str, Any]:
+def worker_doctor(
+    projects_root: Path | None = None,
+    *,
+    executor_handler: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Return honest worker protocol version & runtime capability handshake."""
     writable = True
     qdir_status = "untested"
@@ -229,14 +233,19 @@ def worker_doctor(projects_root: Path | None = None) -> dict[str, Any]:
             writable = False
             qdir_status = "read_only"
 
+    ai_connected = executor_handler is not None
     return {
         "ok": writable,
         "protocol_version": WORKER_PROTOCOL_VERSION,
         "queue_schema_version": WORKER_QUEUE_SCHEMA_VERSION,
+        "WORKER_PROTOCOL_VALIDATED": True,
+        "AI_EXECUTOR_CONNECTED": ai_connected,
         "OFFLINE_BUILD_AVAILABLE": True,
         "AGENT_AUTOMATED_AVAILABLE": True,
         "DIRECT_AI_EXECUTION_AVAILABLE": False,
         "capabilities": {
+            "worker_protocol_validated": True,
+            "ai_executor_connected": ai_connected,
             "offline_build": True,
             "agent_automated_queue": True,
             "direct_ai_execution": False,
@@ -251,9 +260,9 @@ def worker_doctor(projects_root: Path | None = None) -> dict[str, Any]:
             "queue_status": qdir_status,
         },
         "note": (
-            "OFFLINE_BUILD_AVAILABLE=True and AGENT_AUTOMATED_AVAILABLE=True via the repo-local "
-            "agent queue bridge. Standalone Python CLI still sets DIRECT_AI_EXECUTION_AVAILABLE=False "
-            "because external AI image generation is performed by the agent worker, not Python itself."
+            "WORKER_PROTOCOL_VALIDATED=True and OFFLINE_BUILD_AVAILABLE=True. "
+            "AI_EXECUTOR_CONNECTED is False unless a live executor handler is attached; "
+            "DIRECT_AI_EXECUTION_AVAILABLE=False because standalone Python never fakes AI image generation."
         ),
     }
 
@@ -288,6 +297,10 @@ def _sync_unlocked(
                     "job_id": jid,
                     "character_id": cid,
                     "state": j["state"],
+                    "entity_kind": j.get("entity_kind"),
+                    "skill_id": j.get("skill_id"),
+                    "phase_id": j.get("phase_id"),
+                    "component_id": j.get("component_id"),
                     "raw_rev": j.get("raw_rev"),
                     "canonical_rev": j.get("canonical_rev"),
                     "canonical_rev_hash": j.get("canonical_rev_hash"),
@@ -385,6 +398,8 @@ def worker_status(
     return {
         "ok": True,
         "protocol_version": WORKER_PROTOCOL_VERSION,
+        "WORKER_PROTOCOL_VALIDATED": True,
+        "AI_EXECUTOR_CONNECTED": False,
         "DIRECT_AI_EXECUTION_AVAILABLE": False,
         "AGENT_AUTOMATED_AVAILABLE": True,
         "OFFLINE_BUILD_AVAILABLE": True,
@@ -859,16 +874,22 @@ def worker_drain(
         ]
         return {
             "ok": True,
+            "status": "DRY_RUN" if dry_run else "WAITING_FOR_EXECUTOR",
             "dry_run": dry_run,
+            "WORKER_PROTOCOL_VALIDATED": True,
+            "AI_EXECUTOR_CONNECTED": False,
             "DIRECT_AI_EXECUTION_AVAILABLE": False,
             "AGENT_AUTOMATED_AVAILABLE": True,
+            "OFFLINE_BUILD_AVAILABLE": True,
+            "overall_generation_success": False,
+            "generation_complete": False,
             "eligible_count": len(eligible),
             "would_process": [j["job_id"] for j in eligible[:limit]],
             "processed": 0,
             "note": (
                 "Dry-run preview only."
                 if dry_run
-                else "No external agent executor attached; claim jobs individually via `factory worker claim`."
+                else "WAITING_FOR_EXECUTOR: no live external AI executor attached; claim jobs individually via `factory worker claim`."
             ),
         }
 
@@ -925,9 +946,17 @@ def worker_drain(
             )
             results.append(fail_res)
 
+    any_failed = any(
+        r.get("worker_status") in ("failed", "blocked") for r in results if isinstance(r, dict)
+    )
     return {
-        "ok": True,
+        "ok": not any_failed,
+        "status": "PARTIAL" if any_failed else "EXECUTED",
         "dry_run": False,
+        "WORKER_PROTOCOL_VALIDATED": True,
+        "AI_EXECUTOR_CONNECTED": True,
+        "DIRECT_AI_EXECUTION_AVAILABLE": False,
+        "overall_generation_success": (not any_failed) and len(results) > 0,
         "processed": len(results),
         "results": results,
     }

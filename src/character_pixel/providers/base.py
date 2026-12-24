@@ -14,6 +14,9 @@ FAILURE_KINDS: tuple[str, ...] = ("transient", "quota", "auth", "rights", "valid
 NON_RETRYABLE_FAILURE_KINDS: frozenset[str] = frozenset({"quota", "auth", "rights"})
 
 
+ENTITY_KINDS: tuple[str, ...] = ("core", "skill", "vfx", "phase")
+
+
 def compute_job_id(
     *,
     character_id: str,
@@ -25,8 +28,17 @@ def compute_job_id(
     mode: str,
     repair_frames: list[int] | None = None,
     raw_rev: str | None = None,
+    entity_kind: str | None = None,
+    skill_id: str | None = None,
+    phase_id: str | None = None,
+    component_id: str | None = None,
 ) -> str:
-    """Compute a deterministic job identifier from canonical inputs."""
+    """Compute a deterministic job identifier from canonical inputs.
+
+    Optional CP-05 namespace fields (``entity_kind``, ``skill_id``, ``phase_id``,
+    ``component_id``) are included only when provided so legacy job IDs remain
+    byte-identical and backward-compatible.
+    """
     payload: dict[str, Any] = {
         "attempt": int(attempt),
         "canonical_rev_hash": canonical_rev_hash,
@@ -39,6 +51,20 @@ def compute_job_id(
     }
     if raw_rev is not None:
         payload["raw_rev"] = str(raw_rev)
+    if entity_kind is not None:
+        kind = str(entity_kind).strip().lower()
+        if kind not in ENTITY_KINDS:
+            raise ValueError(f"entity_kind must be one of {ENTITY_KINDS}, got {entity_kind!r}")
+        # Normalize "core" to the legacy (omitted) representation so existing CP-04
+        # job IDs remain identical whether entity_kind is None or "core".
+        if kind != "core":
+            payload["entity_kind"] = kind
+    if skill_id is not None:
+        payload["skill_id"] = str(skill_id)
+    if phase_id is not None:
+        payload["phase_id"] = str(phase_id)
+    if component_id is not None:
+        payload["component_id"] = str(component_id)
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
     return f"job_{hashlib.sha256(encoded).hexdigest()[:16]}"
 

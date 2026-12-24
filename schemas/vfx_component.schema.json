@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/quocan050302/Character-Pixel/schemas/vfx_component.schema.json",
+  "title": "Character-Pixel VFX & Effect Component Registry",
+  "description": "First-class versioned registry for vfx, projectile, trail, impact, and telegraph components.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "character_id",
+    "BODY_VFX_ENGINE_VALIDATED",
+    "BODY_VFX_REAL_ART_VALIDATED",
+    "components"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "pattern": "^1\\.[0-9]+(\\.[0-9]+)?$" },
+    "character_id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+    "BODY_VFX_ENGINE_VALIDATED": { "type": "boolean" },
+    "BODY_VFX_REAL_ART_VALIDATED": { "type": "boolean" },
+    "components": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["effect_id", "revision", "kind", "display_name", "fps", "frame_count"],
+        "properties": {
+          "schema_version": { "type": "string" },
+          "effect_id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+          "revision": { "type": "string", "pattern": "^rev_[0-9]{3,}$" },
+          "kind": {
+            "type": "string",
+            "enum": ["vfx", "projectile", "trail", "impact", "telegraph"]
+          },
+          "display_name": { "type": "string", "minLength": 1 },
+          "description": { "type": "string" },
+          "layer": { "type": "string" },
+          "fps": { "type": "number", "exclusiveMinimum": 0 },
+          "frame_count": { "type": "integer", "minimum": 1 },
+          "loop": { "type": "boolean" },
+          "start_offset_ms": { "type": "number", "minimum": 0 },
+          "anchor_offset": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": { "type": "number" }
+          },
+          "cell": {
+            "type": ["array", "null"],
+            "minItems": 2,
+            "maxItems": 2,
+            "items": { "type": "integer", "minimum": 1 }
+          },
+          "sheet_path": { "type": ["string", "null"] },
+          "sheet_sha256": { "type": ["string", "null"] },
+          "atlas_path": { "type": ["string", "null"] },
+          "telegraph": {
+            "type": ["object", "null"],
+            "properties": {
+              "shape": {
+                "type": "string",
+                "enum": ["circle", "cone", "rect", "line", "ring"]
+              },
+              "duration_ms": { "type": "number", "minimum": 0 },
+              "params": { "type": "object" },
+              "debug_preview_only": { "type": "boolean", "const": true },
+              "counts_as_ai_art": { "type": "boolean", "const": false }
+            }
+          },
+          "projectile": { "type": ["object", "null"] },
+          "canonical_rev": { "type": ["string", "null"] },
+          "canonical_rev_hash": { "type": ["string", "null"] },
+          "source_kind": { "type": "string" },
+          "art_status": { "type": "string" },
+          "debug_preview_only": { "type": "boolean" },
+          "counts_as_ai_art": { "type": "boolean" },
+          "spec_path": { "type": "string" }
+        }
+      }
+    }
+  }
+}

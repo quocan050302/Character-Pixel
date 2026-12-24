@@ -318,3 +318,120 @@ def get_state_grid(plan: dict[str, Any], state_name: str) -> tuple[int, int]:
     if not st:
         raise FactoryError("STATE_NOT_IN_PLAN", f"State '{state_name}' not found in animation plan")
     return (int(st["rows"]), int(st["cols"]))
+
+
+def refresh_stale_plan_from_raw(
+    projects_root: Path,
+    character_id: str,
+) -> dict[str, Any]:
+    """Self-heal a stale migrated animation_plan.json when verified raw sheets match current canonical.
+
+    CP-04 P2 fix:
+    - If a state's raw sheet exists on disk safely inside the project and its recorded
+      canonical_rev/canonical_hash match the project's active canonical revision, promote
+      PENDING / WAITING_FOR_AGENT / STALE states to GENERATED (preserving TECHNICAL_PASS,
+      REVIEW_PENDING, APPROVED, and BLOCKED).
+    - If the project's canonical revision bumped past the raw sheet or plan state, mark
+      the state STALE with a clear stale_reason (never silently skip stale art!).
+    """
+    proj = load_project(projects_root, character_id)
+    pdir = project_dir_for(projects_root, character_id)
+    plan = load_animation_plan(projects_root, character_id)
+
+    canonical_rev = proj.get("current_canonical_rev")
+    canonical_hash = None
+    if canonical_rev:
+        cmeta = proj.get("revisions", {}).get("canonical", {}).get(canonical_rev)
+        if isinstance(cmeta, dict):
+            canonical_hash = cmeta.get("sha256")
+
+    raw_revs_root = proj.get("revisions", {}).get("raw", {})
+    healed_states: list[str] = []
+    stale_states: list[str] = []
+    changed = False
+
+    for st_name, st_plan in sorted(plan.get("states", {}).items()):
+        curr_status = str(st_plan.get("status", "PENDING"))
+        revs_for_st = raw_revs_root.get(st_name, {}) if isinstance(raw_revs_root, dict) else {}
+        if isinstance(revs_for_st, dict) and revs_for_st:
+            prev_raw = st_plan.get("raw_rev")
+            candidate_rev = prev_raw if (prev_raw and prev_raw in revs_for_st) else max(revs_for_st.keys())
+            raw_entry = revs_for_st.get(candidate_rev, {})
+            raw_rel = raw_entry.get("path")
+            raw_ok = False
+            if isinstance(raw_rel, str) and raw_rel:
+                try:
+                    raw_path = resolve_safe_path(pdir, raw_rel)
+                    raw_ok = raw_path.is_file()
+                except FactoryError:
+                    raw_ok = False
+            if raw_ok:
+                raw_canon_rev = raw_entry.get("canonical_rev")
+                raw_canon_hash = raw_entry.get("canonical_hash")
+                canon_mismatch = False
+                if canonical_rev and raw_canon_rev and raw_canon_rev != canonical_rev:
+                    canon_mismatch = True
+                if canonical_hash and raw_canon_hash and raw_canon_hash != canonical_hash:
+                    canon_mismatch = True
+                if canon_mismatch:
+                    reason = (
+                        f"raw {candidate_rev} belongs to canonical {raw_canon_rev}, "
+                        f"active canonical is {canonical_rev}"
+                    )
+                    if curr_status != "STALE" or st_plan.get("stale_reason") != reason:
+                        st_plan["status"] = "STALE"
+                        st_plan["stale_reason"] = reason
+                        st_plan["raw_rev"] = candidate_rev
+                        st_plan["canonical_hash"] = raw_canon_hash or st_plan.get("canonical_hash")
+                        stale_states.append(st_name)
+                        changed = True
+                else:
+                    if curr_status in ("PENDING", "WAITING_FOR_AGENT", "STALE", "NEEDS_REPAIR"):
+                        st_plan["status"] = "GENERATED"
+                        st_plan["stale_reason"] = None
+                        st_plan["raw_rev"] = candidate_rev
+                        st_plan["canonical_rev"] = canonical_rev
+                        st_plan["canonical_hash"] = canonical_hash
+                        healed_states.append(st_name)
+                        changed = True
+                    elif (
+                        st_plan.get("raw_rev") != candidate_rev
+                        or st_plan.get("canonical_rev") != canonical_rev
+                        or st_plan.get("canonical_hash") != canonical_hash
+                    ):
+                        st_plan["raw_rev"] = candidate_rev
+                        st_plan["canonical_rev"] = canonical_rev
+                        st_plan["canonical_hash"] = canonical_hash
+                        st_plan["stale_reason"] = None
+                        changed = True
+                continue
+
+        # No matching verified raw sheet: still flag STALE if canonical bumped past recorded state hash
+        prev_hash = st_plan.get("canonical_hash")
+        prev_canon_rev = st_plan.get("canonical_rev")
+        if (
+            (prev_hash and canonical_hash and prev_hash != canonical_hash)
+            or (prev_canon_rev and canonical_rev and prev_canon_rev != canonical_rev)
+        ):
+            reason = f"canonical_rev changed to {canonical_rev}"
+            if curr_status != "STALE" or st_plan.get("stale_reason") != reason:
+                st_plan["status"] = "STALE"
+                st_plan["stale_reason"] = reason
+                stale_states.append(st_name)
+                changed = True
+
+    if healed_states and not stale_states:
+        if plan.get("canonical_rev") != canonical_rev or plan.get("canonical_hash") != canonical_hash:
+            plan["canonical_rev"] = canonical_rev
+            plan["canonical_hash"] = canonical_hash
+            changed = True
+
+    if changed:
+        save_animation_plan(projects_root, plan)
+
+    return {
+        "plan": plan,
+        "healed_states": healed_states,
+        "stale_states": stale_states,
+        "changed": changed,
+    }

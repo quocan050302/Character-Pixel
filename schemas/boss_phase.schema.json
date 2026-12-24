@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/quocan050302/Character-Pixel/schemas/boss_phase.schema.json",
+  "title": "Character-Pixel Multi-Phase Boss Manifest",
+  "description": "Versioned DAG manifest for multi-phase boss transitions, active skills, and appearance links.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "character_id", "phases"],
+  "properties": {
+    "schema_version": { "type": "string", "pattern": "^1\\.[0-9]+(\\.[0-9]+)?$" },
+    "character_id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+    "canonical_rev": { "type": ["string", "null"] },
+    "canonical_rev_hash": { "type": ["string", "null"] },
+    "phase_order": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+    },
+    "phases": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "phase_id",
+          "version",
+          "display_name",
+          "active_skill_ids",
+          "common_skill_ids"
+        ],
+        "properties": {
+          "schema_version": { "type": "string" },
+          "phase_id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+          "version": { "type": "string", "pattern": "^rev_[0-9]{3,}$" },
+          "order": { "type": "integer", "minimum": 0 },
+          "display_name": { "type": "string", "minLength": 1 },
+          "canonical_rev": { "type": ["string", "null"] },
+          "canonical_rev_hash": { "type": ["string", "null"] },
+          "active_skill_ids": {
+            "type": "array",
+            "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+          },
+          "common_skill_ids": {
+            "type": "array",
+            "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+          },
+          "transition_animation_ref": { "type": ["string", "null"] },
+          "transition_vfx_ref": { "type": ["string", "null"] },
+          "phase_appearance_ref": { "type": ["string", "null"] },
+          "next_phase_id": { "type": ["string", "null"] },
+          "trigger_hint": {
+            "type": "object",
+            "properties": {
+              "authoritative": { "type": "boolean", "const": false },
+              "kind": { "type": "string" },
+              "description": { "type": "string" },
+              "value": { "type": ["number", "string", "null"] }
+            }
+          },
+          "art_status": { "type": "string" },
+          "status": { "type": "string" },
+          "spec_path": { "type": "string" }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,183 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/quocan050302/Character-Pixel/schemas/skill_set.schema.json",
+  "title": "Character-Pixel Skill Set Manifest",
+  "description": "Versioned, non-authoritative skill design roster linked to a character canonical revision.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "character_id",
+    "tier",
+    "role",
+    "skills"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "pattern": "^1\\.[0-9]+(\\.[0-9]+)?$" },
+    "character_id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+    "tier": {
+      "type": "string",
+      "enum": ["standard", "elite", "mini_boss", "boss", "raid_boss"]
+    },
+    "role": { "type": "string", "minLength": 1 },
+    "element": { "type": ["string", "null"] },
+    "weapon": { "type": ["string", "null"] },
+    "canonical_rev": { "type": ["string", "null"] },
+    "canonical_rev_hash": { "type": ["string", "null"] },
+    "skill_order": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+    },
+    "skills": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "skill_id",
+          "revision",
+          "display_name",
+          "category",
+          "timing",
+          "clip_refs",
+          "event_markers"
+        ],
+        "properties": {
+          "schema_version": { "type": "string" },
+          "skill_id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+          "revision": { "type": "string", "pattern": "^rev_[0-9]{3,}$" },
+          "display_name": { "type": "string", "minLength": 1 },
+          "category": {
+            "type": "string",
+            "enum": [
+              "melee",
+              "ranged",
+              "magic",
+              "buff",
+              "support",
+              "area_burst",
+              "summon",
+              "dash",
+              "transformation"
+            ]
+          },
+          "role": { "type": ["string", "null"] },
+          "element": { "type": ["string", "null"] },
+          "weapon": { "type": ["string", "null"] },
+          "description": { "type": "string" },
+          "canonical_rev": { "type": ["string", "null"] },
+          "canonical_rev_hash": { "type": ["string", "null"] },
+          "phase_ids": {
+            "type": "array",
+            "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+          },
+          "prerequisite_skill_ids": {
+            "type": "array",
+            "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+          },
+          "timing": {
+            "type": "object",
+            "required": ["windup_ms", "active_ms", "recovery_ms", "duration_ms", "fps", "frame_count"],
+            "properties": {
+              "windup_ms": { "type": "number", "minimum": 0 },
+              "active_ms": { "type": "number", "minimum": 0 },
+              "recovery_ms": { "type": "number", "minimum": 0 },
+              "duration_ms": { "type": "number", "minimum": 0 },
+              "fps": { "type": "number", "exclusiveMinimum": 0 },
+              "frame_count": { "type": "integer", "minimum": 1 },
+              "cooldown_ms": { "type": "number", "minimum": 0 }
+            }
+          },
+          "clip_refs": {
+            "type": "object",
+            "properties": {
+              "body_state": { "type": ["string", "null"] },
+              "raw_rev": { "type": ["string", "null"] },
+              "animation_ref": { "type": ["string", "null"] }
+            }
+          },
+          "event_markers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "frame", "time_ms"],
+              "properties": {
+                "name": { "type": "string", "minLength": 1 },
+                "frame": { "type": "integer", "minimum": 0 },
+                "time_ms": { "type": "number", "minimum": 0 },
+                "hit_index": { "type": "integer", "minimum": 0 },
+                "label": { "type": "string" }
+              }
+            }
+          },
+          "anchors": {
+            "type": "object",
+            "properties": {
+              "origin": { "type": "string" },
+              "offset": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 2,
+                "items": { "type": "number" }
+              }
+            }
+          },
+          "telegraph": {
+            "type": ["object", "null"],
+            "properties": {
+              "shape": {
+                "type": "string",
+                "enum": ["circle", "cone", "rect", "line", "ring"]
+              },
+              "duration_ms": { "type": "number", "minimum": 0 },
+              "params": { "type": "object" },
+              "debug_preview_only": { "type": "boolean", "const": true },
+              "counts_as_ai_art": { "type": "boolean", "const": false }
+            }
+          },
+          "projectile": {
+            "type": ["object", "null"],
+            "properties": {
+              "effect_id": { "type": ["string", "null"] },
+              "speed_px_s": { "type": "number", "minimum": 0 },
+              "range_px": { "type": "number", "minimum": 0 },
+              "arc_height_px": { "type": "number", "minimum": 0 },
+              "pierce": { "type": "boolean" },
+              "homing": { "type": "boolean" }
+            }
+          },
+          "vfx_layers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["effect_id"],
+              "properties": {
+                "effect_id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+                "layer": { "type": "string" },
+                "offset": {
+                  "type": "array",
+                  "minItems": 2,
+                  "maxItems": 2,
+                  "items": { "type": "number" }
+                },
+                "start_ms": { "type": "number", "minimum": 0 }
+              }
+            }
+          },
+          "gameplay_hints": {
+            "type": "object",
+            "properties": {
+              "authoritative": { "type": "boolean", "const": false },
+              "damage_scale": { "type": "number", "minimum": 0 },
+              "target_scope": { "type": "string" },
+              "interruptible": { "type": "boolean" },
+              "notes": { "type": "string" }
+            }
+          },
+          "art_status": { "type": "string" },
+          "status": { "type": "string" },
+          "spec_path": { "type": "string" }
+        }
+      }
+    }
+  }
+}

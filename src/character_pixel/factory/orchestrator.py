@@ -197,6 +197,10 @@ def dispatch_state_job(
     max_retries: int = DEFAULT_MAX_RETRIES,
     repair_frames: list[int] | None = None,
     prompt_override: str | None = None,
+    entity_kind: str | None = None,
+    skill_id: str | None = None,
+    phase_id: str | None = None,
+    component_id: str | None = None,
     provider_executor: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Create and journal a deterministic generation job request for a character state.
@@ -342,6 +346,10 @@ def dispatch_state_job(
                 mode=mode,
                 repair_frames=repair_frames,
                 raw_rev=resolved_rev,
+                entity_kind=entity_kind,
+                skill_id=skill_id,
+                phase_id=phase_id,
+                component_id=component_id,
             )
             if last_same.get("job_id") == same_id and last_same.get("status") == "WAITING_FOR_AGENT":
                 return dict(last_same)
@@ -362,6 +370,10 @@ def dispatch_state_job(
         mode=mode,
         repair_frames=repair_frames,
         raw_rev=resolved_rev,
+        entity_kind=entity_kind,
+        skill_id=skill_id,
+        phase_id=phase_id,
+        component_id=component_id,
     )
 
     output_target = f"raw/{state_name}/{resolved_rev}/{state_name}.png"
@@ -414,6 +426,14 @@ def dispatch_state_job(
     }
     if repair_frames:
         request_payload["repair_frames"] = sorted(int(i) for i in repair_frames)
+    if entity_kind is not None:
+        request_payload["entity_kind"] = str(entity_kind).strip().lower()
+    if skill_id is not None:
+        request_payload["skill_id"] = str(skill_id)
+    if phase_id is not None:
+        request_payload["phase_id"] = str(phase_id)
+    if component_id is not None:
+        request_payload["component_id"] = str(component_id)
 
     rev_dir = resolve_safe_path(pdir, f"raw/{state_name}/{resolved_rev}")
     rev_dir.mkdir(parents=True, exist_ok=True)
@@ -444,6 +464,14 @@ def dispatch_state_job(
         "repair_frames": sorted(int(i) for i in repair_frames) if repair_frames else [],
         "dispatch_instructions": dispatch_instructions,
     }
+    if entity_kind is not None:
+        journal_entry["entity_kind"] = str(entity_kind).strip().lower()
+    if skill_id is not None:
+        journal_entry["skill_id"] = str(skill_id)
+    if phase_id is not None:
+        journal_entry["phase_id"] = str(phase_id)
+    if component_id is not None:
+        journal_entry["component_id"] = str(component_id)
     jobs_map[job_id] = journal_entry
     journal.setdefault("events", []).append(
         {"event": "DISPATCH_PENDING", "job_id": job_id, "attempt": attempt}
