@@ -1209,15 +1209,20 @@ def _cmd_factory_render_runtime_previews(args: argparse.Namespace) -> int:
         Path(args.runtime_path),
         Path(args.output_dir),
         max_opaque_key_ratio=args.max_opaque_key_ratio,
+        render_anchor_overlays=bool(args.render_anchor_overlays),
     )
     cov = res.get("coverage") or {}
+    sfc = cov.get("source_frame_coverage") or {}
     blockers = res.get("blocker_codes") or []
     btxt = f" blockers={','.join(blockers)}" if blockers else ""
     lines = [
         f"Runtime previews {'PASS' if res['ok'] else 'FAIL'} for '{res.get('character_id')}' "
         f"-> {args.output_dir}: gifs={res['gif_count']} "
         f"skills={cov.get('skills_rendered', 0)}/{cov.get('skills_expected', 0)} "
-        f"composites={cov.get('composites_checked', 0)}{btxt}"
+        f"logical={cov.get('logical_samples_total', cov.get('composites_checked', 0))} "
+        f"encoded_gif_frames={cov.get('encoded_gif_frames_total', 0)} "
+        f"src_cov={sfc.get('body_variants_full', 0)}/{sfc.get('body_variants_total', 0)}b,"
+        f"{sfc.get('vfx_instances_full', 0)}/{sfc.get('vfx_instances_total', 0)}v{btxt}"
     ]
     _emit(res, args.json, lines)
     return 0 if res["ok"] else 1
@@ -1935,6 +1940,7 @@ def build_parser() -> argparse.ArgumentParser:
     pf_rrp.add_argument("runtime_path", help="Path to minimal runtime .zip or extracted directory")
     pf_rrp.add_argument("-o", "--output-dir", required=True, help="Output directory for GIFs and preview_ledger.json")
     pf_rrp.add_argument("--max-opaque-key-ratio", type=float, default=0.02)
+    pf_rrp.add_argument("--render-anchor-overlays", action="store_true", help="Emit anchor/landmark overlay PNGs and logical scale comparison strips")
     pf_rrp.add_argument("--json", action="store_true")
     pf_rrp.set_defaults(func=_cmd_factory_render_runtime_previews)
 

@@ -70,6 +70,12 @@
     "checksums_path": { "type": "string" },
     "skill_body_atlas_count": { "type": "integer", "minimum": 0 },
     "phase_skill_resolution": { "type": "object" },
+    "playback_contract_version": { "type": "string" },
+    "timebase_unit": { "type": "string" },
+    "body_transforms": { "type": "object" },
+    "executable_timings": { "type": "object" },
+    "design_intent_timings": { "type": "object" },
+    "phase_ownership": { "type": "object" },
     "gates": {
       "type": "object",
       "required": [

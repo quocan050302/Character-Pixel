@@ -13,6 +13,10 @@ from character_pixel.config import (
     parse_json_strict,
     sha256_file,
 )
+from character_pixel.factory.playback_contract import (
+    check_phase_clip_ownership,
+    resolve_phase_ownership,
+)
 from character_pixel.factory.project import load_project, project_dir_for
 from character_pixel.factory.security import (
     FactoryError,
@@ -332,13 +336,48 @@ def resolve_phase_art_status(
         raw_jpeg_refs.append(f"transition_animation_ref:{trans_anim.strip()}")
 
     # Determine if this phase is a base form (shares main build clips) vs alternate form (requires own Phase 2+ clips)
-    is_base_order = int(phase_rec.get("order", 0)) == 0 or pid == "phase_1"
+    raw_order = phase_rec.get("order")
+    if isinstance(raw_order, bool) or not isinstance(raw_order, int) or raw_order < 0:
+        is_base_order = False
+    else:
+        is_base_order = (int(raw_order) == 0 and pid == "phase_1")
     is_base_phase = is_base_order and not (
         appearance or norm_app_rel or trans_anim or norm_trans_rel or combat_clips
     )
     if is_base_order and not trans_anim and not norm_trans_rel:
         # Starting boss phase has no preceding phase to transition from
         transition_normalized = True
+
+    # Validate cross-phase clip ownership on all declared refs (authoring mode)
+    ownership_target_pid = pid or ""
+    if ownership_target_pid:
+        for rk, rv, ck in (
+            ("normalized_appearance_path", norm_app_rel, "appearance"),
+            ("normalized_transition_path", norm_trans_rel, "transition"),
+        ):
+            if isinstance(rv, str) and rv.strip():
+                own_issues = check_phase_clip_ownership(
+                    phase_id=ownership_target_pid,
+                    is_base_phase=is_base_order,
+                    clip_kind=ck,
+                    clip_name=rk,
+                    ref_path=rv,
+                    require_runtime_namespace=False,
+                )
+                for oi in own_issues:
+                    invalid.append(f"{rk}:{oi['code']}:{oi['message']}")
+        for st_k, c_ent in sorted(combat_clips.items()):
+            if isinstance(c_ent, dict) and isinstance(c_ent.get("atlas_manifest_path"), str) and c_ent["atlas_manifest_path"].strip():
+                own_issues = check_phase_clip_ownership(
+                    phase_id=ownership_target_pid,
+                    is_base_phase=is_base_order,
+                    clip_kind="combat_clip",
+                    clip_name=st_k,
+                    ref_path=c_ent["atlas_manifest_path"],
+                    require_runtime_namespace=False,
+                )
+                for oi in own_issues:
+                    invalid.append(f"combat_clip_{st_k}:{oi['code']}:{oi['message']}")
 
     verified_combat_clips: list[str] = []
     missing_combat_clips: list[str] = []
@@ -577,11 +616,16 @@ def _normalize_phase_spec(
 
     combat_clips = _normalize_combat_clips_dict(raw.get("combat_clips"))
 
+    raw_order = raw.get("order", default_order)
+    if isinstance(raw_order, bool) or not isinstance(raw_order, int) or raw_order < 0:
+        raise FactoryError("PHASE_OWNERSHIP_VIOLATION", f"Phase '{pid}' order must be an integer >= 0, got {raw_order!r}")
+
     base_spec: dict[str, Any] = {
         "schema_version": BOSS_PHASE_SCHEMA_VERSION,
         "phase_id": pid,
+        "owner_phase_id": pid,
         "version": ver,
-        "order": int(raw.get("order", default_order)),
+        "order": int(raw_order),
         "display_name": display_name,
         "canonical_rev": raw.get("canonical_rev", canonical_rev),
         "canonical_rev_hash": raw.get("canonical_rev_hash", canonical_hash),
@@ -603,6 +647,10 @@ def _normalize_phase_spec(
         "status": str(raw.get("status", "DESIGNED")),
         "spec_path": f"phases/{pid}/{ver}/phase.json",
     }
+    if raw.get("intentional_scale_factor") is not None:
+        base_spec["intentional_scale_factor"] = float(raw["intentional_scale_factor"])
+    if isinstance(raw.get("body_transform"), dict):
+        base_spec["body_transform"] = dict(raw["body_transform"])
     if pdir is not None and (appearance or trans_anim or combat_clips):
         derived = resolve_phase_art_status(pdir, base_spec)
         base_spec["art_status"] = derived["art_status"]
@@ -783,6 +831,15 @@ def normalize_phase_sheet(
             check_key_conflict=check_key_conflict,
             source_relpath=rel_hint,
         )
+        # Stamp semantic owner metadata onto normalized phase atlas manifest
+        am_path = norm_dir / "atlas_manifest.json"
+        if am_path.is_file():
+            stamped_am = dict(res["atlas_manifest"])
+            stamped_am["owner_phase_id"] = pid
+            stamped_am["owner_clip_kind"] = "combat_clip" if label.startswith("combat_") else label
+            stamped_am["owner_clip_name"] = label[7:] if label.startswith("combat_") else label
+            atomic_write_json(am_path, stamped_am, sort_keys=True)
+            res["atlas_manifest"] = stamped_am
         return {
             "norm_rel": norm_rel,
             "atlas_manifest_path": f"{norm_rel}/atlas_manifest.json",
