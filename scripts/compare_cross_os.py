@@ -111,6 +111,18 @@ def dump_hashes(bundle_dir: Path, out_json: Path) -> int:
     return 0
 
 
+def _parse_sha256sums(path: Path) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.split(None, 1)
+        if len(parts) == 2:
+            result[parts[1].strip().replace("\\", "/")] = parts[0].strip()
+    return result
+
+
 def compare_evidence(evidence_root: Path, report_path: Path | None, min_jobs: int = 2) -> int:
     hash_files = sorted(evidence_root.rglob("atlas_pixel_hashes.json"))
     if len(hash_files) < min_jobs:
@@ -121,7 +133,8 @@ def compare_evidence(evidence_root: Path, report_path: Path | None, min_jobs: in
         return 1
 
     baseline_path = hash_files[0]
-    baseline_label = baseline_path.parent.name
+    baseline_dir = baseline_path.parent
+    baseline_label = baseline_dir.name
     baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
 
     errors: list[str] = []
@@ -129,7 +142,8 @@ def compare_evidence(evidence_root: Path, report_path: Path | None, min_jobs: in
     compared: list[str] = []
 
     for candidate_path in hash_files[1:]:
-        label = candidate_path.parent.name
+        candidate_dir = candidate_path.parent
+        label = candidate_dir.name
         compared.append(label)
         candidate = json.loads(candidate_path.read_text(encoding="utf-8"))
 
@@ -161,6 +175,31 @@ def compare_evidence(evidence_root: Path, report_path: Path | None, min_jobs: in
                     f"{page_name} PNG raw bytes differ (compression only, decoded RGBA matches): "
                     f"{baseline_label} vs {label}"
                 )
+
+        # Compare exported generic/roblox SHA256SUMS.txt when present in both job dirs
+        for sums_name in ("generic_SHA256SUMS.txt", "roblox_SHA256SUMS.txt"):
+            bs = baseline_dir / sums_name
+            cs = candidate_dir / sums_name
+            if not (bs.is_file() and cs.is_file()):
+                continue
+            b_map = _parse_sha256sums(bs)
+            c_map = _parse_sha256sums(cs)
+            if sorted(b_map.keys()) != sorted(c_map.keys()):
+                errors.append(f"{sums_name} file list mismatch: {baseline_label} vs {label}")
+                continue
+            for rel_key in sorted(b_map.keys()):
+                if b_map[rel_key] == c_map[rel_key]:
+                    continue
+                if rel_key.lower().endswith(".png"):
+                    warnings.append(
+                        f"{sums_name}:{rel_key} PNG bytes differ (check decoded RGBA): "
+                        f"{baseline_label} vs {label}"
+                    )
+                else:
+                    errors.append(
+                        f"{sums_name}:{rel_key} metadata/rect hash mismatch: "
+                        f"{baseline_label}={b_map[rel_key][:12]} vs {label}={c_map[rel_key][:12]}"
+                    )
 
     report = {
         "ok": len(errors) == 0,

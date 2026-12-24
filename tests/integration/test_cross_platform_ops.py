@@ -52,13 +52,15 @@ def test_paths_with_spaces_and_non_ascii(tmp_path: Path) -> None:
 
 
 def test_crlf_json_config_loads(tmp_path: Path) -> None:
-    cfg_path = tmp_path / "crlf_config.json"
-    raw = json.dumps({"character_id": "hero", "cell_size": [192, 192]}, indent=2)
-    crlf = raw.replace("\n", "\r\n") + "\r\n"
+    from character_pixel.config import load_build_config
+
+    src_cfg = REPO_ROOT / "configs" / "gate_warden.json"
+    cfg_path = tmp_path / "crlf_gate_warden.json"
+    crlf = src_cfg.read_text(encoding="utf-8").replace("\n", "\r\n")
     cfg_path.write_bytes(crlf.encode("utf-8"))
-    parsed = json.loads(cfg_path.read_text(encoding="utf-8"))
-    assert parsed["character_id"] == "hero"
-    assert parsed["cell_size"] == [192, 192]
+    cfg = load_build_config(cfg_path)
+    assert cfg.id == "gate_warden"
+    assert len(cfg.states) == 9
 
 
 def test_relative_safe_posix_paths_only() -> None:
@@ -75,10 +77,26 @@ def test_relative_safe_posix_paths_only() -> None:
 
 
 def test_duplicate_casing_detection() -> None:
-    state_keys = ["idle", "Idle", "attack"]
-    lowered = [k.lower() for k in state_keys]
-    duplicates = sorted({k for k in lowered if lowered.count(k) > 1})
-    assert duplicates == ["idle"]
+    for rel_path in ("configs/gate_warden.json", "assets/approved/gate_warden/manifest.json"):
+        data = json.loads((REPO_ROOT / rel_path).read_text(encoding="utf-8"))
+        state_keys = list(data.get("states", {}).keys())
+        lowered = [k.lower() for k in state_keys]
+        duplicates = sorted({k for k in lowered if lowered.count(k) > 1})
+        assert not duplicates, f"Case-insensitive duplicate states in {rel_path}: {duplicates}"
+
+
+def test_cli_validate_paths_with_spaces_and_non_ascii(tmp_path: Path) -> None:
+    import shutil
+
+    src_dir = REPO_ROOT / "assets" / "approved" / "gate_warden"
+    dst_dir = tmp_path / "bundle with spaces" / "nhân vật"
+    shutil.copytree(src_dir, dst_dir)
+    proc = subprocess.run(
+        [sys.executable, "-m", "character_pixel", "validate", str(dst_dir / "manifest.json")],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr + proc.stdout
 
 
 def test_cross_os_comparator_distinguishes_png_compression_from_rgba_diff(tmp_path: Path) -> None:
