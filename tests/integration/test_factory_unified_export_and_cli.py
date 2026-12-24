@@ -27,6 +27,7 @@ from character_pixel.factory import (
     import_job_result,
     import_portable_bundle,
     init_project,
+    normalize_component_sheet,
     propose_skill_set,
     register_canonical_candidate,
     update_skill,
@@ -85,9 +86,10 @@ def _build_unified_boss_project(root: Path, tmp_path: Path, cid: str = "unified_
     add_vfx_component(
         root,
         cid,
-        {"effect_id": "void_wave", "kind": "vfx", "display_name": "Void Wave", "fps": 12, "frame_count": 4},
+        {"effect_id": "void_wave", "kind": "vfx", "display_name": "Void Wave", "fps": 12, "frame_count": 4, "grid": [1, 4]},
         sheet_image=strip,
     )
+    normalize_component_sheet(root, cid, "void_wave", grid=[1, 4])
     add_vfx_component(
         root,
         cid,

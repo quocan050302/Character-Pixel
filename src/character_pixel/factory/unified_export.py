@@ -44,12 +44,17 @@ from character_pixel.factory.skills import (
 from character_pixel.factory.vfx_components import (
     BODY_VFX_ENGINE_VALIDATED_KEY,
     BODY_VFX_REAL_ART_VALIDATED_KEY,
+    MAX_OPAQUE_KEY_RATIO,
+    compute_opaque_key_ratio,
     load_component_registry,
+    load_normalized_component_frames,
     validate_vfx_components,
 )
+from character_pixel.pipeline.profiles import load_profile
 
 UNIFIED_EXPORT_SCHEMA_VERSION = "1.0.0"
 EXPORT_MODES: tuple[str, ...] = ("preview", "production")
+MANAGED_EXPORT_MARKER_FILE = ".character_pixel_managed_export.json"
 
 _PLACEHOLDER_SOURCE_KINDS: frozenset[str] = frozenset(
     {
@@ -114,18 +119,68 @@ def _is_same_or_ancestor(candidate: Path, protected: Path) -> bool:
         return False
 
 
+def _is_same_or_descendant(candidate: Path, protected: Path) -> bool:
+    """Return True if candidate == protected or candidate is strictly inside protected."""
+    try:
+        candidate.relative_to(protected)
+        return True
+    except ValueError:
+        return False
+
+
+def build_managed_export_marker(character_id: str, package_kind: str) -> dict[str, Any]:
+    """Build deterministic marker payload written inside managed export directories."""
+    return {
+        "character_id": validate_character_id(character_id),
+        "managed_by": "character_pixel",
+        "package_kind": str(package_kind),
+        "schema_version": "1.0.0",
+    }
+
+
+def write_managed_export_marker(target_dir: Path, character_id: str, package_kind: str) -> Path:
+    """Atomically write .character_pixel_managed_export.json inside target_dir."""
+    marker_path = target_dir / MANAGED_EXPORT_MARKER_FILE
+    atomic_write_json(marker_path, build_managed_export_marker(character_id, package_kind), sort_keys=True)
+    return marker_path
+
+
+def verify_managed_export_marker(target_dir: Path, character_id: str) -> dict[str, Any]:
+    """Verify target_dir carries a valid managed-export marker matching character_id."""
+    cid = validate_character_id(character_id)
+    marker_path = target_dir / MANAGED_EXPORT_MARKER_FILE
+    if not marker_path.is_file():
+        return {"ok": False, "reason": "missing_marker"}
+    if _is_symlink_or_junction(marker_path):
+        return {"ok": False, "reason": "symlink_marker"}
+    try:
+        data, dup_keys = parse_json_strict(marker_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, ValueError):
+        return {"ok": False, "reason": "malformed_marker"}
+    if dup_keys or not isinstance(data, dict):
+        return {"ok": False, "reason": "invalid_marker"}
+    if data.get("managed_by") != "character_pixel":
+        return {"ok": False, "reason": "wrong_owner"}
+    if data.get("character_id") != cid:
+        return {"ok": False, "reason": f"character_id_mismatch:{data.get('character_id')!r}!={cid!r}"}
+    return {"ok": True, "marker": data}
+
+
 def validate_safe_output_dir(
     output_dir: Path | str,
     *,
     projects_root: Path,
     character_id: str,
     allow_overwrite: bool = False,
+    protected_paths: list[Path] | tuple[Path, ...] | None = None,
 ) -> Path:
     """Validate export output_dir before staging or replacing anything on disk.
 
     Rejects filesystem roots, user home dir (or its ancestors), repo root (or its ancestors),
-    projects_root / project_dir (or their ancestors), symlinks/junctions, Windows reserved names,
-    existing non-directory paths, and non-empty directories when allow_overwrite=False.
+    projects_root / project_dir (or their ancestors AND descendants — even with allow_overwrite!),
+    symlinks/junctions, Windows reserved names, existing non-directory paths, non-empty
+    directories when allow_overwrite=False, and non-empty UNMANAGED directories even when
+    allow_overwrite=True (requires .character_pixel_managed_export.json matching character_id).
     """
     raw_str = str(output_dir)
     if not raw_str or not raw_str.strip() or "\x00" in raw_str:
@@ -175,13 +230,41 @@ def validate_safe_output_dir(
     if _is_same_or_ancestor(out, pdir):
         raise FactoryError("UNSAFE_OUTPUT_DIR", "Refusing to export to project directory or its ancestor")
 
+    # CP-05.2 P0: Protect descendants of projects_root, project_dir, project inputs, and caller-protected dirs!
+    if out != proot and _is_same_or_descendant(out, proot):
+        raise FactoryError(
+            "PROTECTED_DESCENDANT_DIR",
+            f"Refusing to export inside projects_root descendant: {out.name}",
+        )
+    if out != pdir and _is_same_or_descendant(out, pdir):
+        raise FactoryError(
+            "PROTECTED_DESCENDANT_DIR",
+            f"Refusing to export inside project directory descendant: {out.name}",
+        )
+    for extra in protected_paths or ():
+        ep = Path(extra).resolve()
+        if _is_same_or_ancestor(out, ep):
+            raise FactoryError("UNSAFE_OUTPUT_DIR", f"Refusing to export to protected path or ancestor: {ep.name}")
+        if _is_same_or_descendant(out, ep):
+            raise FactoryError("PROTECTED_DESCENDANT_DIR", f"Refusing to export inside protected descendant: {ep.name}")
+
     if out.exists() and not out.is_dir():
         raise FactoryError("UNSAFE_OUTPUT_DIR", f"output_dir exists and is not a directory: {out.name}")
-    if out.exists() and any(out.iterdir()) and not allow_overwrite:
-        raise FactoryError(
-            "OVERWRITE_REFUSED",
-            f"Export directory '{out.name}' is not empty; pass allow_overwrite=True to replace",
-        )
+    if out.exists() and any(out.iterdir()):
+        if not allow_overwrite:
+            raise FactoryError(
+                "OVERWRITE_REFUSED",
+                f"Export directory '{out.name}' is not empty; pass allow_overwrite=True to replace",
+            )
+        marker_chk = verify_managed_export_marker(out, character_id)
+        if not marker_chk["ok"]:
+            raise FactoryError(
+                "UNMANAGED_OUTPUT_DIR",
+                (
+                    f"Refusing to overwrite non-empty unmanaged directory '{out.name}' "
+                    f"(reason={marker_chk['reason']}; requires {MANAGED_EXPORT_MARKER_FILE} matching '{character_id}')"
+                ),
+            )
     return out
 
 
@@ -535,6 +618,8 @@ def _extract_page_entries(manifest: dict[str, Any]) -> list[tuple[int, str, str 
 def _validate_build_manifest_strict(
     build_dir: Path,
     manifest: dict[str, Any],
+    *,
+    key_color: str = "#00FF00",
 ) -> tuple[list[dict[str, str]], dict[int, tuple[int, int]], list[str]]:
     """Strictly verify body atlas pages, SHA-256, frame rects, and state event indices."""
     blockers: list[dict[str, str]] = []
@@ -565,6 +650,22 @@ def _validate_build_manifest_strict(
         page_rels.append(rel)
         if expected_sha and sha256_file(ppath) != expected_sha:
             blockers.append({"code": "CHECKSUM_MISMATCH", "section": "character", "message": f"Atlas page SHA-256 mismatch: {rel}"})
+        if ppath.suffix.lower() != ".png" or info["format"].upper() != "PNG":
+            blockers.append({"code": "RAW_JPEG_IN_RUNTIME", "section": "character", "message": f"Body atlas page must be PNG RGBA, got {info['format']}: {rel}"})
+        else:
+            try:
+                with Image.open(ppath) as pim:
+                    kr = compute_opaque_key_ratio(pim, key_color)
+                if kr["opaque_key_ratio"] > MAX_OPAQUE_KEY_RATIO:
+                    blockers.append(
+                        {
+                            "code": "OPAQUE_KEY_FLOOD",
+                            "section": "character",
+                            "message": f"Body atlas page '{rel}' opaque_key_ratio={kr['opaque_key_ratio']:.4f} exceeds {MAX_OPAQUE_KEY_RATIO}",
+                        }
+                    )
+            except Exception:
+                pass
 
     states = manifest.get("states")
     if not isinstance(states, dict) or not states:
@@ -698,7 +799,11 @@ def run_strict_export_validation(
                     _add("UNREADABLE_BODY_ART", "character", f"Malformed build manifest.json (dup_keys={dup_keys})")
                 else:
                     build_manifest = parsed
-                    b_issues, _, atlas_page_rels = _validate_build_manifest_strict(build_dir, build_manifest)
+                    b_issues, _, atlas_page_rels = _validate_build_manifest_strict(
+                        build_dir,
+                        build_manifest,
+                        key_color=str(proj.get("key_color") or "#00FF00"),
+                    )
                     blockers.extend(b_issues)
             except (OSError, json.JSONDecodeError, ValueError) as exc:
                 _add("UNREADABLE_BODY_ART", "character", f"Could not parse build manifest.json: {exc}")
@@ -805,7 +910,25 @@ def run_strict_export_validation(
             mapped = ecode
         _add(mapped, "effects", f"{err.get('effect_id', '')}: {err.get('message', '')}")
 
-    # Validate individual component files & placeholder flags
+    # CP-05.2 P0: Portfolio completeness check (4-state synthetic fixture must NOT pass 9-state full portfolio!)
+    if core_build_present and isinstance(build_manifest, dict):
+        prof_id = str(build_manifest.get("profile") or proj.get("profile") or "")
+        built_states = set((build_manifest.get("states") or {}).keys())
+        if prof_id:
+            try:
+                prof = load_profile(prof_id)
+                if prof.require_exact_row_order and prof.row_order:
+                    missing_states = [s for s in prof.row_order if s not in built_states]
+                    if missing_states:
+                        _add(
+                            "PORTFOLIO_INCOMPLETE",
+                            "character",
+                            f"Profile '{prof_id}' requires full state portfolio; missing: {missing_states}",
+                        )
+            except Exception:
+                pass
+
+    # Validate individual component files, placeholder flags, normalization & opaque key ratio
     for eid in sorted(comps.keys()):
         comp = comps[eid]
         if comp.get("kind") == "telegraph" or comp.get("debug_preview_only") is True:
@@ -832,6 +955,12 @@ def run_strict_export_validation(
                     _add(exc.code, "effects", f"Component '{eid}': {exc.message}")
         if not has_verified_art:
             _add("MISSING_VFX_ART", "effects", f"Component '{eid}' has no verified runtime art file")
+        else:
+            # Strict CP-05.2: VFX runtime assets MUST be normalized transparent RGBA PNG atlases with clean QA
+            try:
+                load_normalized_component_frames(pdir, comp)
+            except FactoryError as exc:
+                _add(exc.code, "effects", f"Component '{eid}': {exc.message}")
 
     # Explicit skill -> uses_vfx, clip, canonical hash & required skill art checks
     for sid in sorted(skill_set.get("skills", {}).keys()):
@@ -886,10 +1015,37 @@ def run_strict_export_validation(
         ph_hash = prec.get("canonical_rev_hash")
         if canon_hash and ph_hash and ph_hash != canon_hash:
             _add("STALE_CANONICAL_HASH", "phases", f"Phase '{pid}' locked to stale canonical_rev_hash")
-        art_info = resolve_phase_art_status(pdir, prec, build_manifest=build_manifest)
+        art_info = resolve_phase_art_status(
+            pdir,
+            prec,
+            build_manifest=build_manifest,
+            key_color=str(proj.get("key_color") or "#00FF00"),
+        )
         phase_art_status_map[pid] = art_info["art_status"]
         if art_info["art_status"] == "MISSING_ART":
             _add("MISSING_PHASE_ART", "phases", f"Phase '{pid}' has art_status=MISSING_ART")
+        if art_info.get("raw_jpeg_refs"):
+            _add("RAW_JPEG_IN_RUNTIME", "phases", f"Phase '{pid}' references non-PNG runtime art: {art_info['raw_jpeg_refs']}")
+        if art_info.get("qa_stale"):
+            _add("STALE_NORMALIZATION_QA", "phases", f"Phase '{pid}' normalization QA is stale")
+        if float(art_info.get("opaque_key_max", 0.0)) > MAX_OPAQUE_KEY_RATIO:
+            _add(
+                "OPAQUE_KEY_FLOOD",
+                "phases",
+                f"Phase '{pid}' opaque_key_ratio={art_info['opaque_key_max']:.4f} exceeds {MAX_OPAQUE_KEY_RATIO}",
+            )
+        if art_info.get("missing_combat_clips") and not art_info.get("is_base_phase"):
+            _add(
+                "PHASE_CLIPS_INCOMPLETE",
+                "phases",
+                f"Phase '{pid}' missing normalized combat clip(s): {art_info['missing_combat_clips']}",
+            )
+        elif art_info["art_status"] not in ("PHASE_RUNTIME_VERIFIED", "DESIGNED"):
+            _add(
+                "PHASE_CLIPS_INCOMPLETE",
+                "phases",
+                f"Phase '{pid}' status '{art_info['art_status']}' is not PHASE_RUNTIME_VERIFIED",
+            )
         tvfx = prec.get("transition_vfx_ref")
         if tvfx is not None and tvfx not in comps:
             _add("DANGLING_VFX_REF", "phases", f"Phase '{pid}' transition_vfx_ref '{tvfx}' missing")
@@ -1171,6 +1327,7 @@ def export_unified_package(
             "checksums_path": "SHA256SUMS.txt",
         }
         atomic_write_json(staging_dir / "unified_manifest.json", unified_manifest, sort_keys=True)
+        write_managed_export_marker(staging_dir, cid, "unified")
 
         # 8. Deterministic SHA256SUMS.txt & pre-commit verification
         all_rels, checksums_sha = _write_sha256sums(staging_dir)

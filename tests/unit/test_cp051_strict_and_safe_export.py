@@ -31,6 +31,8 @@ from character_pixel.factory import (
     load_phase_manifest,
     load_project,
     load_skill_set,
+    normalize_component_sheet,
+    normalize_phase_sheet,
     propose_skill_set,
     reconcile_skill_registry,
     register_canonical_candidate,
@@ -43,6 +45,7 @@ from character_pixel.factory import (
     validate_phase_manifest,
     validate_safe_output_dir,
     validate_skill_set,
+    write_managed_export_marker,
 )
 from character_pixel.factory import unified_export as ue_mod
 
@@ -86,7 +89,7 @@ def _make_rgba_strip(path: Path, count: int = 4, cell: int = 32) -> Path:
 
 
 def _make_production_ready_boss(root: Path, tmp_path: Path, cid: str = "prod_boss") -> Path:
-    """Create a complete boss project that passes ALL strict production export gates."""
+    """Create a complete 9-state boss project meeting CP-05.2 strict production export gates."""
     init_project(
         root,
         cid,
@@ -94,13 +97,24 @@ def _make_production_ready_boss(root: Path, tmp_path: Path, cid: str = "prod_bos
         role="boss",
         cell=(48, 48),
         pivot=(24, 44),
-        state_selection=["idle", "attack", "cast", "ultimate"],
+        state_selection=list(CANONICAL_STATE_ORDER),
     )
     can = _make_sheet(tmp_path / f"{cid}_can.png", rows=1, cols=1, cell=48)
     register_canonical_candidate(root, cid, can)
     build_identity_lock(root, cid)
     create_animation_plan(root, cid)
-    for st, rows, cols in (("idle", 2, 3), ("attack", 2, 3), ("cast", 2, 4), ("ultimate", 2, 5)):
+    state_grids = (
+        ("idle", 2, 3),
+        ("run", 2, 3),
+        ("attack", 2, 3),
+        ("cast", 2, 4),
+        ("ultimate", 2, 5),
+        ("hit", 1, 3),
+        ("defeat", 2, 3),
+        ("victory", 2, 3),
+        ("awaken", 3, 4),
+    )
+    for st, rows, cols in state_grids:
         j = dispatch_state_job(root, cid, st)
         import_job_result(root, cid, j["job_id"], _make_sheet(tmp_path / f"{cid}_{st}.png", rows=rows, cols=cols, cell=48))
     build_project(root, cid, export_previews_flag=True)
@@ -110,9 +124,11 @@ def _make_production_ready_boss(root: Path, tmp_path: Path, cid: str = "prod_bos
     add_vfx_component(
         root,
         cid,
-        {"effect_id": "void_wave", "kind": "vfx", "display_name": "Void Wave", "fps": 12, "frame_count": 4},
+        {"effect_id": "void_wave", "kind": "vfx", "display_name": "Void Wave", "fps": 12, "frame_count": 4, "grid": [1, 4]},
         sheet_image=strip,
     )
+    normalize_component_sheet(root, cid, "void_wave", grid=[1, 4])
+
     # Mark all 3 skills with verified art and wire void_wave
     sset = load_skill_set(root, cid)
     for sid in sset["skills"]:
@@ -127,8 +143,13 @@ def _make_production_ready_boss(root: Path, tmp_path: Path, cid: str = "prod_bos
         )
 
     pdir = root / cid
-    phase2_img = _make_sheet(pdir / "phases" / "phase_2" / "final_awakening.png", rows=1, cols=1, cell=48)
-    assert phase2_img.is_file()
+    _make_sheet(pdir / "phases" / "phase_2" / "final_awakening.png", rows=1, cols=1, cell=48)
+    _make_sheet(pdir / "phases" / "phase_2" / "transition.png", rows=2, cols=3, cell=48)
+    combat_clips: dict[str, dict[str, Any]] = {}
+    for st, rows, cols in (("idle", 2, 3), ("attack", 2, 3), ("cast", 2, 4), ("ultimate", 2, 5), ("hit", 1, 3), ("defeat", 2, 3)):
+        rel = f"phases/phase_2/combat_{st}.png"
+        _make_sheet(pdir / rel, rows=rows, cols=cols, cell=48)
+        combat_clips[st] = {"sheet_path": rel, "grid": [rows, cols], "fps": 12, "loop": st == "idle", "hold": st == "defeat"}
 
     add_phase(
         root,
@@ -151,9 +172,14 @@ def _make_production_ready_boss(root: Path, tmp_path: Path, cid: str = "prod_bos
             "active_skill_ids": ["cataclysm_ring"],
             "common_skill_ids": ["void_lance"],
             "phase_appearance_ref": "phases/phase_2/final_awakening.png",
+            "transition_animation_ref": "phases/phase_2/transition.png",
+            "appearance_grid": [1, 1],
+            "transition_grid": [2, 3],
+            "combat_clips": combat_clips,
             "next_phase_id": None,
         },
     )
+    normalize_phase_sheet(root, cid, "phase_2", sheet_kind="all")
     return pdir
 
 
@@ -202,13 +228,13 @@ def test_r1_phase2_art_status_truthful_derivation(tmp_path: Path) -> None:
     root = tmp_path / "projects"
     pdir = _make_production_ready_boss(root, tmp_path, cid="ph_boss")
     pm = load_phase_manifest(root, "ph_boss")
-    assert pm["phases"]["phase_2"]["art_status"] == "VERIFIED"
+    assert pm["phases"]["phase_2"]["art_status"] == "PHASE_RUNTIME_VERIFIED"
 
-    # Simulate stale manifest still claiming MISSING_ART even though file exists
+    # Simulate stale manifest still claiming MISSING_ART even though normalized files exist
     pm["phases"]["phase_2"]["art_status"] = "MISSING_ART"
     save_phase_manifest(root, "ph_boss", pm)
     val = validate_phase_manifest(root, "ph_boss", strict_refs=True)
-    assert val["phase_art_status"]["phase_2"] == "VERIFIED"
+    assert val["phase_art_status"]["phase_2"] == "PHASE_RUNTIME_VERIFIED"
 
     # Now delete the real file -> strictly MISSING_ART
     (pdir / "phases" / "phase_2" / "final_awakening.png").unlink()
@@ -241,7 +267,7 @@ def test_r6_production_export_clean_and_deterministic(tmp_path: Path) -> None:
     manifest = json.loads((out1 / "unified_manifest.json").read_text(encoding="utf-8"))
     assert manifest["badge"] == "PRODUCTION_VERIFIED"
     assert manifest["production_ok"] is True
-    assert manifest["sections"]["phases"]["phase_art_status"]["phase_2"] == "VERIFIED"
+    assert manifest["sections"]["phases"]["phase_art_status"]["phase_2"] == "PHASE_RUNTIME_VERIFIED"
 
 
 def test_r6_preview_mode_allows_partial_with_badge_while_production_fails_closed(tmp_path: Path) -> None:
@@ -258,11 +284,12 @@ def test_r6_preview_mode_allows_partial_with_badge_while_production_fails_closed
     assert "MISSING_BODY_ART" in prev_res["blocker_codes"]
     assert (prev_out / "unified_manifest.json").is_file()
 
-    # Pre-seed a known-good dir and confirm failed production export NEVER touches it
+    # Pre-seed a managed known-good dir and confirm failed production export NEVER touches it
     known_good = tmp_path / "known_good"
     known_good.mkdir()
     sentinel = known_good / "keep_me.txt"
     sentinel.write_text("known-good", encoding="utf-8")
+    write_managed_export_marker(known_good, "partial_boss", "unified")
 
     prod_res = export_unified_package(root, "partial_boss", known_good, mode="production", allow_overwrite=True)
     assert prod_res["ok"] is False
@@ -272,6 +299,14 @@ def test_r6_preview_mode_allows_partial_with_badge_while_production_fails_closed
     assert "MISSING_BODY_ART" in prod_res["blocker_codes"]
     assert "MISSING_SKILL_ART" in prod_res["blocker_codes"]
     assert sentinel.read_text(encoding="utf-8") == "known-good"
+
+    # Unmanaged non-empty dir must be refused even with allow_overwrite=True
+    unmanaged = tmp_path / "unmanaged_dir"
+    unmanaged.mkdir()
+    (unmanaged / "user_file.txt").write_text("do-not-touch", encoding="utf-8")
+    with pytest.raises(FactoryError) as exc_u:
+        export_unified_package(root, "partial_boss", unmanaged, mode="production", allow_overwrite=True)
+    assert exc_u.value.code == "UNMANAGED_OUTPUT_DIR"
 
 
 def test_r6_negative_matrix(tmp_path: Path) -> None:

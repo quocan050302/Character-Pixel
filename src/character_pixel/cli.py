@@ -49,6 +49,8 @@ from character_pixel.factory import (
     load_batch,
     load_project,
     migrate_legacy_config,
+    normalize_component_sheet,
+    normalize_phase_sheet,
     pause_batch,
     plan_targeted_repair,
     propose_skill_set,
@@ -64,6 +66,7 @@ from character_pixel.factory import (
     validate_skill_set,
     validate_vfx_components,
     verify_portable_bundle,
+    verify_runtime_only_playback,
     worker_claim,
     worker_complete,
     worker_doctor,
@@ -1008,6 +1011,69 @@ def _cmd_factory_vfx_validate(args: argparse.Namespace) -> int:
     return 0 if res["ok"] else 1
 
 
+def _cmd_factory_vfx_normalize(args: argparse.Namespace) -> int:
+    root = Path(args.projects_root)
+    cid = args.character_id
+    if args.effect_id:
+        res = normalize_component_sheet(
+            root,
+            cid,
+            args.effect_id,
+            grid=args.grid,
+            key_color=args.key_color,
+            tolerance=args.tolerance,
+            chroma_margin=args.chroma_margin,
+            allow_empty_frames=args.allow_empty_frames,
+            check_key_conflict=not args.no_key_conflict_check,
+        )
+        lines = [
+            f"Normalized VFX '{res['effect_id']}' for '{cid}': qa={res['qa']['qa_status']} "
+            f"opaque_key_max={res['qa']['opaque_key_ratio']['max']} roundtrip={res['qa']['atlas_roundtrip_ok']}"
+        ]
+        _emit(res, args.json, lines)
+        return 0 if res["ok"] else 1
+
+    items = [c for c in list_vfx_components(root, cid) if c.get("kind") != "telegraph" and c.get("sheet_path")]
+    results = []
+    errors = []
+    for c in items:
+        eid = str(c["effect_id"])
+        try:
+            r = normalize_component_sheet(
+                root,
+                cid,
+                eid,
+                grid=args.grid,
+                key_color=args.key_color,
+                tolerance=args.tolerance,
+                chroma_margin=args.chroma_margin,
+                allow_empty_frames=args.allow_empty_frames,
+                check_key_conflict=not args.no_key_conflict_check,
+            )
+            results.append(
+                {
+                    "effect_id": eid,
+                    "ok": r["ok"],
+                    "qa_status": r["qa"]["qa_status"],
+                    "opaque_key_ratio_max": r["qa"]["opaque_key_ratio"]["max"],
+                    "atlas_manifest_path": r["atlas_manifest_path"],
+                }
+            )
+        except FactoryError as exc:
+            errors.append({"effect_id": eid, "code": exc.code, "message": exc.message})
+    ok = (not errors) and all(r["ok"] for r in results)
+    payload = {
+        "ok": ok,
+        "character_id": cid,
+        "normalized_count": len(results),
+        "results": results,
+        "errors": errors,
+    }
+    lines = [f"Normalized {len(results)} VFX component(s) for '{cid}': ok={ok} errors={len(errors)}"]
+    _emit(payload, args.json, lines)
+    return 0 if ok else 1
+
+
 def _cmd_factory_vfx_compose(args: argparse.Namespace) -> int:
     ts_list = [float(t.strip()) for t in args.timestamps.split(",") if t.strip()] if args.timestamps else None
     res = compose_body_and_vfx(
@@ -1017,13 +1083,94 @@ def _cmd_factory_vfx_compose(args: argparse.Namespace) -> int:
         effect_id=args.effect_id,
         timestamps_ms=ts_list,
         output_dir=Path(args.output_dir) if args.output_dir else None,
+        auto_normalize=not args.no_auto_normalize,
+        layer_order=args.layer_order,
     )
     lines = [
         f"Composed '{args.body_state}' + '{args.effect_id}' ({len(res['samples'])} sample(s)): "
-        f"ENGINE={res['BODY_VFX_ENGINE_VALIDATED']} REAL_ART={res['BODY_VFX_REAL_ART_VALIDATED']}"
+        f"ENGINE={res['BODY_VFX_ENGINE_VALIDATED']} REAL_ART={res['BODY_VFX_REAL_ART_VALIDATED']} "
+        f"key_max={res['composite_qa']['opaque_key_ratio_max']}"
     ]
     _emit(res, args.json, lines)
     return 0
+
+
+def _cmd_factory_phase_normalize(args: argparse.Namespace) -> int:
+    root = Path(args.projects_root)
+    cid = args.character_id
+    if args.phase_id:
+        res = normalize_phase_sheet(
+            root,
+            cid,
+            args.phase_id,
+            sheet_kind=args.sheet_kind,
+            source_path=args.source,
+            grid=args.grid,
+            key_color=args.key_color,
+            tolerance=args.tolerance,
+            chroma_margin=args.chroma_margin,
+            fps=args.fps,
+            allow_empty_frames=args.allow_empty_frames,
+            check_key_conflict=not args.no_key_conflict_check,
+        )
+        lines = [
+            f"Normalized phase '{res['phase_id']}' for '{cid}': status={res['art_status']} "
+            f"missing_clips={res['missing_combat_clips']}"
+        ]
+        _emit(res, args.json, lines)
+        return 0 if res["ok"] else 1
+
+    phases = [p for p in list_phases(root, cid) if p.get("phase_appearance_ref") or p.get("transition_animation_ref") or p.get("combat_clips")]
+    results = []
+    errors = []
+    for p in phases:
+        pid = str(p["phase_id"])
+        try:
+            r = normalize_phase_sheet(
+                root,
+                cid,
+                pid,
+                sheet_kind=args.sheet_kind,
+                grid=args.grid,
+                key_color=args.key_color,
+                tolerance=args.tolerance,
+                chroma_margin=args.chroma_margin,
+                fps=args.fps,
+                allow_empty_frames=args.allow_empty_frames,
+                check_key_conflict=not args.no_key_conflict_check,
+            )
+            results.append(
+                {
+                    "phase_id": pid,
+                    "ok": r["ok"],
+                    "art_status": r["art_status"],
+                    "missing_combat_clips": r["missing_combat_clips"],
+                }
+            )
+        except FactoryError as exc:
+            errors.append({"phase_id": pid, "code": exc.code, "message": exc.message})
+    ok = (not errors) and all(r["ok"] for r in results)
+    payload = {"ok": ok, "character_id": cid, "normalized_count": len(results), "results": results, "errors": errors}
+    lines = [f"Normalized {len(results)} phase(s) for '{cid}': ok={ok} errors={len(errors)}"]
+    _emit(payload, args.json, lines)
+    return 0 if ok else 1
+
+
+def _cmd_factory_verify_runtime(args: argparse.Namespace) -> int:
+    res = verify_runtime_only_playback(
+        Path(args.runtime_path),
+        max_opaque_key_ratio=args.max_opaque_key_ratio,
+    )
+    blockers = res.get("blocker_codes") or []
+    btxt = f" blockers={','.join(blockers)}" if blockers else ""
+    lines = [
+        f"Runtime-only verify {'PASS' if res['ok'] else 'FAIL'} for '{res.get('character_id')}': "
+        f"raw_jpeg={res['raw_jpeg_count']} key_max={res['opaque_key_ratio_max']} "
+        f"skills={res['skills_checked']} fx={res['effects_checked']} phases={res['phases_checked']} "
+        f"composites={res['composites_checked']}{btxt}"
+    ]
+    _emit(res, args.json, lines)
+    return 0 if res["ok"] else 1
 
 
 def _cmd_factory_phase_add(args: argparse.Namespace) -> int:
@@ -1620,12 +1767,27 @@ def build_parser() -> argparse.ArgumentParser:
     pv_val.add_argument("--json", action="store_true")
     pv_val.set_defaults(func=_cmd_factory_vfx_validate)
 
+    pv_nrm = vfx_sub.add_parser("normalize", help="Normalize VFX component sheet(s) into transparent RGBA PNG atlases")
+    pv_nrm.add_argument("character_id")
+    pv_nrm.add_argument("--projects-root", default="projects")
+    pv_nrm.add_argument("--effect-id")
+    pv_nrm.add_argument("--grid", help="Explicit grid ROWSxCOLS (e.g. 2x3, 1x4, 2x4, 2x5, 3x4)")
+    pv_nrm.add_argument("--key-color")
+    pv_nrm.add_argument("--tolerance", type=int, default=80)
+    pv_nrm.add_argument("--chroma-margin", type=int, default=40)
+    pv_nrm.add_argument("--allow-empty-frames", action="store_true")
+    pv_nrm.add_argument("--no-key-conflict-check", action="store_true")
+    pv_nrm.add_argument("--json", action="store_true")
+    pv_nrm.set_defaults(func=_cmd_factory_vfx_normalize)
+
     pv_cmp = vfx_sub.add_parser("compose", help="Sample time-synced body + VFX composite frames")
     pv_cmp.add_argument("character_id")
     pv_cmp.add_argument("--projects-root", default="projects")
     pv_cmp.add_argument("--body-state", required=True)
     pv_cmp.add_argument("--effect-id", required=True)
     pv_cmp.add_argument("--timestamps", help="Comma-separated timestamps in ms (e.g. 0,100,250)")
+    pv_cmp.add_argument("--layer-order", choices=("front", "behind"))
+    pv_cmp.add_argument("--no-auto-normalize", action="store_true")
     pv_cmp.add_argument("-o", "--output-dir")
     pv_cmp.add_argument("--json", action="store_true")
     pv_cmp.set_defaults(func=_cmd_factory_vfx_compose)
@@ -1655,6 +1817,22 @@ def build_parser() -> argparse.ArgumentParser:
     pp_val.add_argument("--json", action="store_true")
     pp_val.set_defaults(func=_cmd_factory_phase_validate)
 
+    pp_nrm = ph_sub.add_parser("normalize", help="Normalize boss phase appearance/transition/combat sheets into RGBA PNG atlases")
+    pp_nrm.add_argument("character_id")
+    pp_nrm.add_argument("--projects-root", default="projects")
+    pp_nrm.add_argument("--phase-id")
+    pp_nrm.add_argument("--sheet-kind", default="all", help="all | appearance | transition | combat:<state>")
+    pp_nrm.add_argument("--source", help="Optional explicit source sheet path")
+    pp_nrm.add_argument("--grid", help="Explicit grid ROWSxCOLS (e.g. 2x3, 1x3, 2x4, 2x5)")
+    pp_nrm.add_argument("--key-color")
+    pp_nrm.add_argument("--tolerance", type=int, default=72)
+    pp_nrm.add_argument("--chroma-margin", type=int, default=45)
+    pp_nrm.add_argument("--fps", type=float)
+    pp_nrm.add_argument("--allow-empty-frames", action="store_true")
+    pp_nrm.add_argument("--no-key-conflict-check", action="store_true")
+    pp_nrm.add_argument("--json", action="store_true")
+    pp_nrm.set_defaults(func=_cmd_factory_phase_normalize)
+
     # factory export-unified (CP-05 R9 / CP-05.1 R6 strict two-mode)
     pf_uni = fac_sub.add_parser("export-unified", help="Export standalone unified package (character+skills+vfx+phases)")
     pf_uni.add_argument("character_id")
@@ -1676,6 +1854,13 @@ def build_parser() -> argparse.ArgumentParser:
     pf_run.add_argument("--allow-overwrite", action="store_true")
     pf_run.add_argument("--json", action="store_true")
     pf_run.set_defaults(func=_cmd_factory_export_runtime)
+
+    # factory verify-runtime (CP-05.2 R6+R7 isolated runtime-only playback verifier)
+    pf_vrun = fac_sub.add_parser("verify-runtime", help="Verify isolated runtime-only package (.zip or dir) with zero authoring access")
+    pf_vrun.add_argument("runtime_path", help="Path to minimal runtime .zip or extracted directory")
+    pf_vrun.add_argument("--max-opaque-key-ratio", type=float, default=0.02)
+    pf_vrun.add_argument("--json", action="store_true")
+    pf_vrun.set_defaults(func=_cmd_factory_verify_runtime)
 
     return parser
 

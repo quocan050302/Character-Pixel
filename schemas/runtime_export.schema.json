@@ -27,6 +27,7 @@
     "badge": { "type": "string", "enum": ["PREVIEW_ONLY", "PRODUCTION_VERIFIED", "BLOCKED"] },
     "preview_ok": { "type": "boolean" },
     "production_ok": { "type": "boolean" },
+    "raw_jpeg_count": { "type": "integer", "minimum": 0 },
     "blocker_codes": { "type": "array", "items": { "type": "string" } },
     "blockers": {
       "type": "array",
