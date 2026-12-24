@@ -279,8 +279,10 @@ def find_repo_root(start: Path | None = None) -> Path:
     candidates: list[Path] = []
     if start is not None:
         candidates.append(start.resolve())
-    candidates.append(Path.cwd().resolve())
+    # Prefer the installed package location before cwd so bundled configs/profiles/
+    # and schemas/ remain resolvable when invoked from another directory or checkout.
     candidates.append(Path(__file__).resolve().parent)
+    candidates.append(Path.cwd().resolve())
 
     for origin in candidates:
         current = origin if origin.is_dir() else origin.parent

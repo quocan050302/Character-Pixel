@@ -727,6 +727,26 @@ def validate_bundle(
             "states",
         )
 
+    # Fail-closed: also inspect sibling build_report.json (for v1.0.0 manifests that omit vfx flags)
+    report_path = bundle_dir / "build_report.json"
+    if not vfx_sep_required and report_path.is_file():
+        try:
+            rep_data, _ = parse_json_strict(report_path.read_text(encoding="utf-8"))
+            if isinstance(rep_data, dict):
+                norm_block = rep_data.get("normalization")
+                if isinstance(norm_block, dict):
+                    norm_summary = norm_block.get("summary")
+                    if isinstance(norm_summary, dict) and norm_summary.get("vfx_separation_required_states"):
+                        vfx_sep_required = True
+                    norm_states = norm_block.get("states")
+                    if not vfx_sep_required and isinstance(norm_states, dict):
+                        for st_qc in norm_states.values():
+                            if isinstance(st_qc, dict) and st_qc.get("vfx_separation_required"):
+                                vfx_sep_required = True
+                                break
+        except (OSError, ValueError):
+            pass
+
     technical_ok = len(errors) == 0
     contract_ok = False
     if profile_check is not None:

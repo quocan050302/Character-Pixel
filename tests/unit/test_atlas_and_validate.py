@@ -369,3 +369,35 @@ def test_validate_hardened_events_page_order_case_gutter_json_and_gates(tmp_path
     assert res_v2.ok is True, res_v2.errors
     assert res_v2.summary["schema_version"] == "2.0.0"
     assert (v2_dir / "hero_alpha_v2.png").is_file()
+
+    # Sibling build_report.json vfx_separation_required_states MUST propagate into validate_bundle gates (v1.0.0)
+    manifest_path.write_text(json.dumps(clean_manifest, indent=2, sort_keys=True), encoding="utf-8")
+    (tmp_path / "build_report.json").write_text(
+        json.dumps({"normalization": {"summary": {"vfx_separation_required_states": ["ultimate"]}}}),
+        encoding="utf-8",
+    )
+    res_vfx = validate_bundle(
+        tmp_path,
+        owner_approved=True,
+        profile_check={"contract_compatible": True, "runtime_contract_status": "COMPATIBLE_LEGACY_9STATE"},
+    )
+    assert res_vfx.summary["vfx_separation_required"] is True
+    assert res_vfx.gates["production_ready"] is False
+    assert "vfx_separation_required" in res_vfx.gates["block_reasons"]
+
+
+def test_find_repo_root_prefers_package_over_foreign_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """find_repo_root resolves bundled configs/profiles/ even when cwd is another checkout lacking profiles."""
+    from character_pixel.config import find_repo_root
+    from character_pixel.pipeline.profiles import load_profile
+
+    foreign = tmp_path / "foreign_checkout"
+    (foreign / "schemas").mkdir(parents=True)
+    (foreign / "pyproject.toml").write_text("[project]\nname='other'\n", encoding="utf-8")
+    (foreign / "schemas" / "manifest.schema.json").write_text("{}", encoding="utf-8")
+    monkeypatch.chdir(foreign)
+
+    root = find_repo_root()
+    assert (root / "configs" / "profiles" / "apl_legacy_9state.json").is_file()
+    prof = load_profile("apl_legacy_9state")
+    assert prof.profile_id == "apl_legacy_9state"
