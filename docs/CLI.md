@@ -155,22 +155,29 @@ All CP-05 factory commands accept `--projects-root <dir>` and `--json`.
 ### `character-pixel factory vfx`
 - `factory vfx add <id> --spec <file|json> [--sheet <path>] [--allow-existing] [--projects-root <dir>] [--json]`
 - `factory vfx list <id> [--kind vfx|projectile|trail|impact|telegraph] [--projects-root <dir>] [--json]`
+- `factory vfx normalize <id> [--effect-id <eid>] [--grid ROWSxCOLS] [--key-color HEX] [--tolerance 80] [--chroma-margin 40] [--allow-empty-frames] [--no-key-conflict-check] [--projects-root <dir>] [--json]`
 - `factory vfx validate <id> [--projects-root <dir>] [--json]`
 - `factory vfx compose <id> --body-state <s> --effect-id <e> [--timestamps ms,ms] [-o <dir>] [--projects-root <dir>] [--json]`
 
 ### `character-pixel factory phase`
 - `factory phase add <id> --spec <file|json> [--allow-existing] [--projects-root <dir>] [--json]`
 - `factory phase list <id> [--projects-root <dir>] [--json]`
+- `factory phase normalize <id> [--phase-id <pid>] [--sheet-kind all|appearance|transition|combat:<state>] [--source PATH] [--grid ROWSxCOLS] [--key-color HEX] [--fps N] [--projects-root <dir>] [--json]`
 - `factory phase validate <id> [--strict-refs] [--projects-root <dir>] [--json]`
 
 ### `character-pixel factory export-unified`
 - `factory export-unified <id> -o <dir> [--mode preview|production] [--build-rev <rev>] [--allow-overwrite] [--projects-root <dir>] [--json]`
   - `--mode preview` (default): writes a draft snapshot for inspection and CI smoke tests.
   - `--mode production`: strict fail-closed validation; exits non-zero with `production_ok: false` and `blocker_codes` if any required artifact or check is incomplete.
+  - Safe overwrite: refuses non-empty unmanaged directories (`UNMANAGED_OUTPUT_DIR`) unless `.character_pixel_managed_export.json` matches `character_id`, and blocks protected project/input descendants (`PROTECTED_DESCENDANT_DIR`).
 
 ### `character-pixel factory export-runtime`
 - `factory export-runtime <id> -o <dir> [--mode preview|production] [--build-rev <rev>] [--allow-overwrite] [--projects-root <dir>] [--json]`
   - Defaults to `--mode production` (strict fail-closed, nonzero exit 1 when `ok: false`).
-  - Produces the lean minimal runtime package (`runtime_manifest.json`, `RUNTIME_README.md`, runtime PNG atlases, `asset_graph.json`, `SHA256SUMS.txt` — excluding raw source sheets, review GIFs, and authoring logs). See [`EXPORT_SCHEMA.md`](EXPORT_SCHEMA.md).
+  - Produces the lean minimal runtime package (`runtime_manifest.json`, `RUNTIME_README.md`, **normalized transparent RGBA PNG atlases only** with zero raw JPEGs in production, `asset_graph.json`, `SHA256SUMS.txt`). See [`EXPORT_SCHEMA.md`](EXPORT_SCHEMA.md).
 
-See [`CP05_WORKER_EXECUTION_CONTRACT.md`](CP05_WORKER_EXECUTION_CONTRACT.md), [`CP05_SKILL_CONTRACT.md`](CP05_SKILL_CONTRACT.md), [`CP05_VFX_COMPONENT_CONTRACT.md`](CP05_VFX_COMPONENT_CONTRACT.md), [`CP05_BOSS_PHASE_CONTRACT.md`](CP05_BOSS_PHASE_CONTRACT.md), [`CP05_UNIFIED_EXPORT_CONTRACT.md`](CP05_UNIFIED_EXPORT_CONTRACT.md), [`EXPORT_SCHEMA.md`](EXPORT_SCHEMA.md), and [`APL_IMPORT_CONTRACT.md`](APL_IMPORT_CONTRACT.md).
+### `character-pixel factory verify-runtime`
+- `factory verify-runtime <runtime_zip_or_dir> [--max-opaque-key-ratio 0.02] [--json]`
+  - Standalone offline runtime-only playback verifier (zero authoring project access). Checks `raw_jpeg_count`, `opaque_key_ratio_max`, skills, VFX clips, boss phases, and composites; exits `0` when `production_ok: true`, `1` otherwise with exact `blocker_codes`.
+
+See [`CP05_WORKER_EXECUTION_CONTRACT.md`](CP05_WORKER_EXECUTION_CONTRACT.md), [`CP05_SKILL_CONTRACT.md`](CP05_SKILL_CONTRACT.md), [`CP05_VFX_COMPONENT_CONTRACT.md`](CP05_VFX_COMPONENT_CONTRACT.md), [`CP05_BOSS_PHASE_CONTRACT.md`](CP05_BOSS_PHASE_CONTRACT.md), [`CP05_UNIFIED_EXPORT_CONTRACT.md`](CP05_UNIFIED_EXPORT_CONTRACT.md), [`EXPORT_SCHEMA.md`](EXPORT_SCHEMA.md), [`BLOCKER_CODE_REGISTRY.md`](BLOCKER_CODE_REGISTRY.md), and [`APL_IMPORT_CONTRACT.md`](APL_IMPORT_CONTRACT.md).

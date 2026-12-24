@@ -1696,9 +1696,29 @@
               fps: Number($("vfxFps").value || 12),
             },
           });
+          $("vfxOutput").classList.remove("output-error");
           $("vfxOutput").textContent = JSON.stringify(res, null, 2);
           renderVfxView();
-        } catch (err) { $("vfxOutput").textContent = `ERROR: ${err.message}`; }
+        } catch (err) {
+          $("vfxOutput").classList.add("output-error");
+          $("vfxOutput").textContent = err.data ? `ERROR (${err.status}):\n${JSON.stringify(err.data, null, 2)}` : `ERROR: ${err.message}`;
+        }
+      });
+    }
+    if ($("vfxNormalizeBtn")) {
+      $("vfxNormalizeBtn").addEventListener("click", async () => {
+        if (!state.activeProjectId) return;
+        const effectId = $("vfxId") ? $("vfxId").value.trim() : "";
+        try {
+          const payload = effectId ? { effect_id: effectId } : {};
+          const res = await apiPost(`/api/projects/${encodeURIComponent(state.activeProjectId)}/vfx/normalize`, payload);
+          $("vfxOutput").classList.remove("output-error");
+          $("vfxOutput").textContent = JSON.stringify(res, null, 2);
+          renderVfxView();
+        } catch (err) {
+          $("vfxOutput").classList.add("output-error");
+          $("vfxOutput").textContent = err.data ? `ERROR (${err.status}):\n${JSON.stringify(err.data, null, 2)}` : `ERROR: ${err.message}`;
+        }
       });
     }
     document.querySelectorAll("[data-vfx-mode]").forEach((btn) => {
@@ -1744,6 +1764,22 @@
         } catch (err) { $("phasesOutput").textContent = `ERROR: ${err.message}`; }
       });
     });
+    if ($("phNormalizeBtn")) {
+      $("phNormalizeBtn").addEventListener("click", async () => {
+        if (!state.activeProjectId) return;
+        const phaseId = $("phId") ? $("phId").value.trim() : "";
+        try {
+          const payload = phaseId ? { phase_id: phaseId } : {};
+          const res = await apiPost(`/api/projects/${encodeURIComponent(state.activeProjectId)}/phases/normalize`, payload);
+          $("phasesOutput").classList.remove("output-error");
+          $("phasesOutput").textContent = JSON.stringify(res, null, 2);
+          renderPhasesView();
+        } catch (err) {
+          $("phasesOutput").classList.add("output-error");
+          $("phasesOutput").textContent = err.data ? `ERROR (${err.status}):\n${JSON.stringify(err.data, null, 2)}` : `ERROR: ${err.message}`;
+        }
+      });
+    }
     if ($("phPlayTransBtn")) {
       $("phPlayTransBtn").addEventListener("click", () => {
         const anim = $("phTransAnim").value.trim() || "awaken";
@@ -1784,6 +1820,24 @@
             allow_overwrite: true,
             mode,
           });
+          $("expOutput").classList.remove("output-error");
+          $("expOutput").textContent = JSON.stringify(res, null, 2);
+        } catch (err) {
+          $("expOutput").classList.add("output-error");
+          $("expOutput").textContent = err.data
+            ? `ERROR (${err.status}):\n${JSON.stringify(err.data, null, 2)}`
+            : `ERROR: ${err.message}`;
+        }
+      });
+    }
+    if ($("expVerifyRuntimeBtn")) {
+      $("expVerifyRuntimeBtn").addEventListener("click", async () => {
+        if (!state.activeProjectId) {
+          $("expOutput").textContent = "Select a project first to verify its runtime package playback.";
+          return;
+        }
+        try {
+          const res = await apiPost(`/api/projects/${encodeURIComponent(state.activeProjectId)}/export/verify-runtime`, {});
           $("expOutput").classList.remove("output-error");
           $("expOutput").textContent = JSON.stringify(res, null, 2);
         } catch (err) {

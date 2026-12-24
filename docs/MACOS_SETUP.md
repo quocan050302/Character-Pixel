@@ -67,17 +67,20 @@ See [`FACTORY_WORKFLOW.md`](FACTORY_WORKFLOW.md) and [`BATCH_RESUME.md`](BATCH_R
 
 See [`CP04_AUTOMATION_CONTRACT.md`](CP04_AUTOMATION_CONTRACT.md) and [`PROJECT_PORTABILITY.md`](PROJECT_PORTABILITY.md).
 
-## CP-05 Unified Skill, VFX, Boss Phase & Export Verification (macOS bash)
+## CP-05 / CP-05.2 Unified Skill, VFX, Boss Phase & Export Verification (macOS bash)
 
 ```bash
 .venv/bin/python -m character_pixel factory skill propose ci_smoke_hero --projects-root outputs/factory_smoke/projects --tier boss --role boss --element shadow --weapon greatsword --overwrite --json
 .venv/bin/python -m character_pixel factory skill validate ci_smoke_hero --projects-root outputs/factory_smoke/projects --json
+.venv/bin/python -m character_pixel factory vfx normalize ci_smoke_hero --projects-root outputs/factory_smoke/projects --json
 .venv/bin/python -m character_pixel factory vfx validate ci_smoke_hero --projects-root outputs/factory_smoke/projects --json
+.venv/bin/python -m character_pixel factory phase normalize ci_smoke_hero --projects-root outputs/factory_smoke/projects --json
 .venv/bin/python -m character_pixel factory phase validate ci_smoke_hero --projects-root outputs/factory_smoke/projects --json
 .venv/bin/python -m character_pixel factory export-unified ci_smoke_hero --projects-root outputs/factory_smoke/projects -o outputs/factory_smoke/unified --mode preview --allow-overwrite --json
 .venv/bin/python -m character_pixel factory export-runtime ci_smoke_hero --projects-root outputs/factory_smoke/projects -o outputs/factory_smoke/runtime --mode preview --allow-overwrite --json
+.venv/bin/python -m character_pixel factory verify-runtime outputs/factory_smoke/runtime --json
 # Strict production mode fails closed (non-zero exit) on incomplete fixtures:
 # .venv/bin/python -m character_pixel factory export-unified ci_smoke_hero --projects-root outputs/factory_smoke/projects -o outputs/factory_smoke/unified_prod --mode production --json
 ```
 
-See [`CP05_WORKER_EXECUTION_CONTRACT.md`](CP05_WORKER_EXECUTION_CONTRACT.md), [`CP05_UNIFIED_EXPORT_CONTRACT.md`](CP05_UNIFIED_EXPORT_CONTRACT.md), and [`EXPORT_SCHEMA.md`](EXPORT_SCHEMA.md).
+See [`CP05_WORKER_EXECUTION_CONTRACT.md`](CP05_WORKER_EXECUTION_CONTRACT.md), [`CP05_UNIFIED_EXPORT_CONTRACT.md`](CP05_UNIFIED_EXPORT_CONTRACT.md), [`EXPORT_SCHEMA.md`](EXPORT_SCHEMA.md), and [`BLOCKER_CODE_REGISTRY.md`](BLOCKER_CODE_REGISTRY.md).

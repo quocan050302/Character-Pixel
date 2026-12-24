@@ -207,6 +207,40 @@ def _parse_export_mode(raw: Any) -> str:
     return mode
 
 
+FORBIDDEN_ERROR_CODES = frozenset(
+    {
+        "UNMANAGED_OUTPUT_DIR",
+        "PROTECTED_DESCENDANT_DIR",
+        "UNSAFE_OUTPUT_DIR",
+        "SYMLINK_REJECTED",
+        "RESERVED_NAME",
+        "INVALID_PATH",
+    }
+)
+FORBIDDEN_CODE_TOKENS = (
+    "TRAVERSAL",
+    "PATH_ESCAPE",
+    "SYMLINK",
+    "ADS",
+    "RESERVED",
+    "SECURITY",
+    "INVALID_PATH",
+    "UNSAFE_OUTPUT",
+    "UNMANAGED_OUTPUT",
+    "PROTECTED_DESCENDANT",
+)
+
+
+def _factory_error_http_status(code: str) -> HTTPStatus:
+    """Map factory error codes consistently across all UI POST routes (CP-05.2)."""
+    upper = str(code or "").strip().upper()
+    if upper == "OVERWRITE_REFUSED":
+        return HTTPStatus.CONFLICT
+    if upper in FORBIDDEN_ERROR_CODES or any(tok in upper for tok in FORBIDDEN_CODE_TOKENS):
+        return HTTPStatus.FORBIDDEN
+    return HTTPStatus.BAD_REQUEST
+
+
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -3156,11 +3190,16 @@ class PreviewState:
             return payload
         return {"ok": True, "character_id": safe_cid, "mode": mode, "result": str(res), "source": source}
 
+    def _safe_export_dir(self, kind: str, safe_cid: str) -> Path:
+        """Return a default export directory guaranteed OUTSIDE projects_root (CP-05.2)."""
+        base_root = self.projects_root.resolve().parent
+        return (base_root / "outputs" / "exports" / kind / safe_cid).resolve()
+
     def export_unified(self, cid: str, body: dict[str, Any]) -> dict[str, Any]:
         safe_cid, pdir = self._project_root_check(cid)
         allow_overwrite = bool(body.get("allow_overwrite", body.get("overwrite", False)))
         mode = _parse_export_mode(body.get("mode", "preview"))
-        out_dir = (self.projects_root / safe_cid / "builds" / "unified_latest").resolve()
+        out_dir = self._safe_export_dir("unified", safe_cid)
 
         try:
             from character_pixel.factory import unified_export as uexp_mod  # type: ignore[attr-defined]
@@ -3234,7 +3273,7 @@ class PreviewState:
                 "mode": "preview",
                 "production_ok": False,
                 "blocker_codes": blockers,
-                "out_dir": _to_rel_posix(out_dir, self.projects_root),
+                "out_dir": _to_rel_posix(out_dir, self.projects_root.resolve().parent),
                 "manifest": manifest,
                 "source": "ui_fallback",
             }
@@ -3243,7 +3282,7 @@ class PreviewState:
         safe_cid, pdir = self._project_root_check(cid)
         allow_overwrite = bool(body.get("allow_overwrite", body.get("overwrite", False)))
         mode = _parse_export_mode(body.get("mode", "preview"))
-        out_dir = (self.projects_root / safe_cid / "builds" / "runtime_latest").resolve()
+        out_dir = self._safe_export_dir("runtime", safe_cid)
 
         try:
             exp_fn = None
@@ -3319,10 +3358,216 @@ class PreviewState:
                 "mode": "preview",
                 "production_ok": False,
                 "blocker_codes": blockers,
-                "out_dir": _to_rel_posix(out_dir, self.projects_root),
+                "out_dir": _to_rel_posix(out_dir, self.projects_root.resolve().parent),
                 "manifest": manifest,
                 "source": "ui_fallback",
             }
+
+    # ---- CP-05.2: VFX/Phase normalization & runtime-only playback verification ----
+
+    def normalize_vfx(self, cid: str, body: dict[str, Any]) -> dict[str, Any]:
+        safe_cid, pdir = self._project_root_check(cid)
+        effect_id_raw = body.get("effect_id")
+        effect_ids: list[str] = []
+        if effect_id_raw is not None and str(effect_id_raw).strip():
+            effect_ids = [_validate_safe_id(str(effect_id_raw), "effect_id")]
+
+        kwargs: dict[str, Any] = {}
+        if body.get("grid") is not None:
+            kwargs["grid"] = body["grid"]
+        if body.get("boxes") is not None:
+            kwargs["boxes"] = body["boxes"]
+        if body.get("key_color") is not None and str(body.get("key_color")).strip():
+            kc = str(body["key_color"]).strip()
+            if not HEX_COLOR_RE.match(kc):
+                raise ValueError("key_color must be #RRGGBB hex.")
+            kwargs["key_color"] = kc
+        if body.get("tolerance") is not None:
+            kwargs["tolerance"] = int(body["tolerance"])
+        if body.get("chroma_margin") is not None:
+            kwargs["chroma_margin"] = int(body["chroma_margin"])
+        if body.get("allow_empty_frames") is not None:
+            kwargs["allow_empty_frames"] = bool(body["allow_empty_frames"])
+        if body.get("check_key_conflict") is not None:
+            kwargs["check_key_conflict"] = bool(body["check_key_conflict"])
+
+        try:
+            from character_pixel import factory as factory_mod  # type: ignore[attr-defined]
+
+            norm_fn = getattr(factory_mod, "normalize_component_sheet", None)
+            if callable(norm_fn):
+                if not effect_ids:
+                    reg = self.get_vfx_components(safe_cid)
+                    effect_ids = [
+                        str(c.get("effect_id"))
+                        for c in (reg.get("components") or [])
+                        if isinstance(c, dict) and c.get("effect_id")
+                    ]
+                results: list[dict[str, Any]] = []
+                with self._lock:
+                    for eid in effect_ids:
+                        res = norm_fn(self.projects_root, safe_cid, eid, **kwargs)
+                        results.append(res if isinstance(res, dict) else {"ok": True, "effect_id": eid, "result": res})
+                all_ok = all(bool(r.get("ok", True)) for r in results)
+                return {
+                    "ok": all_ok,
+                    "character_id": safe_cid,
+                    "normalized_count": len(results),
+                    "results": results,
+                    "source": "factory.normalize_component_sheet",
+                }
+        except ImportError:
+            pass
+
+        return {
+            "ok": False,
+            "character_id": safe_cid,
+            "normalized_count": 0,
+            "results": [],
+            "blocker_codes": ["VFX_NOT_NORMALIZED"],
+            "error": "factory.normalize_component_sheet is not available (fallback mode).",
+            "source": "ui_fallback",
+        }
+
+    def normalize_phases(self, cid: str, body: dict[str, Any]) -> dict[str, Any]:
+        safe_cid, pdir = self._project_root_check(cid)
+        phase_id_raw = body.get("phase_id")
+        phase_ids: list[str] = []
+        if phase_id_raw is not None and str(phase_id_raw).strip():
+            phase_ids = [_validate_safe_id(str(phase_id_raw), "phase_id")]
+
+        kwargs: dict[str, Any] = {}
+        if body.get("sheet_kind") is not None and str(body.get("sheet_kind")).strip():
+            kwargs["sheet_kind"] = str(body["sheet_kind"]).strip()
+        if body.get("source_path") is not None and str(body.get("source_path")).strip():
+            allowed_src_roots = [pdir, self.projects_root, self.project_root / "outputs"]
+            src_resolved = _resolve_confined(
+                str(body["source_path"]).strip(),
+                allowed_src_roots,
+                allowed_extensions=frozenset({".png", ".jpg", ".jpeg", ".webp"}),
+            )
+            kwargs["source_path"] = src_resolved
+        if body.get("grid") is not None:
+            kwargs["grid"] = body["grid"]
+        if body.get("key_color") is not None and str(body.get("key_color")).strip():
+            kc = str(body["key_color"]).strip()
+            if not HEX_COLOR_RE.match(kc):
+                raise ValueError("key_color must be #RRGGBB hex.")
+            kwargs["key_color"] = kc
+        if body.get("fps") is not None:
+            kwargs["fps"] = float(body["fps"])
+
+        try:
+            from character_pixel import factory as factory_mod  # type: ignore[attr-defined]
+
+            norm_fn = getattr(factory_mod, "normalize_phase_sheet", None)
+            if callable(norm_fn):
+                if not phase_ids:
+                    pdoc = self.get_phases(safe_cid)
+                    phase_ids = [
+                        str(p.get("phase_id"))
+                        for p in (pdoc.get("phases") or [])
+                        if isinstance(p, dict) and p.get("phase_id")
+                    ]
+                results: list[dict[str, Any]] = []
+                with self._lock:
+                    for pid in phase_ids:
+                        res = norm_fn(self.projects_root, safe_cid, pid, **kwargs)
+                        results.append(res if isinstance(res, dict) else {"ok": True, "phase_id": pid, "result": res})
+                all_ok = all(bool(r.get("ok", True)) for r in results)
+                return {
+                    "ok": all_ok,
+                    "character_id": safe_cid,
+                    "normalized_count": len(results),
+                    "results": results,
+                    "source": "factory.normalize_phase_sheet",
+                }
+        except ImportError:
+            pass
+
+        return {
+            "ok": False,
+            "character_id": safe_cid,
+            "normalized_count": 0,
+            "results": [],
+            "blocker_codes": ["PHASE_CLIPS_INCOMPLETE"],
+            "error": "factory.normalize_phase_sheet is not available (fallback mode).",
+            "source": "ui_fallback",
+        }
+
+    def verify_runtime(self, cid: str, body: dict[str, Any]) -> dict[str, Any]:
+        safe_cid, pdir = self._project_root_check(cid)
+        raw_target = body.get("runtime_path") or body.get("path")
+        if raw_target is not None and str(raw_target).strip():
+            raw_str = str(raw_target).strip()
+            allowed_rt_roots = [self.projects_root.resolve().parent / "outputs", self.projects_root, self.project_root / "outputs"]
+            decoded = urllib.parse.unquote(raw_str)
+            if not decoded or "\x00" in decoded or "\\" in decoded or re.match(r"^[A-Za-z]:", decoded):
+                raise PathSecurityError("Invalid runtime path syntax.")
+            clean_rel = _validate_raw_rel_path(decoded)
+            if not clean_rel:
+                raise PathSecurityError("Empty runtime path.")
+            target_path: Path | None = None
+            for root in allowed_rt_roots:
+                root_res = root.resolve()
+                cand = (root_res / clean_rel).resolve()
+                if not _is_within(cand, root_res):
+                    raise PathSecurityError("Runtime path escapes allowed directories.")
+                if cand.is_dir() or (cand.is_file() and cand.suffix.lower() == ".zip"):
+                    target_path = cand
+                    break
+            if target_path is None:
+                raise FileNotFoundError(f"Runtime package not found: {clean_rel}")
+        else:
+            target_path = self._safe_export_dir("runtime", safe_cid)
+            if not target_path.exists():
+                raise FileNotFoundError(f"Runtime package not found for '{safe_cid}' (export runtime first).")
+
+        max_ratio = float(body.get("max_opaque_key_ratio", 0.02))
+        if not (0.0 <= max_ratio <= 1.0):
+            raise ValueError("max_opaque_key_ratio must be within [0.0, 1.0].")
+
+        try:
+            from character_pixel import factory as factory_mod  # type: ignore[attr-defined]
+
+            verify_fn = getattr(factory_mod, "verify_runtime_only_playback", None)
+            if callable(verify_fn):
+                res = verify_fn(target_path, max_opaque_key_ratio=max_ratio)
+                if isinstance(res, dict):
+                    blocker_codes = list(res.get("blocker_codes") or res.get("blockers") or [])
+                    prod_ok = res.get("production_ok")
+                    is_ok = bool(res.get("ok", True))
+                    if not is_ok or prod_ok is False:
+                        err_payload: dict[str, Any] = {
+                            **res,
+                            "ok": False,
+                            "production_ok": False,
+                            "character_id": res.get("character_id", safe_cid),
+                            "blocker_codes": blocker_codes or ["RUNTIME_PLAYBACK_FAILED"],
+                            "source": "factory.verify_runtime_only_playback",
+                            "error": str(res.get("error") or "Runtime-only playback verification failed."),
+                        }
+                        raise ProductionValidationError(err_payload["error"], payload=err_payload)
+                    return {
+                        "ok": True,
+                        "production_ok": bool(prod_ok) if prod_ok is not None else True,
+                        "character_id": res.get("character_id", safe_cid),
+                        "source": "factory.verify_runtime_only_playback",
+                        **res,
+                    }
+                return {"ok": True, "production_ok": True, "character_id": safe_cid, "result": str(res), "source": "factory.verify_runtime_only_playback"}
+        except ImportError:
+            pass
+
+        err_payload = {
+            "ok": False,
+            "production_ok": False,
+            "character_id": safe_cid,
+            "blocker_codes": ["FALLBACK_EXPORTER_NOT_PRODUCTION_VERIFIED"],
+            "source": "ui_fallback",
+            "error": "factory.verify_runtime_only_playback is not available (fallback mode).",
+        }
+        raise ProductionValidationError(err_payload["error"], payload=err_payload)
 
 
 def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
@@ -3354,6 +3599,18 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
         def _send_json(self, status: int, payload: dict[str, Any]) -> None:
             raw = (json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
             self._send_bytes(status, raw, "application/json; charset=utf-8")
+
+        def _send_coded_error(self, exc: Exception) -> bool:
+            code = str(getattr(exc, "code", "") or "").strip().upper()
+            if not code:
+                return False
+            status = _factory_error_http_status(code)
+            payload: dict[str, Any] = {"error": str(exc), "code": code}
+            blockers = getattr(exc, "blocker_codes", None) or getattr(exc, "blockers", None)
+            if blockers is not None:
+                payload["blocker_codes"] = list(blockers)
+            self._send_json(status, payload)
+            return True
 
         def _validate_write_origin(self) -> tuple[bool, str]:
             host_hdr = self.headers.get("Host", "")
@@ -3619,26 +3876,12 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
                     return
                 except (UploadValidationError, ValueError) as exc:
-                    code = str(getattr(exc, "code", "") or "").upper()
-                    if code == "OVERWRITE_REFUSED":
-                        self._send_json(HTTPStatus.CONFLICT, {"error": str(exc), "code": code})
-                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY", "INVALID_PATH", "UNSAFE_OUTPUT")):
-                        self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc), "code": code})
-                    elif code:
-                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "code": code})
-                    else:
+                    if not self._send_coded_error(exc):
                         self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
                 except Exception as exc:
-                    code = str(getattr(exc, "code", "") or "").upper()
-                    if not code:
+                    if not self._send_coded_error(exc):
                         raise
-                    if code == "OVERWRITE_REFUSED":
-                        self._send_json(HTTPStatus.CONFLICT, {"error": str(exc), "code": code})
-                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY", "INVALID_PATH", "UNSAFE_OUTPUT")):
-                        self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc), "code": code})
-                    else:
-                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "code": code})
                     return
                 self._send_json(HTTPStatus.CREATED, detail)
                 return
@@ -3683,26 +3926,12 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
                     return
                 except ValueError as exc:
-                    code = str(getattr(exc, "code", "") or "").upper()
-                    if code == "OVERWRITE_REFUSED":
-                        self._send_json(HTTPStatus.CONFLICT, {"error": str(exc), "code": code})
-                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY", "INVALID_PATH", "UNSAFE_OUTPUT")):
-                        self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc), "code": code})
-                    elif code:
-                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "code": code})
-                    else:
+                    if not self._send_coded_error(exc):
                         self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
                 except Exception as exc:
-                    code = str(getattr(exc, "code", "") or "").upper()
-                    if not code:
+                    if not self._send_coded_error(exc):
                         raise
-                    if code == "OVERWRITE_REFUSED":
-                        self._send_json(HTTPStatus.CONFLICT, {"error": str(exc), "code": code})
-                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY", "INVALID_PATH", "UNSAFE_OUTPUT")):
-                        self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc), "code": code})
-                    else:
-                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "code": code})
                     return
                 self._send_json(HTTPStatus.OK, res)
                 return
@@ -3742,14 +3971,27 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
                     if sub == "vfx":
                         self._send_json(HTTPStatus.OK, state.mutate_vfx_component(cid, body))
                         return
+                    if sub == "vfx/normalize":
+                        res = state.normalize_vfx(cid, body)
+                        status = HTTPStatus.OK if res.get("ok", True) else HTTPStatus.UNPROCESSABLE_ENTITY
+                        self._send_json(status, res)
+                        return
                     if sub == "phases":
                         self._send_json(HTTPStatus.OK, state.mutate_phase(cid, body))
+                        return
+                    if sub == "phases/normalize":
+                        res = state.normalize_phases(cid, body)
+                        status = HTTPStatus.OK if res.get("ok", True) else HTTPStatus.UNPROCESSABLE_ENTITY
+                        self._send_json(status, res)
                         return
                     if sub == "export/unified":
                         self._send_json(HTTPStatus.OK, state.export_unified(cid, body))
                         return
                     if sub == "export/runtime":
                         self._send_json(HTTPStatus.OK, state.export_runtime(cid, body))
+                        return
+                    if sub == "export/verify-runtime":
+                        self._send_json(HTTPStatus.OK, state.verify_runtime(cid, body))
                         return
                 except ProductionValidationError as exc:
                     self._send_json(HTTPStatus.UNPROCESSABLE_ENTITY, exc.payload)
@@ -3764,26 +4006,12 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
                     return
                 except (UploadValidationError, ValueError) as exc:
-                    code = str(getattr(exc, "code", "") or "").upper()
-                    if code == "OVERWRITE_REFUSED":
-                        self._send_json(HTTPStatus.CONFLICT, {"error": str(exc), "code": code})
-                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY", "INVALID_PATH", "UNSAFE_OUTPUT")):
-                        self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc), "code": code})
-                    elif code:
-                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "code": code})
-                    else:
+                    if not self._send_coded_error(exc):
                         self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
                 except Exception as exc:
-                    code = str(getattr(exc, "code", "") or "").upper()
-                    if not code:
+                    if not self._send_coded_error(exc):
                         raise
-                    if code == "OVERWRITE_REFUSED":
-                        self._send_json(HTTPStatus.CONFLICT, {"error": str(exc), "code": code})
-                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY", "INVALID_PATH", "UNSAFE_OUTPUT")):
-                        self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc), "code": code})
-                    else:
-                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "code": code})
                     return
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Route not found."})
