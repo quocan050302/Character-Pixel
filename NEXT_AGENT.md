@@ -3,25 +3,27 @@
 ## Current Status
 
 - Branch: `master`
-- Baseline commit (CP-05.2.2 audited): `c1c6734ba71bcf5e675604f2bc81b7fd0a3cb395` (tested code parent `1c70d3aee821d4edb1b61dad4054d48143d60d44`)
-- Tested payload commit (CP-05.2.2-HF1 runtime contract integrity, strict schema/version allowlist, single authoritative `runtime_manifest.executable_timings`/`body_transforms`, phase-scoped Boss mirrors, independent serialized JSON+PNG consumer `runtime_consumer.py` with 0 factory imports, atomic staging reopen-verify, HTTP 422 parity, permanent N01..N07 + Red-Team regressions, 5-job Cross-OS CI): `e2cb038e2e6c78fe7b29529214287371a709d7d0`
-- Milestone: `CP05_2_2_HF1_RUNTIME_CONTRACT_INTEGRITY`
-- Contract versions: `schema_version="1.0.0"`, `playback_contract_version="1.1.0"`, `timebase_unit="rational_ms"`
-- Test status on payload commit `e2cb038e2e6c78fe7b29529214287371a709d7d0`: **263 passed, 0 failed, 0 skipped** (local macOS Python 3.13 + all 4 CI jobs: Win 3.11, Win 3.12, macOS 3.11, macOS 3.12)
-- Cross-OS CI Run: **5/5 PASS** (`https://github.com/quocan050302/Character-Pixel/actions/runs/51589738493`, attempt 3, `CROSS_OS_PASS jobs=4 warnings=0`, comparator artifact `17770918688`)
-- Red-Team Adversarial Verification: **18/18** (`POS`, `N01..N07`, `A01..A04c`) — **0 false passes, 0 false negatives** across Factory Verifier + Independent Consumer (dir + ZIP + CLI + HTTP 422).
-- Real Private Windows Archives Status: The 4 private Windows CP-05.2.2 authoring projects (`shrine_guard`, `gate_warden`, `obsidian_regent`, `lantern_archer`) were gitignored on Windows and are **not present** in this public repo or on the macOS host where HF1 ran. Consequently `ACTUAL_RUNTIME_PASS=0/4`, `INDEPENDENT_CONSUMER_PASS=0/4`, `ACTUAL_PORTABLE_ROUNDTRIP_PASS=0/4`, `PRIVATE_PROJECT_REMOTE_SYNC_VALIDATED=false`, `FACTORY_TECHNICAL_CLOSED=false`, `FINAL_STATUS=PARTIAL_READY_WITH_BLOCKERS`. No fake/empty ZIPs were created; 46/46 tracked repo PNGs remain untouched (`git diff --stat assets/` empty, 0 AI calls).
-- Gates: `PRODUCTION_GAME_INTEGRATION_APPROVED=false`, `GAME_INTEGRATION_READY=false`, `GAME_INTEGRATION_APPROVED=false`, `OWNER_VISUAL_ACCEPTANCE=false` (`PENDING`), `OWNER_ACCEPTED=false`, `LIVE_UNATTENDED_CROSS_OS_AI_VALIDATED=false`, `WINDOWS_STUDIO_NOT_RUN`.
+- Baseline commit (CP-05.2.2 audited): `c1c6734ba71bcf5e675604f2bc81b7fd0a3cb395` (prior HF1 `v1.1.0` commit `e2cb038e2e6c78fe7b29529214287371a709d7d0`)
+- Tested payload commit (CP-05.2.2-HF1-REAL-ART-FINAL: `playback_contract_version="1.2.0"` explicit `median_center_x`/`median_foot_y` calibration landmarks fixing asymmetric Boss pivot divergence, legacy `1.1.0` rejected, `scripts/hf1_reexport_and_verify.py` safe ZIP+dir baseline RGBA check & true restored re-export roundtrip): `8d37d0c150047b7133d58455371b7bbe2b592956`
+- Milestone: `CP05_2_2_HF1_REAL_ART_FINAL_PIVOT_V120`
+- Contract versions: `schema_version="1.0.0"`, `playback_contract_version="1.2.0"`, `timebase_unit="rational_ms"`
+- Test status on payload commit `8d37d0c150047b7133d58455371b7bbe2b592956`: **265 passed, 0 failed, 0 skipped** (local macOS Python 3.13, `1m47s`), `UI_SMOKE_PASS` (10 views), `7/7` N01..N07 rejected.
+- Cross-OS CI Run `51599936938` (`attempt=3`, `https://github.com/quocan050302/Character-Pixel/actions/runs/51599936938`): **3/4 matrix PASS** (`windows-latest / Python 3.11`, `windows-latest / Python 3.12`, `macos-latest / Python 3.12`); `macos-latest / Python 3.11` queued (cancelled unacquired on attempts 1 & 2 due to GitHub hosted macOS arm64 runner capacity); `Compare` pending (`CROSS_OS_CI_PASS=false`, stopped waiting per owner request).
+- Real Private Windows Archives Status: 4 private Windows projects (`shrine_guard`, `gate_warden`, `obsidian_regent`, `lantern_archer`) are **not present** on this macOS host (`ACTUAL_RUNTIME_PASS=0/4`, `ACTUAL_CONSUMER_PASS=0/4`, `ACTUAL_PORTABLE_REEXPORT_PASS=0/4`, `ART_ATLAS_HASH_MATCH=0/67`, `BOSS_REAL_CONSUMER_PASS=false`, `PRIVATE_PROJECT_REMOTE_SYNC_VALIDATED=false`, `FACTORY_TECHNICAL_CLOSED=false`, `FINAL_STATUS=PARTIAL_READY_WITH_BLOCKERS`). `46/46` tracked repo PNGs unchanged (`git diff --stat assets/` empty, 0 AI calls).
+- Gates: `PIVOT_CONTRACT_CORRECTED=true`, `PRODUCTION_GAME_INTEGRATION_APPROVED=false`, `GAME_INTEGRATION_READY=false`, `GAME_INTEGRATION_APPROVED=false`, `OWNER_VISUAL_ACCEPTANCE=false` (`PENDING`), `OWNER_ACCEPTED=false`, `LIVE_UNATTENDED_CROSS_OS_AI_VALIDATED=false`, `WINDOWS_STUDIO_NOT_RUN`.
 - Recommended next action on the Windows machine holding the 4 private projects:
   ```powershell
-  git pull origin master
-  .\.venv\Scripts\python.exe scripts/hf1_reexport_and_verify.py --projects-root projects --out-dir outputs/CHARACTER-PIXEL-05.2.2-HF1 --baseline-dir outputs/CHARACTER-PIXEL-05.2.2/runtime
+  git pull --ff-only origin master
+  .\.venv\Scripts\python.exe scripts/hf1_reexport_and_verify.py `
+    --projects-root projects `
+    --out-dir outputs/CHARACTER-PIXEL-05.2.2-HF1-REAL-ART-FINAL `
+    --baseline-dir outputs/CHARACTER-PIXEL-05.2.2/runtime
   ```
 - Independent consumer CLI (JSON+PNG only, 0 factory imports):
   ```bash
   .venv/bin/python -m character_pixel.integrations.apl.runtime_consumer outputs/<id>_runtime.zip --json
   ```
-- Proposed next task after owner re-exports the 4 private archives and completes visual review (NOT started in HF1): `APL-CHARACTER-01 — CHARACTER-PIXEL RUNTIME ADAPTER & GAME INTEGRATION` (see `docs/APL_IMPORT_CONTRACT.md` & `docs/CONTRACT_VERSION_POLICY.md`).
+- Proposed next task after owner runs Windows 4/4 re-export + CI 5/5 + visual review (NOT started here): `APL-CHARACTER-01 — CHARACTER-PIXEL RUNTIME ADAPTER & GAME INTEGRATION` (see `docs/APL_IMPORT_CONTRACT.md` & `docs/CONTRACT_VERSION_POLICY.md`).
 - New CP-03 capabilities:
   - Standalone Character Generation Factory (`src/character_pixel/factory/*`): `init`, `status`, `plan`, `generate`, `import-result`, `review`, `repair`, `build`, `export`, `batch`, `resume`, `migrate`, `rollback`
   - Honest two-mode provider contract (`agent_assisted` `WAITING_FOR_AGENT` vs `offline_manual`, `is_available()=False` in standalone Python)
