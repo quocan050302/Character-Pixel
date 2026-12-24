@@ -5,36 +5,57 @@ external Roblox game project workspace (e.g., Anime-Pixel-Legend / APL).
 
 > **Zero game repo writes (Governance Rule #4):** Character-Pixel NEVER copies private APL source
 > code, UI-lock screenshots, secrets, or local home paths into this repository. All dry-run and
-> staging operations stay inside `outputs/` unless an explicit target sandbox directory is passed.
+> staging operations stay inside `outputs/` unless an explicit sandbox directory containing
+> `.character_pixel_sandbox.json` (`{"sandbox": true}`) is passed.
 
-## Lifecycle Flow
+## Contract Summary (Aligned with R0 Baseline)
 
-1. **Plan (dry-run):** Inspect an exported Roblox bundle (`outputs/<name>/roblox/`) and produce a
-   deterministic JSON staging plan listing target asset paths, frame counts, and SHA-256 digests.
-2. **Verify:** Validate manifest schema, atlas page dimensions, decoded RGBA pixel integrity, and
-   state-name compatibility against the selected profile (see [`PROFILE_MATRIX.md`](PROFILE_MATRIX.md)).
-3. **Sandbox Apply:** Copy staged outputs into an isolated sandbox directory (never directly into a
-   production game repository) and write a rollback receipt.
-4. **Rollback:** Restore the sandbox directory to its pre-apply state using the rollback receipt.
+- **Legacy 9-state order (63 frames total):** `idle` (6f@8, loop), `run` (6f@10, loop),
+  `attack` (6f@12), `cast` (8f@12), `ultimate` (10f@12), `hit` (3f@12), `defeat` (6f@10),
+  `victory` (6f@8, loop), `awaken` (12f@8).
+- **Stem & layout rules:** `id == stem`, files under `assets/original/sprites/`, unique stems
+  across all `.png`/`.wav` assets, actor anchor `(0, 0)`, `ResampleMode.Pixelated`.
+- **Packer safety guard:** `assets/original/key/` side-effect mutations are detected and rolled
+  back automatically during sandbox apply.
 
-## Public-Safe CLI Contract
+## CLI Reference (`character-pixel apl`)
 
-Exact subcommand flags are synchronized with `character_pixel.cli` and the bridge module. Typical
-offline dry-run verification against the synthetic demo bundle:
-
-```powershell
-# Windows PowerShell
-.\.venv\Scripts\python.exe -m character_pixel demo --output-dir outputs/smoke
-.\.venv\Scripts\python.exe -m character_pixel validate outputs/smoke/manifest.json
-.\.venv\Scripts\python.exe -m character_pixel export outputs/smoke/manifest.json --target roblox --output-dir outputs/smoke/roblox
-```
-
-```bash
-# macOS / Linux
-.venv/bin/python -m character_pixel demo --output-dir outputs/smoke
-.venv/bin/python -m character_pixel validate outputs/smoke/manifest.json
-.venv/bin/python -m character_pixel export outputs/smoke/manifest.json --target roblox --output-dir outputs/smoke/roblox
-```
+1. **Inspect (read-only):**
+   ```bash
+   character-pixel apl inspect --game-root <APL_COPY> [--ref <sha>] [--json]
+   ```
+2. **Plan (read-only on target; deterministic staging):**
+   ```bash
+   character-pixel apl plan \
+     --bundle <manifest.json> \
+     --game-root <APL_COPY> \
+     --profile <apl_legacy_9state|apl_a85_candidate|authoring_highres> \
+     --mapping <mapping.json> \
+     --output-dir <dir> \
+     [--ref <sha>] [--allow-overwrite] [--allow-delete] [--allow-aliases] [--production-ready] [--json]
+   ```
+   Produces deterministic `plan.json`, additive `patches/rects_patch.luau` and
+   `patches/catalog_patch.json`, and staged `<stem>.json` + `<stem>[_N].png` files.
+3. **Verify (read-only):**
+   ```bash
+   character-pixel apl verify --plan <plan.json> --game-root <APL_COPY> [--json]
+   ```
+   Checks plan digest, staged file hashes, target SHA, prerequisites, and preimages.
+4. **Sandbox Apply (idempotent, auto-rollback on failure):**
+   ```bash
+   character-pixel apl apply \
+     --plan <plan.json> \
+     --sandbox-root <APL_COPY> \
+     --confirm-sandbox \
+     [--run-packer] [--receipt-dir <dir>] [--json]
+   ```
+   Requires `.character_pixel_sandbox.json` with `{"sandbox": true}` and refuses live/self repos.
+   Backups are stored outside the sandbox.
+5. **Rollback (idempotent):**
+   ```bash
+   character-pixel apl rollback --receipt <receipt.json> --sandbox-root <APL_COPY> [--json]
+   ```
+   Verifies post-hashes and restores exact pre-apply file hashes.
 
 ## Security & Privacy Rules
 
