@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/quocan050302/Character-Pixel/schemas/unified_export.schema.json",
+  "title": "Character-Pixel Unified Export Package Manifest",
+  "description": "Standalone package manifest combining character core, skills, VFX/projectile/telegraph/impact, and boss phases.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "character_id",
+    "gates",
+    "asset_graph",
+    "decoded_rgba_hashes",
+    "sections",
+    "files_count"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "pattern": "^1\\.[0-9]+(\\.[0-9]+)?$" },
+    "character_id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+    "tier": { "type": ["string", "null"] },
+    "role": { "type": ["string", "null"] },
+    "profile": { "type": ["string", "null"] },
+    "canonical_rev": { "type": ["string", "null"] },
+    "canonical_rev_hash": { "type": ["string", "null"] },
+    "build_rev": { "type": ["string", "null"] },
+    "bundle_rgba_sha256": { "type": ["string", "null"] },
+    "sections": {
+      "type": "object",
+      "required": ["character", "skills", "effects", "phases"],
+      "properties": {
+        "character": { "type": "object" },
+        "skills": { "type": "object" },
+        "effects": { "type": "object" },
+        "phases": { "type": "object" }
+      }
+    },
+    "asset_graph": {
+      "type": "object",
+      "required": ["ok", "nodes_count", "edges_count", "errors", "warnings"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "nodes_count": { "type": "integer", "minimum": 0 },
+        "edges_count": { "type": "integer", "minimum": 0 },
+        "errors": { "type": "array" },
+        "warnings": { "type": "array" },
+        "path": { "type": "string" }
+      }
+    },
+    "decoded_rgba_hashes": {
+      "type": "object",
+      "additionalProperties": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+    },
+    "gates": {
+      "type": "object",
+      "required": [
+        "core_build_present",
+        "technical_pass",
+        "skill_graph_valid",
+        "vfx_registry_valid",
+        "phase_dag_valid",
+        "BODY_VFX_ENGINE_VALIDATED",
+        "BODY_VFX_REAL_ART_VALIDATED",
+        "visual_reviewer_pass",
+        "owner_approved",
+        "export_compatible",
+        "game_integration_ready"
+      ],
+      "properties": {
+        "core_build_present": { "type": "boolean" },
+        "technical_pass": { "type": "boolean" },
+        "skill_graph_valid": { "type": "boolean" },
+        "vfx_registry_valid": { "type": "boolean" },
+        "phase_dag_valid": { "type": "boolean" },
+        "BODY_VFX_ENGINE_VALIDATED": { "type": "boolean" },
+        "BODY_VFX_REAL_ART_VALIDATED": { "type": "boolean" },
+        "visual_reviewer_pass": { "type": "boolean" },
+        "owner_approved": { "type": "boolean" },
+        "export_compatible": { "type": "boolean" },
+        "game_integration_ready": { "type": "boolean", "const": false }
+      }
+    },
+    "files_count": { "type": "integer", "minimum": 1 },
+    "checksums_path": { "type": "string" }
+  }
+}

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from character_pixel.providers.antigravity_adapter import AntigravityImageProvider
 from character_pixel.providers.base import (
+    ENTITY_KINDS,
     FAILURE_KINDS,
     NON_RETRYABLE_FAILURE_KINDS,
     PROVIDER_MODES,
@@ -37,6 +38,7 @@ def get_provider(name: str) -> SpriteProvider:
 
 __all__ = [
     "AntigravityImageProvider",
+    "ENTITY_KINDS",
     "FAILURE_KINDS",
     "ManualHandoffProvider",
     "NON_RETRYABLE_FAILURE_KINDS",

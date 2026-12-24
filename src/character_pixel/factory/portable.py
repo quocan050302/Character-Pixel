@@ -23,7 +23,15 @@ from character_pixel.factory.security import (
     validate_safe_relpath,
 )
 
-PORTABLE_BUNDLE_SCHEMA_VERSION = "1.0.0"
+LEGACY_PORTABLE_BUNDLE_SCHEMA_VERSION = "1.0.0"
+PORTABLE_BUNDLE_SCHEMA_VERSION = "2.0.0"
+SUPPORTED_BUNDLE_SCHEMA_VERSIONS: frozenset[str] = frozenset({"1.0.0", "2.0.0"})
+UNIFIED_TOP_LEVEL_FILES: tuple[str, ...] = (
+    "skill_set.json",
+    "phase_manifest.json",
+    "component_registry.json",
+)
+UNIFIED_TOP_LEVEL_DIRS: tuple[str, ...] = ("skills", "effects", "phases")
 FIXED_ZIP_DATE_TIME: tuple[int, int, int, int, int, int] = (2025, 1, 1, 0, 0, 0)
 
 MAX_BUNDLE_ENTRIES = 10_000
@@ -164,8 +172,20 @@ def export_portable_bundle(
         manifest_files.append({"path": arcname, "size_bytes": len(data), "sha256": digest})
         checksum_lines.append(f"{digest}  {arcname}")
 
+    has_skills = any(
+        rel == "skill_set.json" or rel.startswith("skills/") for rel, _ in proj_files
+    )
+    has_effects = any(
+        rel == "component_registry.json" or rel.startswith("effects/") for rel, _ in proj_files
+    )
+    has_phases = any(
+        rel == "phase_manifest.json" or rel.startswith("phases/") for rel, _ in proj_files
+    )
+    has_unified = has_skills or has_effects or has_phases
+    chosen_schema_version = PORTABLE_BUNDLE_SCHEMA_VERSION if has_unified else LEGACY_PORTABLE_BUNDLE_SCHEMA_VERSION
+
     bundle_manifest: dict[str, Any] = {
-        "schema_version": PORTABLE_BUNDLE_SCHEMA_VERSION,
+        "schema_version": chosen_schema_version,
         "character_id": cid,
         "tier": proj.get("tier"),
         "role": proj.get("role"),
@@ -179,6 +199,15 @@ def export_portable_bundle(
         "total_bytes": total_bytes,
         "files": manifest_files,
     }
+    if has_unified:
+        bundle_manifest["includes_skills"] = has_skills
+        bundle_manifest["includes_effects"] = has_effects
+        bundle_manifest["includes_phases"] = has_phases
+        bundle_manifest["unified_content_summary"] = {
+            "skills_files": sum(1 for r, _ in proj_files if r == "skill_set.json" or r.startswith("skills/")),
+            "effects_files": sum(1 for r, _ in proj_files if r == "component_registry.json" or r.startswith("effects/")),
+            "phases_files": sum(1 for r, _ in proj_files if r == "phase_manifest.json" or r.startswith("phases/")),
+        }
     manifest_bytes = (json.dumps(bundle_manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
     checksum_lines.append(f"{_sha256_bytes(manifest_bytes)}  {MANIFEST_ENTRY}")
     checksum_lines.sort(key=lambda ln: ln.split("  ", 1)[1])
@@ -207,13 +236,16 @@ def export_portable_bundle(
     zip_sha = sha256_file(out_path)
     return {
         "ok": True,
-        "schema_version": PORTABLE_BUNDLE_SCHEMA_VERSION,
+        "schema_version": chosen_schema_version,
         "character_id": cid,
         "bundle_path": out_path.name,
         "bundle_size_bytes": out_path.stat().st_size,
         "bundle_sha256": zip_sha,
         "files_count": len(manifest_files),
         "total_uncompressed_bytes": total_bytes,
+        "includes_skills": has_skills,
+        "includes_effects": has_effects,
+        "includes_phases": has_phases,
     }
 
 
@@ -302,7 +334,7 @@ def verify_portable_bundle(bundle_zip: Path) -> dict[str, Any]:
             raise FactoryError("INVALID_BUNDLE_MANIFEST", f"Duplicate keys in bundle_manifest.json: {dup_keys}")
         if not isinstance(manifest, dict):
             raise FactoryError("INVALID_BUNDLE_MANIFEST", "bundle_manifest.json root must be an object")
-        if manifest.get("schema_version") != PORTABLE_BUNDLE_SCHEMA_VERSION:
+        if manifest.get("schema_version") not in SUPPORTED_BUNDLE_SCHEMA_VERSIONS:
             raise FactoryError(
                 "UNSUPPORTED_BUNDLE_SCHEMA",
                 f"Unsupported bundle schema_version: {manifest.get('schema_version')!r}",
@@ -342,13 +374,16 @@ def verify_portable_bundle(bundle_zip: Path) -> dict[str, Any]:
 
     return {
         "ok": True,
-        "schema_version": PORTABLE_BUNDLE_SCHEMA_VERSION,
+        "schema_version": manifest.get("schema_version"),
         "character_id": cid,
         "bundle_sha256": sha256_file(zpath),
         "files_verified": len(actual_project_entries),
         "total_bytes": int(manifest.get("total_bytes", 0)),
         "profile": manifest.get("profile"),
         "current_build_rev": manifest.get("current_build_rev"),
+        "includes_skills": bool(manifest.get("includes_skills", False)),
+        "includes_effects": bool(manifest.get("includes_effects", False)),
+        "includes_phases": bool(manifest.get("includes_phases", False)),
         "game_integration_ready": False,
     }
 

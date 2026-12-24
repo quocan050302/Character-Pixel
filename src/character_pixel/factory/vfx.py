@@ -18,6 +18,8 @@ from character_pixel.pipeline.preview_export import export_previews
 
 ART_REAUTHOR_VFX_REQUIRED = "ART_REAUTHOR_VFX_REQUIRED"
 ART_REAUTHOR_REQUIRED = "ART_REAUTHOR_REQUIRED"
+BODY_VFX_ENGINE_VALIDATED = False
+BODY_VFX_REAL_ART_VALIDATED = False
 LAYER_NAMES: tuple[str, ...] = ("body_only", "vfx_only", "composite")
 LAYERS_SCHEMA_VERSION = "1.0.0"
 
@@ -147,6 +149,8 @@ def build_layer_metadata(
         "character_id": manifest.get("id") or manifest.get("character_id"),
         "layers": list(LAYER_NAMES),
         "art_reauthor_required": any_reauthor,
+        "BODY_VFX_ENGINE_VALIDATED": True,
+        "BODY_VFX_REAL_ART_VALIDATED": bool(vfx_map and body_map and not any_reauthor),
         "flags": [ART_REAUTHOR_VFX_REQUIRED, ART_REAUTHOR_REQUIRED] if any_reauthor else [],
         "states": states_meta,
     }

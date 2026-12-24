@@ -8,7 +8,7 @@ from typing import Any, Callable
 
 from character_pixel.config import atomic_write_json, is_valid_snake_case, parse_json_strict
 from character_pixel.factory.orchestrator import dispatch_state_job
-from character_pixel.factory.planner import load_animation_plan
+from character_pixel.factory.planner import load_animation_plan, refresh_stale_plan_from_raw
 from character_pixel.factory.project import load_project, project_dir_for, save_project
 from character_pixel.factory.security import FactoryError, validate_revision_id
 
@@ -146,9 +146,15 @@ def create_batch(
         raise FactoryError("INVALID_MODE", f"Unsupported batch mode: {mode!r}")
 
     characters: dict[str, dict[str, Any]] = {}
+    healed_events: list[dict[str, Any]] = []
     for cid in character_ids:
         proj = load_project(projects_root, cid)
-        plan = load_animation_plan(projects_root, cid)
+        heal_res = refresh_stale_plan_from_raw(projects_root, cid)
+        plan = heal_res["plan"]
+        if heal_res["healed_states"]:
+            healed_events.append(
+                {"event": "PLAN_SELF_HEALED", "character_id": cid, "states": heal_res["healed_states"]}
+            )
         st_map: dict[str, dict[str, Any]] = {}
         state_order = list(plan.get("state_order", sorted(plan.get("states", {}).keys())))
         for st_name in state_order:
@@ -187,7 +193,7 @@ def create_batch(
         "cancelled": False,
         "characters": characters,
         "summary": {},
-        "events": [{"event": "CREATED", "batch_id": batch_id}],
+        "events": [{"event": "CREATED", "batch_id": batch_id}, *healed_events],
     }
     batch["status"] = _derive_batch_status(batch)
     save_batch(batch_dir, batch)
@@ -240,6 +246,29 @@ def run_batch(
             batch["status"] = _derive_batch_status(batch)
             save_batch(batch_dir, batch)
             return batch
+
+        # CP-04 P2 self-heal: re-sync stale migrated plans against verified raw sheets
+        try:
+            heal_res = refresh_stale_plan_from_raw(projects_root, cid)
+            healed_plan = heal_res["plan"]
+            if heal_res["healed_states"]:
+                batch.setdefault("events", []).append(
+                    {"event": "PLAN_SELF_HEALED", "character_id": cid, "states": heal_res["healed_states"]}
+                )
+            for st_name, st_rec in c_entry.get("states", {}).items():
+                p_st = healed_plan.get("states", {}).get(st_name)
+                if not p_st:
+                    continue
+                disk_st = str(p_st.get("status", "PENDING"))
+                if disk_st == "STALE":
+                    st_rec["status"] = "NEEDS_REPAIR"
+                    st_rec["last_error"] = p_st.get("stale_reason") or "stale canonical revision"
+                elif st_name in heal_res["healed_states"] and not force_states:
+                    st_rec["status"] = "GENERATED"
+                    st_rec["last_error"] = None
+            c_entry["status"] = _derive_character_status(c_entry)
+        except FactoryError:
+            pass
 
         ordered_state_names = [
             s for s in c_entry.get("state_order", []) if s in c_entry["states"]
@@ -337,9 +366,17 @@ def resume_batch(
     # Re-sync each state status from the project's animation_plan.json so completed agent imports are recognized
     for cid, c_entry in batch.get("characters", {}).items():
         try:
-            plan = load_animation_plan(projects_root, cid)
+            heal_res = refresh_stale_plan_from_raw(projects_root, cid)
+            plan = heal_res["plan"]
+            if heal_res["healed_states"]:
+                batch.setdefault("events", []).append(
+                    {"event": "PLAN_SELF_HEALED", "character_id": cid, "states": heal_res["healed_states"]}
+                )
         except FactoryError:
-            continue
+            try:
+                plan = load_animation_plan(projects_root, cid)
+            except FactoryError:
+                continue
         for st_name, st_rec in c_entry.get("states", {}).items():
             p_st = plan.get("states", {}).get(st_name)
             if p_st:

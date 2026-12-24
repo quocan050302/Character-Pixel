@@ -19,29 +19,38 @@ from character_pixel.config import (
 )
 from character_pixel.factory import (
     FactoryError,
+    add_phase,
+    add_skill,
+    add_vfx_component,
     apply_frame_patch,
     approve_canonical,
     build_identity_lock,
     build_project,
     cancel_batch,
+    compose_body_and_vfx,
     create_animation_plan,
     create_batch,
     dispatch_state_job,
     export_portable_bundle,
     export_project,
+    export_unified_package,
     get_provider_status,
     import_job_result,
     import_portable_bundle,
     import_project_reference,
     init_project,
     list_jobs,
+    list_phases,
     list_projects,
+    list_skills,
+    list_vfx_components,
     load_animation_plan,
     load_batch,
     load_project,
     migrate_legacy_config,
     pause_batch,
     plan_targeted_repair,
+    propose_skill_set,
     register_canonical_candidate,
     reconcile_unknown_job,
     resume_batch,
@@ -50,6 +59,9 @@ from character_pixel.factory import (
     run_batch,
     run_project_qc,
     save_review_decision,
+    validate_phase_manifest,
+    validate_skill_set,
+    validate_vfx_components,
     verify_portable_bundle,
     worker_claim,
     worker_complete,
@@ -788,6 +800,8 @@ def _cmd_factory_worker_doctor(args: argparse.Namespace) -> int:
     res = worker_doctor(root)
     lines = [
         f"Factory worker doctor (protocol v{res['protocol_version']}): {'PASS' if res['ok'] else 'FAIL'}",
+        f"  WORKER_PROTOCOL_VALIDATED={res['WORKER_PROTOCOL_VALIDATED']}",
+        f"  AI_EXECUTOR_CONNECTED={res['AI_EXECUTOR_CONNECTED']}",
         f"  OFFLINE_BUILD_AVAILABLE={res['OFFLINE_BUILD_AVAILABLE']}",
         f"  AGENT_AUTOMATED_AVAILABLE={res['AGENT_AUTOMATED_AVAILABLE']}",
         f"  DIRECT_AI_EXECUTION_AVAILABLE={res['DIRECT_AI_EXECUTION_AVAILABLE']}",
@@ -885,11 +899,176 @@ def _cmd_factory_worker_drain(args: argparse.Namespace) -> int:
         dry_run=args.dry_run,
     )
     lines = [
-        f"Worker drain (dry_run={res['dry_run']}): eligible={res.get('eligible_count', 0)} processed={res.get('processed', 0)}",
-        f"  DIRECT_AI_EXECUTION_AVAILABLE={res.get('DIRECT_AI_EXECUTION_AVAILABLE', False)}",
+        f"Worker drain (status={res.get('status')}, dry_run={res['dry_run']}): eligible={res.get('eligible_count', 0)} processed={res.get('processed', 0)}",
+        f"  AI_EXECUTOR_CONNECTED={res.get('AI_EXECUTOR_CONNECTED', False)} DIRECT_AI_EXECUTION_AVAILABLE={res.get('DIRECT_AI_EXECUTION_AVAILABLE', False)}",
     ]
     _emit(res, args.json, lines)
     return 0
+
+
+def _load_spec_arg(spec_arg: str) -> dict[str, Any]:
+    raw = str(spec_arg).strip()
+    if raw.startswith("{"):
+        data = json.loads(raw)
+    else:
+        p = Path(raw)
+        if not p.is_file():
+            raise FactoryError("SPEC_FILE_NOT_FOUND", f"Spec JSON file not found: {p.name}")
+        data = json.loads(p.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise FactoryError("INVALID_SPEC", "Spec JSON must be an object")
+    return data
+
+
+def _cmd_factory_skill_propose(args: argparse.Namespace) -> int:
+    res = propose_skill_set(
+        Path(args.projects_root),
+        args.character_id,
+        tier=args.tier,
+        role=args.role,
+        element=args.element,
+        weapon=args.weapon,
+        count=args.count,
+        overwrite=args.overwrite,
+    )
+    _emit(
+        {"ok": True, "skill_set": res},
+        args.json,
+        [f"Proposed {len(res['skills'])} skill(s) for '{args.character_id}' (tier={res['tier']}, role={res['role']})"],
+    )
+    return 0
+
+
+def _cmd_factory_skill_add(args: argparse.Namespace) -> int:
+    spec = _load_spec_arg(args.spec)
+    rec = add_skill(Path(args.projects_root), args.character_id, spec, allow_existing=args.allow_existing)
+    _emit(
+        {"ok": True, "skill": rec},
+        args.json,
+        [f"Added skill '{rec['skill_id']}' ({rec['revision']}, category={rec['category']}) for '{args.character_id}'"],
+    )
+    return 0
+
+
+def _cmd_factory_skill_list(args: argparse.Namespace) -> int:
+    items = list_skills(Path(args.projects_root), args.character_id, category=args.category, phase_id=args.phase_id)
+    lines = [f"Skills for '{args.character_id}': {len(items)}"]
+    for s in items:
+        lines.append(f"  {s['skill_id']} ({s['revision']}) [{s['category']}] art={s.get('art_status')}")
+    _emit({"ok": True, "character_id": args.character_id, "skills": items}, args.json, lines)
+    return 0
+
+
+def _cmd_factory_skill_validate(args: argparse.Namespace) -> int:
+    res = validate_skill_set(Path(args.projects_root), args.character_id, strict_refs=args.strict_refs)
+    lines = [
+        f"Skill validation {'PASS' if res['ok'] else 'FAIL'} for '{args.character_id}': "
+        f"skills={res['skill_count']} errors={len(res['errors'])} warnings={len(res['warnings'])}"
+    ]
+    _emit(res, args.json, lines)
+    return 0 if res["ok"] else 1
+
+
+def _cmd_factory_vfx_add(args: argparse.Namespace) -> int:
+    spec = _load_spec_arg(args.spec)
+    sheet = Path(args.sheet) if args.sheet else None
+    rec = add_vfx_component(
+        Path(args.projects_root),
+        args.character_id,
+        spec,
+        sheet_image=sheet,
+        allow_existing=args.allow_existing,
+    )
+    _emit(
+        {"ok": True, "component": rec},
+        args.json,
+        [f"Added component '{rec['effect_id']}' ({rec['revision']}, kind={rec['kind']}, art={rec['art_status']})"],
+    )
+    return 0
+
+
+def _cmd_factory_vfx_list(args: argparse.Namespace) -> int:
+    items = list_vfx_components(Path(args.projects_root), args.character_id, kind=args.kind)
+    lines = [f"VFX components for '{args.character_id}': {len(items)}"]
+    for c in items:
+        lines.append(f"  {c['effect_id']} ({c['revision']}) [{c['kind']}] art={c.get('art_status')}")
+    _emit({"ok": True, "character_id": args.character_id, "components": items}, args.json, lines)
+    return 0
+
+
+def _cmd_factory_vfx_validate(args: argparse.Namespace) -> int:
+    res = validate_vfx_components(Path(args.projects_root), args.character_id)
+    lines = [
+        f"VFX validation {'PASS' if res['ok'] else 'FAIL'} for '{args.character_id}': "
+        f"ENGINE={res['BODY_VFX_ENGINE_VALIDATED']} REAL_ART={res['BODY_VFX_REAL_ART_VALIDATED']} "
+        f"errors={len(res['errors'])}"
+    ]
+    _emit(res, args.json, lines)
+    return 0 if res["ok"] else 1
+
+
+def _cmd_factory_vfx_compose(args: argparse.Namespace) -> int:
+    ts_list = [float(t.strip()) for t in args.timestamps.split(",") if t.strip()] if args.timestamps else None
+    res = compose_body_and_vfx(
+        Path(args.projects_root),
+        args.character_id,
+        body_state=args.body_state,
+        effect_id=args.effect_id,
+        timestamps_ms=ts_list,
+        output_dir=Path(args.output_dir) if args.output_dir else None,
+    )
+    lines = [
+        f"Composed '{args.body_state}' + '{args.effect_id}' ({len(res['samples'])} sample(s)): "
+        f"ENGINE={res['BODY_VFX_ENGINE_VALIDATED']} REAL_ART={res['BODY_VFX_REAL_ART_VALIDATED']}"
+    ]
+    _emit(res, args.json, lines)
+    return 0
+
+
+def _cmd_factory_phase_add(args: argparse.Namespace) -> int:
+    spec = _load_spec_arg(args.spec)
+    rec = add_phase(Path(args.projects_root), args.character_id, spec, allow_existing=args.allow_existing)
+    _emit(
+        {"ok": True, "phase": rec},
+        args.json,
+        [f"Added phase '{rec['phase_id']}' ({rec['version']}) next={rec.get('next_phase_id')}"],
+    )
+    return 0
+
+
+def _cmd_factory_phase_list(args: argparse.Namespace) -> int:
+    items = list_phases(Path(args.projects_root), args.character_id)
+    lines = [f"Phases for '{args.character_id}': {len(items)}"]
+    for p in items:
+        lines.append(f"  {p['phase_id']} ({p['version']}) -> {p.get('next_phase_id')} skills={len(p.get('active_skill_ids', []))}")
+    _emit({"ok": True, "character_id": args.character_id, "phases": items}, args.json, lines)
+    return 0
+
+
+def _cmd_factory_phase_validate(args: argparse.Namespace) -> int:
+    res = validate_phase_manifest(Path(args.projects_root), args.character_id, strict_refs=args.strict_refs)
+    lines = [
+        f"Phase validation {'PASS' if res['ok'] else 'FAIL'} for '{args.character_id}': "
+        f"phases={res['phase_count']} errors={len(res['errors'])} warnings={len(res['warnings'])}"
+    ]
+    _emit(res, args.json, lines)
+    return 0 if res["ok"] else 1
+
+
+def _cmd_factory_export_unified(args: argparse.Namespace) -> int:
+    res = export_unified_package(
+        Path(args.projects_root),
+        args.character_id,
+        Path(args.output_dir),
+        build_rev=args.build_rev,
+        allow_overwrite=args.allow_overwrite,
+    )
+    lines = [
+        f"Unified export {'PASS' if res['ok'] else 'WITH_ERRORS'} for '{res['character_id']}' -> {args.output_dir} "
+        f"({res['files_count']} files, game_integration_ready={res['gates']['game_integration_ready']})"
+    ]
+    _emit(res, args.json, lines)
+    return 0 if res["ok"] else 1
 
 
 def _cmd_factory_bundle_export(args: argparse.Namespace) -> int:
@@ -1350,6 +1529,116 @@ def build_parser() -> argparse.ArgumentParser:
     pb_imp.add_argument("--allow-overwrite", action="store_true")
     pb_imp.add_argument("--json", action="store_true")
     pb_imp.set_defaults(func=_cmd_factory_bundle_import)
+
+    # factory skill (CP-05 R3+R4)
+    pf_sk = fac_sub.add_parser("skill", help="Skill design engine (propose/add/list/validate)")
+    sk_sub = pf_sk.add_subparsers(dest="skill_command", required=True)
+
+    ps_prop = sk_sub.add_parser("propose", help="Propose versioned skill_set.json for tier/role/element/weapon")
+    ps_prop.add_argument("character_id")
+    ps_prop.add_argument("--projects-root", default="projects")
+    ps_prop.add_argument("--tier", choices=("standard", "elite", "mini_boss", "boss", "raid_boss"))
+    ps_prop.add_argument("--role")
+    ps_prop.add_argument("--element")
+    ps_prop.add_argument("--weapon")
+    ps_prop.add_argument("--count", type=int)
+    ps_prop.add_argument("--overwrite", action="store_true")
+    ps_prop.add_argument("--json", action="store_true")
+    ps_prop.set_defaults(func=_cmd_factory_skill_propose)
+
+    ps_add = sk_sub.add_parser("add", help="Add a skill from JSON file or inline JSON")
+    ps_add.add_argument("character_id")
+    ps_add.add_argument("--projects-root", default="projects")
+    ps_add.add_argument("--spec", required=True)
+    ps_add.add_argument("--allow-existing", action="store_true")
+    ps_add.add_argument("--json", action="store_true")
+    ps_add.set_defaults(func=_cmd_factory_skill_add)
+
+    ps_ls = sk_sub.add_parser("list", help="List skills in skill_set.json")
+    ps_ls.add_argument("character_id")
+    ps_ls.add_argument("--projects-root", default="projects")
+    ps_ls.add_argument("--category")
+    ps_ls.add_argument("--phase-id")
+    ps_ls.add_argument("--json", action="store_true")
+    ps_ls.set_defaults(func=_cmd_factory_skill_list)
+
+    ps_val = sk_sub.add_parser("validate", help="Validate skill_set.json, event crossings, DAG & refs")
+    ps_val.add_argument("character_id")
+    ps_val.add_argument("--projects-root", default="projects")
+    ps_val.add_argument("--strict-refs", action="store_true")
+    ps_val.add_argument("--json", action="store_true")
+    ps_val.set_defaults(func=_cmd_factory_skill_validate)
+
+    # factory vfx (CP-05 R5+R6)
+    pf_vfx = fac_sub.add_parser("vfx", help="First-class VFX/projectile/telegraph/impact registry & composer")
+    vfx_sub = pf_vfx.add_subparsers(dest="vfx_command", required=True)
+
+    pv_add = vfx_sub.add_parser("add", help="Add a VFX/projectile/trail/impact/telegraph component")
+    pv_add.add_argument("character_id")
+    pv_add.add_argument("--projects-root", default="projects")
+    pv_add.add_argument("--spec", required=True)
+    pv_add.add_argument("--sheet")
+    pv_add.add_argument("--allow-existing", action="store_true")
+    pv_add.add_argument("--json", action="store_true")
+    pv_add.set_defaults(func=_cmd_factory_vfx_add)
+
+    pv_ls = vfx_sub.add_parser("list", help="List components in component_registry.json")
+    pv_ls.add_argument("character_id")
+    pv_ls.add_argument("--projects-root", default="projects")
+    pv_ls.add_argument("--kind", choices=("vfx", "projectile", "trail", "impact", "telegraph"))
+    pv_ls.add_argument("--json", action="store_true")
+    pv_ls.set_defaults(func=_cmd_factory_vfx_list)
+
+    pv_val = vfx_sub.add_parser("validate", help="Validate components with engine vs real-art separation")
+    pv_val.add_argument("character_id")
+    pv_val.add_argument("--projects-root", default="projects")
+    pv_val.add_argument("--json", action="store_true")
+    pv_val.set_defaults(func=_cmd_factory_vfx_validate)
+
+    pv_cmp = vfx_sub.add_parser("compose", help="Sample time-synced body + VFX composite frames")
+    pv_cmp.add_argument("character_id")
+    pv_cmp.add_argument("--projects-root", default="projects")
+    pv_cmp.add_argument("--body-state", required=True)
+    pv_cmp.add_argument("--effect-id", required=True)
+    pv_cmp.add_argument("--timestamps", help="Comma-separated timestamps in ms (e.g. 0,100,250)")
+    pv_cmp.add_argument("-o", "--output-dir")
+    pv_cmp.add_argument("--json", action="store_true")
+    pv_cmp.set_defaults(func=_cmd_factory_vfx_compose)
+
+    # factory phase (CP-05 R7)
+    pf_ph = fac_sub.add_parser("phase", help="Multi-phase boss manager (add/list/validate)")
+    ph_sub = pf_ph.add_subparsers(dest="phase_command", required=True)
+
+    pp_add = ph_sub.add_parser("add", help="Add a boss phase from JSON file or inline JSON")
+    pp_add.add_argument("character_id")
+    pp_add.add_argument("--projects-root", default="projects")
+    pp_add.add_argument("--spec", required=True)
+    pp_add.add_argument("--allow-existing", action="store_true")
+    pp_add.add_argument("--json", action="store_true")
+    pp_add.set_defaults(func=_cmd_factory_phase_add)
+
+    pp_ls = ph_sub.add_parser("list", help="List boss phases in phase_manifest.json")
+    pp_ls.add_argument("character_id")
+    pp_ls.add_argument("--projects-root", default="projects")
+    pp_ls.add_argument("--json", action="store_true")
+    pp_ls.set_defaults(func=_cmd_factory_phase_list)
+
+    pp_val = ph_sub.add_parser("validate", help="Validate boss phase DAG, refs & staleness")
+    pp_val.add_argument("character_id")
+    pp_val.add_argument("--projects-root", default="projects")
+    pp_val.add_argument("--strict-refs", action="store_true")
+    pp_val.add_argument("--json", action="store_true")
+    pp_val.set_defaults(func=_cmd_factory_phase_validate)
+
+    # factory export-unified (CP-05 R9)
+    pf_uni = fac_sub.add_parser("export-unified", help="Export standalone unified package (character+skills+vfx+phases)")
+    pf_uni.add_argument("character_id")
+    pf_uni.add_argument("-o", "--output-dir", required=True)
+    pf_uni.add_argument("--projects-root", default="projects")
+    pf_uni.add_argument("--build-rev")
+    pf_uni.add_argument("--allow-overwrite", action="store_true")
+    pf_uni.add_argument("--json", action="store_true")
+    pf_uni.set_defaults(func=_cmd_factory_export_unified)
 
     return parser
 
