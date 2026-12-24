@@ -22,6 +22,7 @@ from character_pixel.config import (
 )
 from character_pixel.factory.orchestrator import list_jobs
 from character_pixel.factory.phases import (
+    _verify_normalized_atlas_bundle,
     load_phase_manifest,
     resolve_phase_art_status,
     validate_phase_manifest,
@@ -536,9 +537,16 @@ def _build_asset_graph(
         edges.append({"from": f"character:{character_id}", "to": snode, "rel": "owns_skill"})
         for pre in srec.get("prerequisite_skill_ids") or []:
             edges.append({"from": snode, "to": f"skill:{pre}", "rel": "requires_skill"})
+        seen_vfx_edges: set[str] = set()
         for vl in srec.get("vfx_layers") or []:
-            if vl.get("effect_id"):
-                edges.append({"from": snode, "to": f"effect:{vl['effect_id']}", "rel": "uses_vfx"})
+            eid = vl.get("effect_id")
+            if eid and eid not in seen_vfx_edges:
+                seen_vfx_edges.add(eid)
+                edges.append({"from": snode, "to": f"effect:{eid}", "rel": "uses_vfx"})
+        for eid in srec.get("uses_vfx") or []:
+            if eid and eid not in seen_vfx_edges:
+                seen_vfx_edges.add(eid)
+                edges.append({"from": snode, "to": f"effect:{eid}", "rel": "uses_vfx"})
         if isinstance(srec.get("projectile"), dict) and srec["projectile"].get("effect_id"):
             edges.append({"from": snode, "to": f"effect:{srec['projectile']['effect_id']}", "rel": "spawns_projectile"})
         for pid in srec.get("phase_ids") or []:
@@ -973,20 +981,86 @@ def run_strict_export_validation(
         shash = srec.get("canonical_rev_hash")
         if canon_hash and shash and shash != canon_hash:
             _add("STALE_CANONICAL_HASH", "skills", f"Skill '{sid}' locked to stale canonical_rev_hash")
-        clip_ref = (srec.get("clip_refs") or {}).get("animation_ref")
+        clip_refs = srec.get("clip_refs") or {}
+        clip_ref = clip_refs.get("animation_ref")
+        body_clip_ref = clip_refs.get("body_clip_ref")
+        known_b_states = set((build_manifest or {}).get("states", {}).keys()) if isinstance(build_manifest, dict) else set()
         if isinstance(clip_ref, str) and clip_ref:
-            try:
-                cfile = resolve_safe_path(pdir, clip_ref)
-                if not cfile.is_file():
-                    _add("DANGLING_CLIP_REF", "skills", f"Skill '{sid}' animation_ref missing: {clip_ref}")
-            except FactoryError as exc:
-                _add(exc.code, "skills", f"Skill '{sid}': {exc.message}")
-        for vl in srec.get("vfx_layers") or []:
+            if clip_ref.startswith("character/manifest.json#"):
+                st_frag = clip_ref.split("#", 1)[1]
+                if st_frag not in known_b_states:
+                    _add("DANGLING_CLIP_REF", "skills", f"Skill '{sid}' animation_ref state '{st_frag}' missing from build")
+            else:
+                try:
+                    cfile = resolve_safe_path(pdir, clip_ref)
+                    if not cfile.is_file():
+                        _add("DANGLING_CLIP_REF", "skills", f"Skill '{sid}' animation_ref missing: {clip_ref}")
+                    elif cfile.suffix.lower() in (".jpg", ".jpeg", ".webp"):
+                        _add("RAW_JPEG_IN_RUNTIME", "skills", f"Skill '{sid}' animation_ref is non-PNG raw sheet: {clip_ref}")
+                except FactoryError as exc:
+                    _add(exc.code, "skills", f"Skill '{sid}': {exc.message}")
+        if isinstance(body_clip_ref, str) and body_clip_ref and not body_clip_ref.startswith("character/manifest.json#"):
+            if body_clip_ref.lower().endswith(".json"):
+                chk = _verify_normalized_atlas_bundle(
+                    pdir,
+                    body_clip_ref,
+                    clip_refs.get("body_clip_qa_path"),
+                    source_rel=clip_refs.get("body_clip_source_path"),
+                    key_color=str(proj.get("key_color") or "#00FF00"),
+                )
+                if not chk["ok"]:
+                    _add("VFX_NOT_NORMALIZED", "skills", f"Skill '{sid}' dedicated body_clip_ref invalid: {','.join(chk['issues'])}")
+            elif Path(body_clip_ref).suffix.lower() in (".jpg", ".jpeg", ".webp"):
+                _add("RAW_JPEG_IN_RUNTIME", "skills", f"Skill '{sid}' body_clip_ref is non-PNG raw sheet: {body_clip_ref}")
+            else:
+                try:
+                    if not resolve_safe_path(pdir, body_clip_ref).is_file():
+                        _add("DANGLING_CLIP_REF", "skills", f"Skill '{sid}' body_clip_ref missing: {body_clip_ref}")
+                except FactoryError as exc:
+                    _add(exc.code, "skills", f"Skill '{sid}': {exc.message}")
+
+        vfx_layers = srec.get("vfx_layers") or []
+        layer_eff_ids = set()
+        for vl in vfx_layers:
             eff_id = vl.get("effect_id")
             if not eff_id or eff_id not in comps:
                 _add("DANGLING_VFX_REF", "skills", f"Skill '{sid}' references missing VFX '{eff_id}'")
             elif comps[eff_id].get("debug_preview_only") or comps[eff_id].get("kind") == "telegraph":
                 _add("PLACEHOLDER_OR_FIXTURE_ART", "skills", f"Skill '{sid}' vfx_layer '{eff_id}' is debug_preview_only telegraph")
+            else:
+                layer_eff_ids.add(eff_id)
+        uses_vfx_ids = set(srec.get("uses_vfx") or [])
+        missing_bindings = sorted(uses_vfx_ids - layer_eff_ids)
+        if missing_bindings and not is_optional:
+            _add(
+                "SKILL_BINDING_MISSING",
+                "skills",
+                f"Skill '{sid}' declares uses_vfx {missing_bindings} without executable vfx_layers",
+            )
+        has_any_body_ref = bool(
+            clip_refs.get("body_state")
+            or clip_refs.get("body_clip_ref")
+            or clip_refs.get("animation_ref")
+            or clip_refs.get("phase_body_clips")
+            or srec.get("phase_clip_map")
+        )
+        if not has_any_body_ref and not is_optional:
+            _add(
+                "SKILL_BINDING_MISSING",
+                "skills",
+                f"Skill '{sid}' has no body_state, body_clip_ref, animation_ref, or phase_body_clips",
+            )
+        is_body_only = (
+            bool(srec.get("body_only_skill", False))
+            or bool(srec.get("vfx_not_applicable", False))
+            or (srec.get("vfx_applicable", True) is False)
+        )
+        if not vfx_layers and not is_body_only and not is_optional:
+            _add(
+                "SKILL_BINDING_MISSING",
+                "skills",
+                f"Skill '{sid}' has zero executable vfx_layers and is not marked body_only_skill/vfx_applicable=false",
+            )
         proj_eff = (srec.get("projectile") or {}).get("effect_id") if isinstance(srec.get("projectile"), dict) else None
         if proj_eff and proj_eff not in comps:
             _add("DANGLING_VFX_REF", "skills", f"Skill '{sid}' projectile references missing VFX '{proj_eff}'")
@@ -1049,6 +1123,54 @@ def run_strict_export_validation(
         tvfx = prec.get("transition_vfx_ref")
         if tvfx is not None and tvfx not in comps:
             _add("DANGLING_VFX_REF", "phases", f"Phase '{pid}' transition_vfx_ref '{tvfx}' missing")
+
+        # CP-05.2.1: Zero silent Phase 1 fallback for non-base phase skills
+        is_base_order = int(prec.get("order", 0)) == 0 or pid == "phase_1"
+        if not is_base_order:
+            p_clips = prec.get("combat_clips") if isinstance(prec.get("combat_clips"), dict) else {}
+            phase_skills = list(dict.fromkeys([*(prec.get("active_skill_ids") or []), *(prec.get("common_skill_ids") or [])]))
+            skills_map = skill_set.get("skills") or {}
+            for sid in phase_skills:
+                srec = skills_map.get(sid)
+                if not isinstance(srec, dict):
+                    continue
+                s_clips = srec.get("clip_refs") or {}
+                raw_pbc = s_clips.get("phase_body_clips") or s_clips.get("phase_clip_map") or srec.get("phase_clip_map")
+                pbc = raw_pbc if isinstance(raw_pbc, dict) else {}
+                explicit_ref = pbc.get(pid)
+                if isinstance(explicit_ref, str) and explicit_ref:
+                    low_ref = explicit_ref.lower()
+                    is_cross_phase_or_base = (
+                        low_ref.startswith("character/manifest.json#")
+                        or "phases/phase_1/" in low_ref
+                        or "/phase_1/" in low_ref
+                        or "/body/" in low_ref and "skills/media/" in low_ref
+                    )
+                    if is_cross_phase_or_base:
+                        _add(
+                            "PHASE_FALLBACK_TO_PHASE1",
+                            "phases",
+                            f"Phase '{pid}' skill '{sid}' explicitly falls back to phase_1/base: {explicit_ref}",
+                        )
+                    elif explicit_ref.lower().endswith(".json"):
+                        chk = _verify_normalized_atlas_bundle(pdir, explicit_ref, key_color=str(proj.get("key_color") or "#00FF00"))
+                        if not chk["ok"]:
+                            _add(
+                                "PHASE_SKILL_CLIP_MISSING",
+                                "phases",
+                                f"Phase '{pid}' skill '{sid}' override clip invalid: {','.join(chk['issues'])}",
+                            )
+                else:
+                    bst = s_clips.get("body_state")
+                    ce = p_clips.get(bst) if bst else None
+                    has_own_clip = isinstance(ce, dict) and bool(ce.get("atlas_manifest_path"))
+                    has_idle_app = (bst == "idle") and bool(prec.get("normalized_appearance_path"))
+                    if not has_own_clip and not has_idle_app:
+                        _add(
+                            "PHASE_SKILL_CLIP_MISSING",
+                            "phases",
+                            f"Phase '{pid}' skill '{sid}' (body_state={bst!r}) has no phase_body_clips['{pid}'] or phase combat clip",
+                        )
 
     # Reachability from entry phase(s)
     if phases:

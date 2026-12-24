@@ -15,12 +15,18 @@ from character_pixel.factory.security import (
     resolve_safe_path,
     validate_character_id,
     validate_revision_id,
+    validate_safe_relpath,
 )
 from character_pixel.factory.vfx_components import (
+    BEHIND_LAYER_NAMES,
+    DEFAULT_MAX_ATLAS_PAGE,
     TELEGRAPH_SHAPES,
     load_component_registry,
+    normalize_sheet_to_rgba_atlas,
+    parse_grid_spec,
     validate_telegraph_geometry,
 )
+from character_pixel.config import normalize_hex_color
 
 SKILL_SET_SCHEMA_VERSION = "1.0.0"
 
@@ -336,11 +342,32 @@ def _normalize_skill_spec(
             raise FactoryError("INVALID_SKILL_TIMING", f"skill '{sid}' timing.{k} must be finite >= 0")
 
     clip_in = raw.get("clip_refs") or {}
-    clip_refs = {
+    phase_body_clips_in = clip_in.get("phase_body_clips") or clip_in.get("phase_clip_map") or raw.get("phase_clip_map") or {}
+    phase_body_clips: dict[str, str] = {}
+    if isinstance(phase_body_clips_in, dict):
+        for raw_pid, raw_ref in sorted(phase_body_clips_in.items()):
+            pid_key = validate_character_id(str(raw_pid))
+            if raw_ref is not None and str(raw_ref).strip():
+                phase_body_clips[pid_key] = str(raw_ref).strip()
+    body_clip_grid = None
+    if clip_in.get("body_clip_grid") is not None:
+        gr, gc = parse_grid_spec(clip_in["body_clip_grid"])
+        body_clip_grid = [gr, gc]
+    clip_refs: dict[str, Any] = {
         "body_state": str(clip_in["body_state"]) if clip_in.get("body_state") else None,
         "raw_rev": str(clip_in["raw_rev"]) if clip_in.get("raw_rev") else None,
         "animation_ref": str(clip_in["animation_ref"]) if clip_in.get("animation_ref") else None,
     }
+    if clip_in.get("body_clip_ref"):
+        clip_refs["body_clip_ref"] = str(clip_in["body_clip_ref"]).strip()
+    if clip_in.get("body_clip_qa_path"):
+        clip_refs["body_clip_qa_path"] = str(clip_in["body_clip_qa_path"]).strip()
+    if clip_in.get("body_clip_source_path"):
+        clip_refs["body_clip_source_path"] = str(clip_in["body_clip_source_path"]).strip()
+    if body_clip_grid is not None:
+        clip_refs["body_clip_grid"] = body_clip_grid
+    if phase_body_clips:
+        clip_refs["phase_body_clips"] = phase_body_clips
 
     markers_in = raw.get("event_markers")
     if markers_in is None:
@@ -403,14 +430,44 @@ def _normalize_skill_spec(
     for vl in raw.get("vfx_layers") or []:
         eff_id = validate_character_id(str(vl["effect_id"]))
         voff = vl.get("offset", [0, 0])
-        vfx_layers.append(
-            {
-                "effect_id": eff_id,
-                "layer": str(vl.get("layer", "vfx_only")),
-                "offset": [float(voff[0]), float(voff[1])],
-                "start_ms": float(vl.get("start_ms", 0.0)),
-            }
-        )
+        raw_layer = vl.get("layer")
+        raw_order = vl.get("layer_order")
+        eff_layer_str = str(raw_layer if raw_layer is not None else (raw_order if raw_order is not None else "vfx_only"))
+        start_val = vl.get("start_offset_ms") if vl.get("start_offset_ms") is not None else vl.get("start_ms", 0.0)
+        start_f = float(start_val)
+        if not _is_finite_nonneg(start_f):
+            raise FactoryError("INVALID_SKILL_SPEC", f"skill '{sid}' vfx_layer '{eff_id}' start_offset_ms must be finite >= 0")
+        vl_entry: dict[str, Any] = {
+            "effect_id": eff_id,
+            "layer": eff_layer_str,
+            "offset": [float(voff[0]), float(voff[1])],
+            "start_ms": start_f,
+        }
+        if raw_order is not None:
+            order_norm = "behind" if str(raw_order).strip().lower() in BEHIND_LAYER_NAMES else "front"
+            vl_entry["layer_order"] = order_norm
+        if vl.get("start_offset_ms") is not None:
+            vl_entry["start_offset_ms"] = start_f
+        if vl.get("fps") is not None:
+            vl_fps = float(vl["fps"])
+            if not math.isfinite(vl_fps) or vl_fps <= 0.0:
+                raise FactoryError("INVALID_SKILL_SPEC", f"skill '{sid}' vfx_layer '{eff_id}' fps must be finite > 0")
+            vl_entry["fps"] = vl_fps
+        if vl.get("loop") is not None:
+            vl_entry["loop"] = bool(vl["loop"])
+        if vl.get("anchor") is not None:
+            vl_entry["anchor"] = str(vl["anchor"])
+        if vl.get("role") is not None:
+            vl_entry["role"] = str(vl["role"])
+        vfx_layers.append(vl_entry)
+
+    uses_vfx: list[str] = []
+    for raw_eid in raw.get("uses_vfx") or []:
+        eid_norm = validate_character_id(str(raw_eid))
+        if eid_norm not in uses_vfx:
+            uses_vfx.append(eid_norm)
+    body_only_skill = bool(raw.get("body_only_skill", False)) or bool(raw.get("vfx_not_applicable", False))
+    vfx_applicable = bool(raw.get("vfx_applicable", not bool(raw.get("vfx_not_applicable", False))))
 
     phase_ids = [validate_character_id(str(p)) for p in (raw.get("phase_ids") or [])]
     prereqs = [validate_character_id(str(p)) for p in (raw.get("prerequisite_skill_ids") or [])]
@@ -463,6 +520,9 @@ def _normalize_skill_spec(
         "telegraph": telegraph,
         "projectile": projectile,
         "vfx_layers": vfx_layers,
+        "uses_vfx": uses_vfx,
+        "body_only_skill": body_only_skill,
+        "vfx_applicable": vfx_applicable,
         "gameplay_hints": gameplay_hints,
         "art_status": str(raw.get("art_status", "MISSING_ART")),
         "status": str(raw.get("status", "DESIGNED")),
@@ -696,7 +756,15 @@ def update_skill(
     if "timing" in updates and isinstance(updates["timing"], dict):
         merged["timing"] = {**prev.get("timing", {}), **updates["timing"]}
     if "clip_refs" in updates and isinstance(updates["clip_refs"], dict):
-        merged["clip_refs"] = {**prev.get("clip_refs", {}), **updates["clip_refs"]}
+        prev_clips = dict(prev.get("clip_refs") or {})
+        upd_clips = dict(updates["clip_refs"])
+        merged_clips = {**prev_clips, **upd_clips}
+        if isinstance(prev_clips.get("phase_body_clips"), dict) and isinstance(upd_clips.get("phase_body_clips"), dict):
+            merged_clips["phase_body_clips"] = {
+                **prev_clips["phase_body_clips"],
+                **upd_clips["phase_body_clips"],
+            }
+        merged["clip_refs"] = merged_clips
     if "gameplay_hints" in updates and isinstance(updates["gameplay_hints"], dict):
         merged["gameplay_hints"] = {**prev.get("gameplay_hints", {}), **updates["gameplay_hints"]}
 
@@ -717,6 +785,144 @@ def update_skill(
     skills_map[sid] = norm
     save_skill_set(projects_root, character_id, sset)
     return norm
+
+
+def normalize_skill_body_sheet(
+    projects_root: Path,
+    character_id: str,
+    skill_id: str,
+    *,
+    source_path: Path | str,
+    grid: Any,
+    fps: float | None = None,
+    key_color: str | None = None,
+    tolerance: int = 72,
+    chroma_margin: int = 45,
+    fringe_passes: int = 2,
+    despill_edge: bool = True,
+    hard_alpha: bool = True,
+    cell: tuple[int, int] | None = None,
+    pivot: tuple[int, int] | None = None,
+    loop: bool = False,
+    hold: bool = False,
+    phase_id: str | None = None,
+    max_page_size: tuple[int, int] = DEFAULT_MAX_ATLAS_PAGE,
+    row_splits: list[int] | None = None,
+    col_splits: list[int] | None = None,
+    allow_empty_frames: bool = False,
+    check_key_conflict: bool = True,
+) -> dict[str, Any]:
+    """Normalize a dedicated skill body sprite sheet (e.g. warding_slash.jpg) into a clean RGBA PNG atlas.
+
+    Stores output under ``skills/<skill_id>/<rev>/normalized/body/`` (or ``normalized/phase_<phase_id>/``
+    when ``phase_id`` is provided) and updates ``skill_set.json`` + revision ``skill.json`` cleanly.
+    """
+    sid = validate_character_id(skill_id)
+    pid_clean = validate_character_id(phase_id) if phase_id is not None else None
+    proj = load_project(projects_root, character_id)
+    pdir = project_dir_for(projects_root, character_id)
+    sset = load_skill_set(projects_root, character_id)
+    skills_map = sset.get("skills", {})
+    if sid not in skills_map:
+        raise FactoryError("SKILL_NOT_FOUND", f"Skill '{sid}' not found")
+
+    srec = dict(skills_map[sid])
+    rev = validate_revision_id(str(srec["revision"]))
+    eff_key = normalize_hex_color(key_color or proj.get("key_color") or "#00FF00")
+    eff_fps = float(fps if fps is not None else (srec.get("timing") or {}).get("fps", 12.0))
+    if not math.isfinite(eff_fps) or eff_fps <= 0.0:
+        raise FactoryError("INVALID_SKILL_TIMING", f"skill '{sid}' fps must be finite > 0")
+    gr, gc = parse_grid_spec(grid)
+
+    if isinstance(source_path, Path):
+        src_p = source_path
+        rel_hint = src_p.name
+    else:
+        raw_src = str(source_path).strip()
+        cand = Path(raw_src)
+        if cand.is_absolute() and cand.is_file():
+            src_p = cand
+            rel_hint = cand.name
+        else:
+            validate_safe_relpath(raw_src)
+            src_p = resolve_safe_path(pdir, raw_src)
+            rel_hint = raw_src
+
+    out_sub = f"phase_{pid_clean}" if pid_clean else "body"
+    norm_rel = f"skills/{sid}/{rev}/normalized/{out_sub}"
+    norm_dir = resolve_safe_path(pdir, norm_rel)
+    eff_cell = tuple(int(v) for v in cell) if cell is not None else None
+    eff_pivot = tuple(int(v) for v in pivot) if pivot is not None else None
+
+    result = normalize_sheet_to_rgba_atlas(
+        src_p,
+        norm_dir,
+        sheet_id=f"{sid}_{out_sub}",
+        role_profile="body",
+        grid=[gr, gc],
+        key_color=eff_key,
+        tolerance=tolerance,
+        chroma_margin=chroma_margin,
+        fringe_passes=fringe_passes,
+        despill_edge=despill_edge,
+        preserve_glow=False,
+        hard_alpha=hard_alpha,
+        cell=eff_cell,
+        pivot=eff_pivot,
+        fps=eff_fps,
+        loop=loop,
+        hold=hold,
+        max_page_size=max_page_size,
+        row_splits=row_splits,
+        col_splits=col_splits,
+        allow_empty_frames=allow_empty_frames,
+        check_key_conflict=check_key_conflict,
+        source_relpath=rel_hint,
+    )
+
+    am_rel = f"{norm_rel}/atlas_manifest.json"
+    qa_rel = f"{norm_rel}/normalization_qa.json"
+    qa = result["qa"]
+    am = result["atlas_manifest"]
+
+    clip_refs = dict(srec.get("clip_refs") or {})
+    if pid_clean:
+        pbc = dict(clip_refs.get("phase_body_clips") or {})
+        pbc[pid_clean] = am_rel
+        clip_refs["phase_body_clips"] = pbc
+    else:
+        clip_refs["body_clip_ref"] = am_rel
+        clip_refs["body_clip_qa_path"] = qa_rel
+        clip_refs["body_clip_source_path"] = rel_hint
+        clip_refs["body_clip_grid"] = [gr, gc]
+        clip_refs["animation_ref"] = am_rel
+    srec["clip_refs"] = clip_refs
+    srec["art_status"] = "VERIFIED" if qa["qa_status"] == "PASS" else "NEEDS_REPAIR"
+
+    sp = resolve_safe_path(pdir, srec["spec_path"])
+    sp.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_json(sp, srec, sort_keys=True)
+    skills_map[sid] = srec
+    save_skill_set(projects_root, character_id, sset)
+
+    return {
+        "ok": bool(result["ok"]),
+        "character_id": character_id,
+        "skill_id": sid,
+        "revision": rev,
+        "phase_id": pid_clean,
+        "normalized_dir": norm_rel,
+        "atlas_manifest_path": am_rel,
+        "normalized_qa_path": qa_rel,
+        "qa_status": qa["qa_status"],
+        "opaque_key_ratio_max": qa["opaque_key_ratio"]["max"],
+        "atlas_roundtrip_ok": qa["atlas_roundtrip_ok"],
+        "frame_count": am["frame_count"],
+        "grid": list(am["grid"]),
+        "qa": qa,
+        "atlas_manifest": am,
+        "skill": srec,
+    }
 
 
 def remove_skill(
@@ -1042,7 +1248,9 @@ def validate_skill_set(
             )
 
         # Cross-refs: VFX & projectile components
-        effect_refs = [vl.get("effect_id") for vl in (rec.get("vfx_layers") or []) if vl.get("effect_id")]
+        layer_eff_ids = [vl.get("effect_id") for vl in (rec.get("vfx_layers") or []) if vl.get("effect_id")]
+        uses_vfx_ids = list(rec.get("uses_vfx") or [])
+        effect_refs = [*layer_eff_ids, *uses_vfx_ids]
         proj_eff = (rec.get("projectile") or {}).get("effect_id") if isinstance(rec.get("projectile"), dict) else None
         if proj_eff:
             effect_refs.append(proj_eff)
@@ -1050,6 +1258,46 @@ def validate_skill_set(
             if (reg_exists or strict_refs) and eff_id not in known_effects:
                 errors.append(
                     {"skill_id": sid, "code": "MISSING_EFFECT_REF", "message": f"effect_id '{eff_id}' not found in component_registry.json"}
+                )
+
+        # Strict uses_vfx vs executable vfx_layers reconciliation
+        if strict_refs:
+            missing_bindings = sorted(set(uses_vfx_ids) - set(layer_eff_ids))
+            if missing_bindings:
+                errors.append(
+                    {
+                        "skill_id": sid,
+                        "code": "SKILL_BINDING_MISSING",
+                        "message": f"Skill '{sid}' declares uses_vfx {missing_bindings} without executable vfx_layers binding",
+                    }
+                )
+            is_body_only = (
+                bool(rec.get("body_only_skill", False))
+                or bool(rec.get("vfx_not_applicable", False))
+                or (rec.get("vfx_applicable", True) is False)
+            )
+            if not layer_eff_ids and not is_body_only and not bool(rec.get("optional", False)):
+                errors.append(
+                    {
+                        "skill_id": sid,
+                        "code": "SKILL_BINDING_MISSING",
+                        "message": f"Skill '{sid}' has zero executable vfx_layers and is not marked body_only_skill/vfx_applicable=false",
+                    }
+                )
+            clip_refs = rec.get("clip_refs") or {}
+            has_any_body_ref = bool(
+                clip_refs.get("body_state")
+                or clip_refs.get("body_clip_ref")
+                or clip_refs.get("animation_ref")
+                or clip_refs.get("phase_body_clips")
+            )
+            if not has_any_body_ref and not bool(rec.get("optional", False)):
+                errors.append(
+                    {
+                        "skill_id": sid,
+                        "code": "SKILL_BINDING_MISSING",
+                        "message": f"Skill '{sid}' has no body_state, body_clip_ref, animation_ref, or phase_body_clips",
+                    }
                 )
 
         # Cross-refs: phase_ids

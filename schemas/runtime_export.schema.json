@@ -68,6 +68,8 @@
     "asset_graph_path": { "type": "string" },
     "readme_path": { "type": "string" },
     "checksums_path": { "type": "string" },
+    "skill_body_atlas_count": { "type": "integer", "minimum": 0 },
+    "phase_skill_resolution": { "type": "object" },
     "gates": {
       "type": "object",
       "required": [
