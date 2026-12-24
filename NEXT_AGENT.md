@@ -3,10 +3,10 @@
 ## Current Status
 
 - Branch: `master`
-- Tested payload commit (CP-04 merge: worker/roles/portable/qc/vfx engine + UI/docs/CI): `14392d4`
-- Milestone: `CP04_AUTOMATED_CHARACTER_FACTORY`
-- Test status on payload commit: **128 passed, 2 skipped** (Windows symlink privilege), **0 failed**
-- Sample & E2E verification: **3 characters / 189 frames / 27 GIFs / 3 contact sheets / 12 atlas pages (`<=1024x1024`)** verified through the same merged factory engine (`shrine_guard` standard 160x160, `obsidian_regent` boss 256x256, `gate_warden` elite 192x192 migrated)
+- Tested payload commit (CP-05 merge: skill/VFX/boss-phase/unified-export/worker core + unified UI/contracts/docs/CI): `610965e`
+- Milestone: `CP05_UNIFIED_SKILL_VFX_BOSS_FACTORY`
+- Test status on payload commit: **146 passed, 2 skipped** (Windows symlink privilege), **0 failed**
+- Sample & E2E verification: **4 characters / 252 core frames / 36 GIFs / 4 contact sheets / real effect-only VFX sheets / boss phase transitions / unified exports / portable v2 bundles** verified through the merged factory engine (`shrine_guard` standard 160x160, `gate_warden` elite 192x192, `obsidian_regent` boss 256x256, `lantern_archer` ranged_archer 160x160)
 - `PRODUCTION_GAME_INTEGRATION_APPROVED=false`
 - `GAME_INTEGRATION_APPROVED=false`
 - Owner visual acceptance: **PENDING** (`owner_approved=false`, `visual_reviewer_pass=false`)
@@ -89,3 +89,20 @@ character-pixel preview --projects-root projects --host 127.0.0.1 --port 8765
 ```
 
 Gates remain: PRODUCTION_GAME_INTEGRATION_APPROVED=false, GAME_INTEGRATION_APPROVED=false, owner visual acceptance PENDING, WINDOWS_STUDIO_NOT_RUN. Confirm exact flags with `factory worker --help` / `factory bundle --help` and `docs/CP04_AUTOMATION_CONTRACT.md` / `docs/PROJECT_PORTABILITY.md`.
+
+## CP-05 Commands (skills, VFX components, boss phases, unified export)
+
+```bash
+character-pixel factory skill propose <id> --projects-root projects --tier boss --role striker --element moonlight
+character-pixel factory skill list <id> --projects-root projects
+character-pixel factory skill validate <id> --projects-root projects
+character-pixel factory vfx list <id> --projects-root projects
+character-pixel factory vfx validate <id> --projects-root projects
+character-pixel factory phase list <id> --projects-root projects
+character-pixel factory phase validate <id> --projects-root projects
+character-pixel factory export-unified <id> --projects-root projects -o outputs/<id>_unified
+character-pixel factory bundle export <id> --projects-root projects -o <id>_v2.zip
+character-pixel factory bundle verify <id>_v2.zip
+```
+
+See `docs/CP05_WORKER_EXECUTION_CONTRACT.md`, `docs/CP05_SKILL_CONTRACT.md`, `docs/CP05_VFX_COMPONENT_CONTRACT.md`, `docs/CP05_BOSS_PHASE_CONTRACT.md`, and `docs/CP05_UNIFIED_EXPORT_CONTRACT.md` for full CP-05 contracts. Gates remain closed (`GAME_INTEGRATION_APPROVED=false`, `PRODUCTION_GAME_INTEGRATION_APPROVED=false`, `owner_visual_acceptance=PENDING`, `windows_studio_ci=WINDOWS_STUDIO_NOT_RUN`).
