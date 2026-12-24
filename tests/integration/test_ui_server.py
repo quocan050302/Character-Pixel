@@ -724,3 +724,55 @@ def test_cp05_skills_vfx_phases_unified_export_and_executor_honesty(isolated_ui_
             json_body={"allow_overwrite": True},
         )
         assert st == 200
+
+        # 8. Strict mode='production' fails closed with HTTP 422 + blocker_codes, and invalid mode returns 400
+        st, _, body = _http_request(
+            f"{base_url}/api/projects/boss_titan/export/unified",
+            method="POST",
+            json_body={"allow_overwrite": True, "mode": "invalid_mode"},
+        )
+        assert st == 400
+
+        st, _, body = _http_request(
+            f"{base_url}/api/projects/boss_titan/export/unified",
+            method="POST",
+            json_body={"allow_overwrite": True, "mode": "production"},
+        )
+        assert st == 422, body.decode("utf-8", errors="replace")
+        uexp_prod = json.loads(body.decode("utf-8"))
+        assert uexp_prod["ok"] is False
+        assert uexp_prod["production_ok"] is False
+        assert isinstance(uexp_prod.get("blocker_codes"), list) and len(uexp_prod["blocker_codes"]) >= 1
+
+        # 9. Minimal runtime export route (preview ok, overwrite 409, production 422)
+        st, _, body = _http_request(
+            f"{base_url}/api/projects/boss_titan/export/runtime",
+            method="POST",
+            json_body={"allow_overwrite": False, "mode": "preview"},
+        )
+        assert st == 200, body.decode("utf-8", errors="replace")
+        rexp = json.loads(body.decode("utf-8"))
+        assert rexp["ok"] is True
+        st, _, _ = _http_request(
+            f"{base_url}/api/projects/boss_titan/export/runtime",
+            method="POST",
+            json_body={"allow_overwrite": False, "mode": "preview"},
+        )
+        assert st == 409
+        st, _, body = _http_request(
+            f"{base_url}/api/projects/boss_titan/export/runtime",
+            method="POST",
+            json_body={"allow_overwrite": True, "mode": "production"},
+        )
+        assert st == 422, body.decode("utf-8", errors="replace")
+        rexp_prod = json.loads(body.decode("utf-8"))
+        assert rexp_prod["ok"] is False
+        assert rexp_prod["production_ok"] is False
+        assert isinstance(rexp_prod.get("blocker_codes"), list) and len(rexp_prod["blocker_codes"]) >= 1
+
+        # 10. Verify UI exposes mode selector and runtime export button
+        st, _, html_bytes = _http_request(f"{base_url}/")
+        assert st == 200
+        html_text = html_bytes.decode("utf-8")
+        assert 'id="expMode"' in html_text
+        assert 'id="expRuntimeExportBtn"' in html_text

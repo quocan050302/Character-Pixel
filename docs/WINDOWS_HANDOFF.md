@@ -118,7 +118,12 @@ See [`FACTORY_WORKFLOW.md`](FACTORY_WORKFLOW.md) and [`BATCH_RESUME.md`](BATCH_R
 ```powershell
 .\.venv\Scripts\python.exe -m character_pixel factory worker doctor --projects-root outputs\factory_smoke\projects --json
 .\.venv\Scripts\python.exe -m character_pixel factory worker status --projects-root outputs\factory_smoke\projects --json
+.\.venv\Scripts\python.exe -m character_pixel factory bundle export ci_smoke_hero --projects-root outputs\factory_smoke\projects --output "outputs\portable test\ci_smoke_hero.zip" --json
+.\.venv\Scripts\python.exe -m character_pixel factory bundle verify "outputs\portable test\ci_smoke_hero.zip" --json
+.\.venv\Scripts\python.exe -m character_pixel factory bundle import "outputs\portable test\ci_smoke_hero.zip" --projects-root "outputs\imported projects" --json
 ```
+
+See [`CP04_AUTOMATION_CONTRACT.md`](CP04_AUTOMATION_CONTRACT.md) and [`PROJECT_PORTABILITY.md`](PROJECT_PORTABILITY.md).
 
 ## CP-05 Unified Skill, VFX, Boss Phase & Export Verification (Windows PowerShell)
 
@@ -127,13 +132,8 @@ See [`FACTORY_WORKFLOW.md`](FACTORY_WORKFLOW.md) and [`BATCH_RESUME.md`](BATCH_R
 .\.venv\Scripts\python.exe -m character_pixel factory skill validate ci_smoke_hero --projects-root outputs\factory_smoke\projects --json
 .\.venv\Scripts\python.exe -m character_pixel factory vfx validate ci_smoke_hero --projects-root outputs\factory_smoke\projects --json
 .\.venv\Scripts\python.exe -m character_pixel factory phase validate ci_smoke_hero --projects-root outputs\factory_smoke\projects --json
-.\.venv\Scripts\python.exe -m character_pixel factory export-unified ci_smoke_hero --projects-root outputs\factory_smoke\projects -o outputs\factory_smoke\unified --allow-overwrite --json
+.\.venv\Scripts\python.exe -m character_pixel factory export-unified ci_smoke_hero --projects-root outputs\factory_smoke\projects -o outputs\factory_smoke\unified --mode preview --allow-overwrite --json
+.\.venv\Scripts\python.exe -m character_pixel factory export-runtime ci_smoke_hero --projects-root outputs\factory_smoke\projects -o outputs\factory_smoke\runtime --mode preview --allow-overwrite --json
 ```
 
-See [`CP05_WORKER_EXECUTION_CONTRACT.md`](CP05_WORKER_EXECUTION_CONTRACT.md) and [`CP05_UNIFIED_EXPORT_CONTRACT.md`](CP05_UNIFIED_EXPORT_CONTRACT.md).
-.\.venv\Scripts\python.exe -m character_pixel factory bundle export ci_smoke_hero --projects-root outputs\factory_smoke\projects --output "outputs\portable test\ci_smoke_hero.zip" --json
-.\.venv\Scripts\python.exe -m character_pixel factory bundle verify "outputs\portable test\ci_smoke_hero.zip" --json
-.\.venv\Scripts\python.exe -m character_pixel factory bundle import "outputs\portable test\ci_smoke_hero.zip" --projects-root "outputs\imported projects" --json
-```
-
-See [`CP04_AUTOMATION_CONTRACT.md`](CP04_AUTOMATION_CONTRACT.md) and [`PROJECT_PORTABILITY.md`](PROJECT_PORTABILITY.md).
+See [`CP05_WORKER_EXECUTION_CONTRACT.md`](CP05_WORKER_EXECUTION_CONTRACT.md), [`CP05_UNIFIED_EXPORT_CONTRACT.md`](CP05_UNIFIED_EXPORT_CONTRACT.md), and [`EXPORT_SCHEMA.md`](EXPORT_SCHEMA.md).
