@@ -147,9 +147,29 @@ def main() -> int:
             assert ph_code == 200 and ph_resp["ok"] is True
             uexp_code, uexp_resp = _post_json(
                 f"{base}/api/projects/smoke_hero/export/unified",
-                {"allow_overwrite": True},
+                {"allow_overwrite": True, "mode": "preview"},
             )
             assert uexp_code == 200 and uexp_resp["ok"] is True
+
+            uexp_prod_code, uexp_prod_resp = _post_json(
+                f"{base}/api/projects/smoke_hero/export/unified",
+                {"allow_overwrite": True, "mode": "production"},
+            )
+            assert uexp_prod_code == 422, f"Expected 422 on incomplete production unified export, got {uexp_prod_code}"
+            assert uexp_prod_resp["production_ok"] is False and isinstance(uexp_prod_resp.get("blocker_codes"), list)
+
+            rexp_code, rexp_resp = _post_json(
+                f"{base}/api/projects/smoke_hero/export/runtime",
+                {"allow_overwrite": True, "mode": "preview"},
+            )
+            assert rexp_code == 200 and rexp_resp["ok"] is True
+
+            rexp_prod_code, rexp_prod_resp = _post_json(
+                f"{base}/api/projects/smoke_hero/export/runtime",
+                {"allow_overwrite": True, "mode": "production"},
+            )
+            assert rexp_prod_code == 422, f"Expected 422 on incomplete production runtime export, got {rexp_prod_code}"
+            assert rexp_prod_resp["production_ok"] is False and isinstance(rexp_prod_resp.get("blocker_codes"), list)
 
             # Security checks: traversal 403 + cross-origin POST 403
             blocked = False

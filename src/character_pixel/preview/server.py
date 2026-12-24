@@ -192,6 +192,21 @@ class UploadValidationError(ValueError):
     """Raised when an uploaded image fails content-type, magic-byte, size, or PIL checks."""
 
 
+class ProductionValidationError(ValueError):
+    """Raised when strict mode='production' export validation fails closed (HTTP 422)."""
+
+    def __init__(self, message: str, *, payload: dict[str, Any]) -> None:
+        super().__init__(message)
+        self.payload = payload
+
+
+def _parse_export_mode(raw: Any) -> str:
+    mode = str(raw if raw is not None else "preview").strip().lower() or "preview"
+    if mode not in ("preview", "production"):
+        raise ValueError("Invalid export mode; expected 'preview' or 'production'.")
+    return mode
+
+
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -3035,9 +3050,116 @@ class PreviewState:
             _atomic_write_json(path, doc)
             return {"ok": True, "character_id": safe_cid, "action": action, "phases": items, "source": "ui_fallback"}
 
+    def _collect_fallback_blockers(self, pdir: Path) -> list[str]:
+        blockers: list[str] = []
+        if not (pdir / "canonical").is_dir() or not any((pdir / "canonical").glob("*")):
+            blockers.append("MISSING_CANONICAL_REF")
+        if not self._skill_set_path(pdir).is_file():
+            blockers.append("MISSING_SKILL_SET")
+        if not self._vfx_registry_path(pdir).is_file():
+            blockers.append("MISSING_VFX_REGISTRY")
+        if not self._phase_manifest_path(pdir).is_file():
+            blockers.append("MISSING_PHASE_MANIFEST")
+        blockers.append("FALLBACK_EXPORTER_NOT_PRODUCTION_VERIFIED")
+        return blockers
+
+    def _call_export_fn(
+        self,
+        exp_fn: Any,
+        safe_cid: str,
+        out_dir: Path,
+        *,
+        allow_overwrite: bool,
+        mode: str,
+    ) -> Any:
+        sig = inspect.signature(exp_fn)
+        params = sig.parameters
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        supports_mode = has_var_kw or "mode" in params
+        if mode == "production" and not supports_mode:
+            err_payload: dict[str, Any] = {
+                "ok": False,
+                "production_ok": False,
+                "mode": "production",
+                "character_id": safe_cid,
+                "blocker_codes": ["STRICT_PRODUCTION_MODE_UNSUPPORTED"],
+                "error": "Underlying exporter does not support strict mode='production' validation.",
+            }
+            raise ProductionValidationError(err_payload["error"], payload=err_payload)
+        kwargs: dict[str, Any] = {"allow_overwrite": allow_overwrite}
+        if supports_mode:
+            kwargs["mode"] = mode
+        with self._lock:
+            return exp_fn(self.projects_root, safe_cid, out_dir, **kwargs)
+
+    def _handle_export_result(
+        self,
+        res: Any,
+        *,
+        safe_cid: str,
+        out_dir: Path,
+        mode: str,
+        source: str,
+        manifest_filename: str,
+    ) -> dict[str, Any]:
+        if isinstance(res, dict):
+            blocker_codes = list(res.get("blocker_codes") or res.get("blockers") or [])
+            prod_ok = res.get("production_ok")
+            is_ok = bool(res.get("ok", True))
+            if mode == "production" and (prod_ok is not True or not is_ok):
+                err_payload: dict[str, Any] = {
+                    **res,
+                    "ok": False,
+                    "production_ok": False,
+                    "mode": "production",
+                    "character_id": safe_cid,
+                    "blocker_codes": blocker_codes or ["PRODUCTION_VALIDATION_FAILED"],
+                    "source": source,
+                    "error": str(res.get("error") or "Production export validation failed."),
+                }
+                raise ProductionValidationError(err_payload["error"], payload=err_payload)
+
+            payload: dict[str, Any] = {
+                "ok": is_ok,
+                "character_id": safe_cid,
+                "mode": res.get("mode", mode),
+                "source": source,
+                **res,
+            }
+            if prod_ok is not None:
+                payload["production_ok"] = bool(prod_ok)
+            if blocker_codes and "blocker_codes" not in payload:
+                payload["blocker_codes"] = blocker_codes
+            if "manifest" not in payload:
+                manifest_obj: dict[str, Any] | None = None
+                m_rel = res.get("manifest_path")
+                candidates: list[Path] = []
+                if isinstance(m_rel, str) and m_rel.strip():
+                    p_cand = Path(m_rel)
+                    candidates.append(p_cand if p_cand.is_absolute() else (out_dir / m_rel))
+                candidates.append(out_dir / manifest_filename)
+                for cand in candidates:
+                    try:
+                        resolved = cand.resolve()
+                        if _is_within(resolved, out_dir) and resolved.is_file():
+                            manifest_obj = _read_json_file(resolved)
+                            break
+                    except Exception:
+                        continue
+                if manifest_obj is None:
+                    gates = res.get("gates") if isinstance(res.get("gates"), dict) else {}
+                    manifest_obj = {
+                        "game_integration_ready": bool(gates.get("game_integration_ready", res.get("game_integration_ready", False))),
+                        "production_ready": bool(gates.get("production_ready", False)),
+                    }
+                payload["manifest"] = manifest_obj
+            return payload
+        return {"ok": True, "character_id": safe_cid, "mode": mode, "result": str(res), "source": source}
+
     def export_unified(self, cid: str, body: dict[str, Any]) -> dict[str, Any]:
         safe_cid, pdir = self._project_root_check(cid)
         allow_overwrite = bool(body.get("allow_overwrite", body.get("overwrite", False)))
+        mode = _parse_export_mode(body.get("mode", "preview"))
         out_dir = (self.projects_root / safe_cid / "builds" / "unified_latest").resolve()
 
         try:
@@ -3045,39 +3167,48 @@ class PreviewState:
 
             exp_fn = getattr(uexp_mod, "export_unified_package", None)
             if callable(exp_fn):
-                with self._lock:
-                    res = exp_fn(self.projects_root, safe_cid, out_dir, allow_overwrite=allow_overwrite)
-                if isinstance(res, dict):
-                    payload: dict[str, Any] = {"ok": True, "character_id": safe_cid, "source": "factory.unified_export", **res}
-                    if "manifest" not in payload:
-                        manifest_obj: dict[str, Any] | None = None
-                        m_rel = res.get("manifest_path")
-                        candidates: list[Path] = []
-                        if isinstance(m_rel, str) and m_rel.strip():
-                            p_cand = Path(m_rel)
-                            candidates.append(p_cand if p_cand.is_absolute() else (out_dir / m_rel))
-                        candidates.append(out_dir / "unified_manifest.json")
-                        for cand in candidates:
-                            try:
-                                resolved = cand.resolve()
-                                if _is_within(resolved, out_dir) and resolved.is_file():
-                                    manifest_obj = _read_json_file(resolved)
-                                    break
-                            except Exception:
-                                continue
-                        if manifest_obj is None:
-                            gates = res.get("gates") if isinstance(res.get("gates"), dict) else {}
-                            manifest_obj = {
-                                "game_integration_ready": bool(gates.get("game_integration_ready", res.get("game_integration_ready", False))),
-                                "production_ready": bool(gates.get("production_ready", False)),
-                            }
-                        payload["manifest"] = manifest_obj
-                    return payload
-                return {"ok": True, "character_id": safe_cid, "result": str(res), "source": "factory.unified_export"}
+                try:
+                    res = self._call_export_fn(exp_fn, safe_cid, out_dir, allow_overwrite=allow_overwrite, mode=mode)
+                except (FileExistsError, FileNotFoundError, PathSecurityError, ProductionValidationError):
+                    raise
+                except Exception as exc:
+                    blockers = getattr(exc, "blocker_codes", None) or getattr(exc, "blockers", None)
+                    if mode == "production" and blockers is not None:
+                        err_payload = {
+                            "ok": False,
+                            "production_ok": False,
+                            "mode": "production",
+                            "character_id": safe_cid,
+                            "blocker_codes": list(blockers),
+                            "source": "factory.unified_export",
+                            "error": str(exc),
+                        }
+                        raise ProductionValidationError(str(exc), payload=err_payload) from exc
+                    raise
+                return self._handle_export_result(
+                    res,
+                    safe_cid=safe_cid,
+                    out_dir=out_dir,
+                    mode=mode,
+                    source="factory.unified_export",
+                    manifest_filename="unified_manifest.json",
+                )
         except ImportError:
             pass
 
         with self._lock:
+            blockers = self._collect_fallback_blockers(pdir)
+            if mode == "production":
+                err_payload = {
+                    "ok": False,
+                    "production_ok": False,
+                    "mode": "production",
+                    "character_id": safe_cid,
+                    "blocker_codes": blockers,
+                    "source": "ui_fallback",
+                    "error": "Strict production export failed validation (fallback mode).",
+                }
+                raise ProductionValidationError(err_payload["error"], payload=err_payload)
             if out_dir.exists() and not allow_overwrite:
                 raise FileExistsError(f"Unified export for '{safe_cid}' already exists (set allow_overwrite=true to replace).")
             out_dir.mkdir(parents=True, exist_ok=True)
@@ -3087,6 +3218,7 @@ class PreviewState:
             manifest = {
                 "schema_version": "1.0.0",
                 "character_id": safe_cid,
+                "mode": "preview",
                 "canonical_rev": self._load_project_canonical_rev(pdir),
                 "skills_count": len(skills_doc.get("skills") or []),
                 "vfx_components_count": len(vfx_doc.get("components") or []),
@@ -3099,6 +3231,86 @@ class PreviewState:
             return {
                 "ok": True,
                 "character_id": safe_cid,
+                "mode": "preview",
+                "production_ok": False,
+                "blocker_codes": blockers,
+                "out_dir": _to_rel_posix(out_dir, self.projects_root),
+                "manifest": manifest,
+                "source": "ui_fallback",
+            }
+
+    def export_runtime(self, cid: str, body: dict[str, Any]) -> dict[str, Any]:
+        safe_cid, pdir = self._project_root_check(cid)
+        allow_overwrite = bool(body.get("allow_overwrite", body.get("overwrite", False)))
+        mode = _parse_export_mode(body.get("mode", "preview"))
+        out_dir = (self.projects_root / safe_cid / "builds" / "runtime_latest").resolve()
+
+        try:
+            from character_pixel.factory import unified_export as uexp_mod  # type: ignore[attr-defined]
+
+            exp_fn = getattr(uexp_mod, "export_runtime_package", None)
+            if callable(exp_fn):
+                try:
+                    res = self._call_export_fn(exp_fn, safe_cid, out_dir, allow_overwrite=allow_overwrite, mode=mode)
+                except (FileExistsError, FileNotFoundError, PathSecurityError, ProductionValidationError):
+                    raise
+                except Exception as exc:
+                    blockers = getattr(exc, "blocker_codes", None) or getattr(exc, "blockers", None)
+                    if mode == "production" and blockers is not None:
+                        err_payload = {
+                            "ok": False,
+                            "production_ok": False,
+                            "mode": "production",
+                            "character_id": safe_cid,
+                            "blocker_codes": list(blockers),
+                            "source": "factory.unified_export",
+                            "error": str(exc),
+                        }
+                        raise ProductionValidationError(str(exc), payload=err_payload) from exc
+                    raise
+                return self._handle_export_result(
+                    res,
+                    safe_cid=safe_cid,
+                    out_dir=out_dir,
+                    mode=mode,
+                    source="factory.unified_export",
+                    manifest_filename="runtime_manifest.json",
+                )
+        except ImportError:
+            pass
+
+        with self._lock:
+            blockers = self._collect_fallback_blockers(pdir)
+            if mode == "production":
+                err_payload = {
+                    "ok": False,
+                    "production_ok": False,
+                    "mode": "production",
+                    "character_id": safe_cid,
+                    "blocker_codes": blockers,
+                    "source": "ui_fallback",
+                    "error": "Strict production runtime export failed validation (fallback mode).",
+                }
+                raise ProductionValidationError(err_payload["error"], payload=err_payload)
+            if out_dir.exists() and not allow_overwrite:
+                raise FileExistsError(f"Runtime export for '{safe_cid}' already exists (set allow_overwrite=true to replace).")
+            out_dir.mkdir(parents=True, exist_ok=True)
+            manifest = {
+                "schema_version": "1.0.0",
+                "package_type": "minimal_runtime",
+                "character_id": safe_cid,
+                "mode": "preview",
+                "canonical_rev": self._load_project_canonical_rev(pdir),
+                "game_integration_ready": False,
+                "production_ready": False,
+            }
+            _atomic_write_json(out_dir / "runtime_manifest.json", manifest)
+            return {
+                "ok": True,
+                "character_id": safe_cid,
+                "mode": "preview",
+                "production_ok": False,
+                "blocker_codes": blockers,
                 "out_dir": _to_rel_posix(out_dir, self.projects_root),
                 "manifest": manifest,
                 "source": "ui_fallback",
@@ -3528,6 +3740,12 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
                     if sub == "export/unified":
                         self._send_json(HTTPStatus.OK, state.export_unified(cid, body))
                         return
+                    if sub == "export/runtime":
+                        self._send_json(HTTPStatus.OK, state.export_runtime(cid, body))
+                        return
+                except ProductionValidationError as exc:
+                    self._send_json(HTTPStatus.UNPROCESSABLE_ENTITY, exc.payload)
+                    return
                 except FileExistsError as exc:
                     self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
                     return

@@ -579,12 +579,20 @@
                   <option value="roblox">roblox</option>
                 </select>
               </label>
+              <label class="field">
+                <span>Export Mode</span>
+                <select id="expMode">
+                  <option value="preview">preview</option>
+                  <option value="production">production (strict)</option>
+                </select>
+              </label>
             </div>
             <div class="action-row mt-8">
               <button id="expValidateBundleBtn" class="btn btn-cyan" type="button">Validate Active Bundle</button>
               <button id="expRunProjectBuildBtn" class="btn btn-gold" type="button">Snapshot Project Build</button>
               <button id="expExportBundleBtn" class="btn btn-secondary" type="button">Export Active Bundle</button>
               <button id="expUnifiedExportBtn" class="btn btn-gold" type="button">Export Unified Package</button>
+              <button id="expRuntimeExportBtn" class="btn btn-secondary" type="button">Export Runtime Package</button>
             </div>
             <pre id="expOutput" class="output-box mt-8">Select a variant and target to validate, build, or export.</pre>
           </div>

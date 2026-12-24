@@ -685,3 +685,8 @@ canvas#spriteCanvas, .pixel-img {
   background: #060418;
   max-width: 100%;
 }
+
+.output-error {
+  border-color: rgba(255, 92, 114, 0.7);
+  color: #ffb3be;
+}

@@ -83,7 +83,12 @@
   async function apiGet(url) {
     const res = await fetch(url, { cache: "no-store" });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    if (!res.ok) {
+      const err = new Error(data.error || `HTTP ${res.status}`);
+      err.status = res.status;
+      err.data = data;
+      throw err;
+    }
     return data;
   }
 
@@ -94,7 +99,12 @@
       body: JSON.stringify(payload || {}),
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    if (!res.ok) {
+      const err = new Error(data.error || `HTTP ${res.status}`);
+      err.status = res.status;
+      err.data = data;
+      throw err;
+    }
     return data;
   }
 
@@ -1746,13 +1756,41 @@
           $("expOutput").textContent = "Select a project first to export a unified package.";
           return;
         }
+        const mode = $("expMode") ? $("expMode").value : "preview";
         try {
           const res = await apiPost(`/api/projects/${encodeURIComponent(state.activeProjectId)}/export/unified`, {
             allow_overwrite: true,
+            mode,
           });
+          $("expOutput").classList.remove("output-error");
           $("expOutput").textContent = JSON.stringify(res, null, 2);
         } catch (err) {
-          $("expOutput").textContent = `ERROR: ${err.message}`;
+          $("expOutput").classList.add("output-error");
+          $("expOutput").textContent = err.data
+            ? `ERROR (${err.status}):\n${JSON.stringify(err.data, null, 2)}`
+            : `ERROR: ${err.message}`;
+        }
+      });
+    }
+    if ($("expRuntimeExportBtn")) {
+      $("expRuntimeExportBtn").addEventListener("click", async () => {
+        if (!state.activeProjectId) {
+          $("expOutput").textContent = "Select a project first to export a minimal runtime package.";
+          return;
+        }
+        const mode = $("expMode") ? $("expMode").value : "preview";
+        try {
+          const res = await apiPost(`/api/projects/${encodeURIComponent(state.activeProjectId)}/export/runtime`, {
+            allow_overwrite: true,
+            mode,
+          });
+          $("expOutput").classList.remove("output-error");
+          $("expOutput").textContent = JSON.stringify(res, null, 2);
+        } catch (err) {
+          $("expOutput").classList.add("output-error");
+          $("expOutput").textContent = err.data
+            ? `ERROR (${err.status}):\n${JSON.stringify(err.data, null, 2)}`
+            : `ERROR: ${err.message}`;
         }
       });
     }

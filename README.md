@@ -22,10 +22,12 @@ UI, and Roblox/generic export bundles.
   enhanced visual/temporal QC, body/VFX layer metadata, portable `.zip` project bundles
   (`factory bundle {export,verify,import}` — see [`docs/PROJECT_PORTABILITY.md`](docs/PROJECT_PORTABILITY.md)),
   and a 10-view local dark-studio UI with capability banner (`AI_EXECUTOR_CONNECTED` / `WAITING_FOR_EXECUTOR`), worker lease/reconcile controls, layer mode toggle, Skill Designer (`view-skills`), VFX & Projectile Workspace (`view-vfx`), and Boss Phase Manager (`view-phases`).
-- **CP-05 Unified Skill, VFX, Boss Phase & Export:**
+- **CP-05 / CP-05.1 Unified Skill, VFX, Boss Phase & Strict Export:**
   `factory skill {propose,add,list,validate}`, `factory vfx {add,list,validate,compose}`,
-  `factory phase {add,list,validate}`, and `factory export-unified` — plus Portable v2 (`2.0.0`) bundles backward-compatible with CP-04 `1.x`.
-  `game_integration_ready` is always `false`.
+  `factory phase {add,list,validate}`, `factory export-unified --mode preview|production`, and
+  `factory export-runtime --mode preview|production` — plus Portable v2 (`2.0.0`) bundles backward-compatible with CP-04 `1.x`.
+  Strict `mode="production"` fails closed (non-zero CLI / HTTP 422 UI with `production_ok: false` + `blocker_codes`) on incomplete packages.
+  `game_integration_ready` is always `false`. See [`docs/EXPORT_SCHEMA.md`](docs/EXPORT_SCHEMA.md) and [`docs/APL_IMPORT_CONTRACT.md`](docs/APL_IMPORT_CONTRACT.md).
 
 ## Two Modes
 
