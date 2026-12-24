@@ -3,9 +3,9 @@
 ## Current Status
 
 - Branch: `master`
-- Tested payload commit (merged Factory Core, Factory UI, Docs/CI + hotfix #93): `a7eca84`
-- Milestone: `CP03_FULL_CHARACTER_FACTORY`
-- Test status on payload commit: **112 passed, 1 skipped** (Windows symlink privilege), **0 failed**; `UI_SMOKE_PASS`; CP-02 regressions **29 passed, 0 failed**
+- Tested payload commit (CP-04 merge: worker/roles/portable/qc/vfx engine + UI/docs/CI): `14392d4`
+- Milestone: `CP04_AUTOMATED_CHARACTER_FACTORY`
+- Test status on payload commit: **128 passed, 2 skipped** (Windows symlink privilege), **0 failed**
 - Sample & E2E verification: **3 characters / 189 frames / 27 GIFs / 3 contact sheets / 12 atlas pages (`<=1024x1024`)** verified through the same merged factory engine (`shrine_guard` standard 160x160, `obsidian_regent` boss 256x256, `gate_warden` elite 192x192 migrated)
 - `PRODUCTION_GAME_INTEGRATION_APPROVED=false`
 - `GAME_INTEGRATION_APPROVED=false`
@@ -63,3 +63,29 @@ character-pixel preview --projects-root projects --host 127.0.0.1 --port 8765
 2. Decide on owner visual sign-off and any optional art re-authoring (e.g., separate VFX layers flagged `ART_REAUTHOR_VFX_REQUIRED`, `obsidian_regent/defeat` facing direction, `obsidian_regent/awaken` frames 1-2 crown crest).
 3. Keep `PRODUCTION_GAME_INTEGRATION_APPROVED=false` and `GAME_INTEGRATION_APPROVED=false` until owner visual acceptance and manual Roblox Studio verification pass.
 4. See `docs/FACTORY_CONTRACT.md`, `docs/FACTORY_WORKFLOW.md`, `docs/GENERATION_PROVIDER.md`, `docs/IDENTITY_LOCK.md`, `docs/ANIMATION_PROFILE.md`, `docs/BATCH_RESUME.md`, and `docs/ANTIGRAVITY_FACTORY_SKILL.md` for full CP-03 contracts.
+
+## CP-04 Commands (worker queue, portable bundles, resume)
+
+### Windows PowerShell
+
+```powershell
+.\.venv\Scripts\python.exe -m character_pixel factory worker doctor --json
+.\.venv\Scripts\python.exe -m character_pixel factory worker status --projects-root projects --json
+.\.venv\Scripts\python.exe -m character_pixel factory worker reconcile --projects-root projects --json
+.\.venv\Scripts\python.exe -m character_pixel factory bundle export <id> --projects-root projects -o <id>.zip
+.\.venv\Scripts\python.exe -m character_pixel factory bundle verify <id>.zip
+.\.venv\Scripts\python.exe -m character_pixel factory bundle import <id>.zip --projects-root <target-projects-root>
+.\.venv\Scripts\python.exe -m character_pixel factory resume --projects-root projects --batch-dir <batch-dir>
+```
+
+### macOS
+
+```bash
+.venv/bin/python -m character_pixel factory worker doctor --json
+.venv/bin/python -m character_pixel factory worker status --projects-root projects --json
+.venv/bin/python -m character_pixel factory bundle export <id> --projects-root projects -o <id>.zip
+.venv/bin/python -m character_pixel factory bundle verify <id>.zip
+.venv/bin/python -m character_pixel factory resume --projects-root projects --batch-dir <batch-dir>
+```
+
+Gates remain: PRODUCTION_GAME_INTEGRATION_APPROVED=false, GAME_INTEGRATION_APPROVED=false, owner visual acceptance PENDING, WINDOWS_STUDIO_NOT_RUN. Confirm exact flags with `factory worker --help` / `factory bundle --help` and `docs/CP04_AUTOMATION_CONTRACT.md` / `docs/PROJECT_PORTABILITY.md`.
