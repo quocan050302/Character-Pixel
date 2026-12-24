@@ -1,9 +1,9 @@
 {
   "project": "Character-Pixel",
   "branch": "master",
-  "tested_payload_commit": "50bc5e6",
-  "note": "tested_payload_commit records the merged and verified payload commit before this handoff docs update (185 tests: 183 passed, 2 skipped, 0 failed); it does not self-hash the commit containing this file.",
-  "milestone": "CP05_2_SKILL_VFX_ART_PIPELINE_HOTFIX",
+  "tested_payload_commit": "fb0f577",
+  "note": "tested_payload_commit records the merged and verified payload commit before this handoff docs update (196 tests: 194 passed, 2 skipped, 0 failed); it does not self-hash the commit containing this file.",
+  "milestone": "CP05_2_1_RUNTIME_PLAYBACK_AND_BOSS_CLOSEOUT",
   "sample_asset": {
     "id": "gate_warden",
     "tier": "elite",
@@ -39,7 +39,9 @@
       ".venv/bin/python -m character_pixel factory status ci_smoke_hero --projects-root outputs/factory_smoke",
       ".venv/bin/python -m character_pixel factory vfx normalize ci_smoke_hero --projects-root outputs/factory_smoke --effect-id <effect_id> --grid 2x3",
       ".venv/bin/python -m character_pixel factory phase normalize ci_smoke_hero --projects-root outputs/factory_smoke --phase-id phase_2 --sheet-kind all",
+      ".venv/bin/python -m character_pixel factory skill normalize ci_smoke_hero --projects-root outputs/factory_smoke --skill-id <skill_id> --source <rel> --grid 2x3 --json",
       ".venv/bin/python -m character_pixel factory verify-runtime outputs/<id>_runtime --max-opaque-key-ratio 0.02",
+      ".venv/bin/python -m character_pixel factory render-runtime-previews outputs/<id>_runtime -o outputs/<id>_previews --json",
       ".venv/bin/python scripts/ui_smoke.py",
       ".venv/bin/python -m character_pixel demo --output-dir outputs/demo",
       ".venv/bin/python -m character_pixel export outputs/demo/manifest.json --target roblox --output-dir outputs/demo/roblox"
@@ -52,7 +54,9 @@
       ".\\.venv\\Scripts\\python.exe -m character_pixel factory status ci_smoke_hero --projects-root outputs/factory_smoke",
       ".\\.venv\\Scripts\\python.exe -m character_pixel factory vfx normalize ci_smoke_hero --projects-root outputs/factory_smoke --effect-id <effect_id> --grid 2x3",
       ".\\.venv\\Scripts\\python.exe -m character_pixel factory phase normalize ci_smoke_hero --projects-root outputs/factory_smoke --phase-id phase_2 --sheet-kind all",
+      ".\\.venv\\Scripts\\python.exe -m character_pixel factory skill normalize ci_smoke_hero --projects-root outputs/factory_smoke --skill-id <skill_id> --source <rel> --grid 2x3 --json",
       ".\\.venv\\Scripts\\python.exe -m character_pixel factory verify-runtime outputs/<id>_runtime --max-opaque-key-ratio 0.02",
+      ".\\.venv\\Scripts\\python.exe -m character_pixel factory render-runtime-previews outputs/<id>_runtime -o outputs/<id>_previews --json",
       ".\\.venv\\Scripts\\python.exe scripts/ui_smoke.py",
       ".\\.venv\\Scripts\\python.exe -m character_pixel demo --output-dir outputs/demo",
       ".\\.venv\\Scripts\\python.exe -m character_pixel export outputs/demo/manifest.json --target roblox --output-dir outputs/demo/roblox"

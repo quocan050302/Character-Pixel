@@ -3,10 +3,10 @@
 ## Current Status
 
 - Branch: `master`
-- Tested payload commit (CP-05.2 merge: role-aware RGBA VFX/phase normalization, zero raw JPEGs in runtime, isolated `verify-runtime`, strict fail-closed gates, managed safe export, UI 403/409/422 wiring, docs & CI timeout): `50bc5e6`
-- Milestone: `CP05_2_SKILL_VFX_ART_PIPELINE_HOTFIX`
-- Test status on payload commit: **183 passed, 2 skipped** (Windows symlink privilege), **0 failed**
-- Sample & E2E verification: CP-05.2 normalized RGBA VFX atlases, 44 before/after composite checks, Boss Phase 2 combat clips, strict production/preview exports, minimal runtime-only playback, and portable v2 bundles verified in local gitignored outputs.
+- Tested payload commit (CP-05.2.1 merge: fail-closed full-timeline multi-layer runtime verifier blocking `12/0`, dedicated & per-phase skill body clips with zero Phase 1 fallback, `factory skill normalize`, `factory render-runtime-previews`, UI coverage ledger & 422 parity, `CORRUPT_RUNTIME_IMAGE`, gate docs & CI checks): `fb0f577`
+- Milestone: `CP05_2_1_RUNTIME_PLAYBACK_AND_BOSS_CLOSEOUT`
+- Test status on payload commit: **194 passed, 2 skipped** (Windows symlink privilege), **0 failed**
+- Sample & E2E verification: CP-05.2.1 **4/4** strict `production_ok=True` (`RAW_JPEG=0`, `opaque_key_ratio_max=0.0`), isolated runtime-only verification **12/12 skills**, **9/9 Boss phase variants**, **257/257 timeline samples / composites**, **48 events**, Shrine `warding_slash` vs `talisman_guard` distinct, Boss `obsidian_regent` Phase 1 & Phase 2 `PHASE_RUNTIME_VERIFIED` in local gitignored outputs.
 - `PRODUCTION_GAME_INTEGRATION_APPROVED=false`
 - `GAME_INTEGRATION_APPROVED=false`
 - Owner visual acceptance: **PENDING** (`owner_approved=false`, `visual_reviewer_pass=false`)
@@ -135,4 +135,22 @@ character-pixel factory export-runtime <id> --projects-root projects -o outputs/
 .\.venv\Scripts\python.exe -m character_pixel factory verify-runtime outputs/<id>_runtime --max-opaque-key-ratio 0.02 --json
 ```
 
-See `docs/BLOCKER_CODE_REGISTRY.md` for all strict production (`422`) and safe-export (`403`/`409`) codes. Safe overwrites require `.character_pixel_managed_export.json` matching `character_id` plus `--allow-overwrite`.
+See `docs/RUNTIME_PLAYBACK_GATE.md` and `docs/BLOCKER_CODE_REGISTRY.md` for all strict production (`422`) and safe-export (`403`/`409`) codes. Safe overwrites require `.character_pixel_managed_export.json` matching `character_id` plus `--allow-overwrite`.
+
+## CP-05.2.1 Commands (dedicated skill body normalize, full-timeline verify & runtime previews)
+
+### macOS
+
+```bash
+.venv/bin/python -m character_pixel factory skill normalize <id> --projects-root projects --skill-id <sid> --source <rel> --grid 2x3 --json
+.venv/bin/python -m character_pixel factory verify-runtime outputs/<id>_runtime.zip --max-opaque-key-ratio 0.02 --json
+.venv/bin/python -m character_pixel factory render-runtime-previews outputs/<id>_runtime.zip -o outputs/<id>_previews --json
+```
+
+### Windows PowerShell
+
+```powershell
+.\.venv\Scripts\python.exe -m character_pixel factory skill normalize <id> --projects-root projects --skill-id <sid> --source <rel> --grid 2x3 --json
+.\.venv\Scripts\python.exe -m character_pixel factory verify-runtime outputs/<id>_runtime.zip --max-opaque-key-ratio 0.02 --json
+.\.venv\Scripts\python.exe -m character_pixel factory render-runtime-previews outputs/<id>_runtime.zip -o outputs/<id>_previews --json
+```
