@@ -22,4 +22,4 @@ echo "[3/4] validate"
 echo "[4/4] export --target roblox"
 "$PY" -m character_pixel export outputs/smoke/manifest.json --target roblox --output-dir outputs/smoke/roblox
 
-echo "Smoke checks passed."
+echo "Smoke checks passed. Preview with: $PY -m character_pixel preview outputs/smoke --open"

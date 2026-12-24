@@ -14,7 +14,7 @@
     "author": "jay6697117",
     "commit": "fe324af8600bb13c1855394de2e5aec2c50179c9"
   },
-  "copied_count": 31,
+  "copied_count": 49,
   "assets": [
     {
       "path": "assets/references/gate_warden.png",
@@ -294,6 +294,168 @@
       "sha256": "8b8c3ab55f34a75a9ace5ad60aaa43a7ef1218970e0aa0ec61f459a8cee8a467",
       "bytes": 44690,
       "notes": "POC-03 golden frame idle/idle_06.png"
+    },
+    {
+      "path": "assets/approved/gate_warden/canonical.png",
+      "source_rel": "assets/approved/gate_warden/canonical.png",
+      "status": "KEEP",
+      "category": "approved_fixture",
+      "sha256": "9c1e1aa96137bfc1d80c151d33f1f22a2ba266faf6b4b3b944d87bae09b27407",
+      "bytes": 40890,
+      "notes": "Recorded for Rule 7 provenance inventory parity"
+    },
+    {
+      "path": "assets/approved/gate_warden/canonical_comparison.png",
+      "source_rel": "assets/approved/gate_warden/canonical_comparison.png",
+      "status": "KEEP",
+      "category": "approved_fixture",
+      "sha256": "1f9f1c11daeb3ede28d317e4d9a6ba193180dd31c7edbfdc7077a411babd0e85",
+      "bytes": 423109,
+      "notes": "Recorded for Rule 7 provenance inventory parity"
+    },
+    {
+      "path": "assets/approved/gate_warden/contact_sheet.png",
+      "source_rel": "assets/approved/gate_warden/contact_sheet.png",
+      "status": "KEEP",
+      "category": "approved_fixture",
+      "sha256": "34f446f17b71eb6697bb5499f873b43d82d712a62e83f3e7794adaecd3885f50",
+      "bytes": 2668900,
+      "notes": "Recorded for Rule 7 provenance inventory parity"
+    },
+    {
+      "path": "assets/approved/gate_warden/gate_warden.png",
+      "source_rel": "assets/approved/gate_warden/gate_warden.png",
+      "status": "KEEP",
+      "category": "approved_fixture",
+      "sha256": "98ea56fbb5f48a4d9b2f2dca03cf0617770fe3771adf3d6e22439f1c375a69d3",
+      "bytes": 1020281,
+      "notes": "Recorded for Rule 7 provenance inventory parity"
+    },
+    {
+      "path": "assets/approved/gate_warden/gate_warden_1.png",
+      "source_rel": "assets/approved/gate_warden/gate_warden_1.png",
+      "status": "KEEP",
+      "category": "approved_fixture",
+      "sha256": "95a09b782b6ab97c9ff942bb7247de3ff19f3d485ec5780febb168807811b977",
+      "bytes": 968669,
+      "notes": "Recorded for Rule 7 provenance inventory parity"
+    },
+    {
+      "path": "assets/approved/gate_warden/gate_warden_2.png",
+      "source_rel": "assets/approved/gate_warden/gate_warden_2.png",
+      "status": "KEEP",
+      "category": "approved_fixture",
+      "sha256": "e6c8eda41281fb090dd64862a513f177a46efa215bfdec416947467bd4b82c2a",
+      "bytes": 618532,
+      "notes": "Recorded for Rule 7 provenance inventory parity"
+    },
+    {
+      "path": "assets/approved/gate_warden/manifest.json",
+      "source_rel": "assets/approved/gate_warden/manifest.json",
+      "status": "KEEP",
+      "category": "approved_fixture",
+      "sha256": "7a9ff4a7fdf522e5712fc7309ea94fafcfecf2e069aaf8006a93458789451626",
+      "bytes": 10181,
+      "notes": "Recorded for Rule 7 provenance inventory parity"
+    },
+    {
+      "path": "assets/raw/gate_warden_ai_lineage.json",
+      "source_rel": "assets/raw/gate_warden_ai_lineage.json",
+      "status": "KEEP",
+      "category": "ai_generated_raw",
+      "sha256": "1b4ba973e4a8116840ac40a0806497d54ff93f266561a6342cfd2721f6a27ac1",
+      "bytes": 4566,
+      "notes": "Recorded for Rule 7 provenance inventory parity"
+    },
+    {
+      "path": "assets/raw/gate_warden_awaken.png",
+      "source_rel": "assets/raw/gate_warden_awaken.png",
+      "status": "KEEP",
+      "category": "ai_generated_raw",
+      "sha256": "4d22fdc2e750b3b4e57fd205b72169b27e6c3f460d612cca491ec6469a8c196e",
+      "bytes": 3153463,
+      "notes": "Recorded for Rule 7 provenance inventory parity"
+    },
+    {
+      "path": "assets/raw/gate_warden_canonical_raw.png",
+      "source_rel": "assets/raw/gate_warden_canonical_raw.png",
+      "status": "KEEP",
+      "category": "ai_generated_raw",
+      "sha256": "f8d24719ab962933b8918407378e24144992e55698fe72205af355a125fd71a6",
+      "bytes": 1013342,
+      "notes": "Recorded for Rule 7 provenance inventory parity"
+    },
+    {
+      "path": "assets/raw/gate_warden_cast.png",
+      "source_rel": "assets/raw/gate_warden_cast.png",
+      "status": "KEEP",
+      "category": "ai_generated_raw",
+      "sha256": "3f217355e7523715ced5715c59f669548173916d648846148c1ccb8b4cce3aa0",
+      "bytes": 1508717,
+      "notes": "Recorded for Rule 7 provenance inventory parity"
+    },
+    {
+      "path": "assets/raw/gate_warden_run.png",
+      "source_rel": "assets/raw/gate_warden_run.png",
+      "status": "KEEP",
+      "category": "ai_generated_raw",
+      "sha256": "8c106ea00c90c32e70ba0d6cd78d15f071567c218836961f05794b0dc971428c",
+      "bytes": 1303185,
+      "notes": "Recorded for Rule 7 provenance inventory parity"
+    },
+    {
+      "path": "assets/raw/gate_warden_ultimate.png",
+      "source_rel": "assets/raw/gate_warden_ultimate.png",
+      "status": "KEEP",
+      "category": "ai_generated_raw",
+      "sha256": "c19a6b8310a7e43c43d596aa9afbf18b2f1fab8b1c3b9aa3710dbf21ec973374",
+      "bytes": 2366825,
+      "notes": "Recorded for Rule 7 provenance inventory parity"
+    },
+    {
+      "path": "assets/raw/gate_warden_victory.png",
+      "source_rel": "assets/raw/gate_warden_victory.png",
+      "status": "KEEP",
+      "category": "ai_generated_raw",
+      "sha256": "408d46a4a63648258670240bb014a517f31497912bb87f674c308a8e3669cee5",
+      "bytes": 1440245,
+      "notes": "Recorded for Rule 7 provenance inventory parity"
+    },
+    {
+      "path": "assets/raw/obsidian_regent_canonical_raw.png",
+      "source_rel": "assets/raw/obsidian_regent_canonical_raw.png",
+      "status": "KEEP",
+      "category": "ai_generated_raw",
+      "sha256": "6b4a0070fcbb2137ae55d90734b2b5250f4dfa24289d8b1e88c899858d036313",
+      "bytes": 1104051,
+      "notes": "Recorded for Rule 7 provenance inventory parity"
+    },
+    {
+      "path": "assets/raw/shrine_guard_canonical_raw.png",
+      "source_rel": "assets/raw/shrine_guard_canonical_raw.png",
+      "status": "KEEP",
+      "category": "ai_generated_raw",
+      "sha256": "2c4017c70828744b547cc34cead738ee86e81961442022df7f9a0444e94f98dc",
+      "bytes": 998320,
+      "notes": "Recorded for Rule 7 provenance inventory parity"
+    },
+    {
+      "path": "assets/references/obsidian_regent.png",
+      "source_rel": "assets/references/obsidian_regent.png",
+      "status": "KEEP",
+      "category": "poc01_reference",
+      "sha256": "5973821ebf85403642f478e20ae664b87514de621b516061f015fbfcd73686ac",
+      "bytes": 579137,
+      "notes": "Recorded for Rule 7 provenance inventory parity"
+    },
+    {
+      "path": "assets/references/shrine_guard.png",
+      "source_rel": "assets/references/shrine_guard.png",
+      "status": "KEEP",
+      "category": "poc01_reference",
+      "sha256": "53225def59edc425b95eb88a7926c6b1d662ad1a119d329989d8330474fea0fc",
+      "bytes": 121779,
+      "notes": "Recorded for Rule 7 provenance inventory parity"
     }
   ],
   "exclusions": [
@@ -320,12 +482,6 @@
       "status": "EXCLUDE",
       "category": "local_caches_secrets",
       "notes": "Local OS/Python caches, virtual environments, and secrets"
-    },
-    {
-      "path": "assets/raw/gate_warden_{run,cast,ultimate,victory,awaken}.png",
-      "status": "RECONSTRUCT",
-      "category": "missing_states",
-      "notes": "42 remaining frames (5 of 9 contract states) not authored in POC-03"
     }
   ]
 }

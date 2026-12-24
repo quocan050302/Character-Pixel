@@ -18,7 +18,7 @@ Zero game-specific dependencies, zero Python/AI dependencies at runtime, and zer
 
 1. Export a Character-Pixel bundle for Roblox:
    ```bash
-   character-pixel export --bundle outputs/demo/gate_warden --target roblox --out outputs/roblox/gate_warden
+   character-pixel export outputs/demo/manifest.json --target roblox --output-dir outputs/roblox/gate_warden
    ```
    *(If fewer than 9 states exist in a POC/preview bundle, pass `--allow-aliases` — aliased states are explicitly marked `is_alias: true` and `production_ready: false`.)*
 

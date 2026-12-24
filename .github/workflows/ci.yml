@@ -28,10 +28,8 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      # Cold clean virtualenv setup.
-      # Note: requirements.lock / requirements.txt pin numpy==2.5.5 (Requires-Python >=3.12).
-      # Installing via `pip install -e ".[dev]"` resolves prebuilt CPU-only wheels cleanly on
-      # both Python 3.11 and 3.12 across Windows and macOS with zero native compiler deps.
+      # Cold clean virtualenv setup using requirements.lock (environment-marked
+      # pins for Python 3.11 and 3.12 on both Windows and macOS).
       - name: Create cold venv and install package (Windows PowerShell)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -40,7 +38,8 @@ jobs:
           $ErrorActionPreference = "Stop"
           python -m venv .venv
           .\.venv\Scripts\python.exe -m pip install --upgrade pip
-          .\.venv\Scripts\python.exe -m pip install --prefer-binary -e ".[dev]"
+          .\.venv\Scripts\python.exe -m pip install --prefer-binary -r requirements.lock
+          .\.venv\Scripts\python.exe -m pip install -e ".[dev]" --no-deps
 
       - name: Create cold venv and install package (macOS bash)
         if: runner.os != 'Windows'
@@ -49,7 +48,8 @@ jobs:
           set -euo pipefail
           python3 -m venv .venv
           .venv/bin/python -m pip install --upgrade pip
-          .venv/bin/python -m pip install --prefer-binary -e ".[dev]"
+          .venv/bin/python -m pip install --prefer-binary -r requirements.lock
+          .venv/bin/python -m pip install -e ".[dev]" --no-deps
 
       - name: Run doctor, pytest, demo, validate, exporters, and headless UI smoke (Windows PowerShell)
         if: runner.os == 'Windows'
@@ -86,8 +86,12 @@ jobs:
           & $py -m character_pixel export outputs\ci_demo\manifest.json --target roblox --output-dir outputs\ci_export_roblox --json | Tee-Object -FilePath "$evDir\export_roblox.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          Write-Host "=== [7/7] headless UI smoke ==="
+          Write-Host "=== [7/8] headless UI smoke ==="
           & $py scripts\ui_smoke.py outputs\ci_demo "$evDir\ui_smoke.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Write-Host "=== [8/8] dump cross-OS atlas pixel hashes ==="
+          & $py scripts\compare_cross_os.py --dump-hashes outputs\ci_demo "$evDir\atlas_pixel_hashes.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           Copy-Item -Force outputs\ci_demo\manifest.json "$evDir\demo_manifest.json"
@@ -104,26 +108,29 @@ jobs:
           EV_DIR="outputs/ci_evidence"
           mkdir -p "$EV_DIR"
 
-          echo "=== [1/7] doctor ==="
+          echo "=== [1/8] doctor ==="
           "$PY" -m character_pixel doctor --json | tee "$EV_DIR/doctor.json"
 
-          echo "=== [2/7] pytest -q ==="
+          echo "=== [2/8] pytest -q ==="
           "$PY" -m pytest -q --junitxml="$EV_DIR/pytest-junit.xml"
 
-          echo "=== [3/7] demo ==="
+          echo "=== [3/8] demo ==="
           "$PY" -m character_pixel demo --output-dir outputs/ci_demo --json | tee "$EV_DIR/demo.json"
 
-          echo "=== [4/7] validate ==="
+          echo "=== [4/8] validate ==="
           "$PY" -m character_pixel validate outputs/ci_demo/manifest.json --json | tee "$EV_DIR/validate.json"
 
-          echo "=== [5/7] export --target generic ==="
+          echo "=== [5/8] export --target generic ==="
           "$PY" -m character_pixel export outputs/ci_demo/manifest.json --target generic --output-dir outputs/ci_export_generic --json | tee "$EV_DIR/export_generic.json"
 
-          echo "=== [6/7] export --target roblox ==="
+          echo "=== [6/8] export --target roblox ==="
           "$PY" -m character_pixel export outputs/ci_demo/manifest.json --target roblox --output-dir outputs/ci_export_roblox --json | tee "$EV_DIR/export_roblox.json"
 
-          echo "=== [7/7] headless UI smoke ==="
+          echo "=== [7/8] headless UI smoke ==="
           "$PY" scripts/ui_smoke.py outputs/ci_demo "$EV_DIR/ui_smoke.json"
+
+          echo "=== [8/8] dump cross-OS atlas pixel hashes ==="
+          "$PY" scripts/compare_cross_os.py --dump-hashes outputs/ci_demo "$EV_DIR/atlas_pixel_hashes.json"
 
           cp outputs/ci_demo/manifest.json "$EV_DIR/demo_manifest.json"
           cp outputs/ci_demo/build_report.json "$EV_DIR/demo_build_report.json"
@@ -136,5 +143,39 @@ jobs:
         with:
           name: ci-evidence-${{ matrix.os }}-py${{ matrix.python-version }}
           path: outputs/ci_evidence/
+          if-no-files-found: warn
+          retention-days: 14
+
+  compare-cross-os:
+    name: Compare decoded RGBA & canonical manifests across OS/Python
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install locked dependencies for RGBA decode check
+        run: python -m pip install --upgrade pip && python -m pip install --prefer-binary -r requirements.lock
+
+      - name: Download all CI evidence artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: outputs/all_ci_evidence
+          pattern: ci-evidence-*
+
+      - name: Compare decoded RGBA pixel hashes and canonical JSON manifests
+        run: python scripts/compare_cross_os.py --compare outputs/all_ci_evidence --min-jobs 4 --report outputs/cross_os_report.json
+
+      - name: Upload cross-OS comparison report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-cross-os-report
+          path: outputs/cross_os_report.json
           if-no-files-found: warn
           retention-days: 14
