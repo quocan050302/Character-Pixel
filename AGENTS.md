@@ -6,7 +6,7 @@ Follow these rules on every code, asset, manifest, script, or doc change.
 - Pipeline, CLI, 9-state animation, atlas, and manifest contract: [`docs/PROJECT_CONTRACT.md`](docs/PROJECT_CONTRACT.md)
 - Versioned target profiles: [`docs/PROFILE_MATRIX.md`](docs/PROFILE_MATRIX.md) (`configs/profiles/*.json`, `schemas/profile.schema.json`)
 - Downstream adapter bridge: [`docs/APL_BRIDGE.md`](docs/APL_BRIDGE.md)
-- Standalone Character Generation Factory (CP-03): [`docs/FACTORY_CONTRACT.md`](docs/FACTORY_CONTRACT.md), [`docs/CP03_BASELINE_AUDIT.md`](docs/CP03_BASELINE_AUDIT.md), [`docs/REUSE_MATRIX.md`](docs/REUSE_MATRIX.md), [`docs/ANTIGRAVITY_FACTORY_SKILL.md`](docs/ANTIGRAVITY_FACTORY_SKILL.md)
+- Standalone Character Generation Factory (CP-03/CP-04): [`docs/FACTORY_CONTRACT.md`](docs/FACTORY_CONTRACT.md), [`docs/CP03_BASELINE_AUDIT.md`](docs/CP03_BASELINE_AUDIT.md), [`docs/REUSE_MATRIX.md`](docs/REUSE_MATRIX.md), [`docs/ANTIGRAVITY_FACTORY_SKILL.md`](docs/ANTIGRAVITY_FACTORY_SKILL.md), [`docs/CP04_BASELINE_AUDIT.md`](docs/CP04_BASELINE_AUDIT.md), [`docs/CP04_REUSE_MATRIX.md`](docs/CP04_REUSE_MATRIX.md), [`docs/CP04_AUTOMATION_CONTRACT.md`](docs/CP04_AUTOMATION_CONTRACT.md), [`docs/CP04_ART_QC_CONTRACT.md`](docs/CP04_ART_QC_CONTRACT.md), [`docs/PROJECT_PORTABILITY.md`](docs/PROJECT_PORTABILITY.md)
 - Live project status (if present): `CURRENT_STATE.json`
 - Manifest validation schemas: [`schemas/manifest.schema.json`](schemas/manifest.schema.json), [`schemas/manifest.v2.schema.json`](schemas/manifest.v2.schema.json)
 - Provenance & licensing records: `docs/PROVENANCE.md`, `THIRD_PARTY_NOTICES.md`, `LICENSE`

@@ -15,10 +15,13 @@ UI, and Roblox/generic export bundles.
   atomic apply with rollback).
 - **Decoupled gates** ([`docs/QUALITY_GATES.md`](docs/QUALITY_GATES.md)): `technical_export_valid`,
   `contract_compatible`, `owner_approved`, and `production_ready` (fail-closed).
-- **Standalone Character Factory (CP-03)** ([`docs/FACTORY_CONTRACT.md`](docs/FACTORY_CONTRACT.md)):
+- **Standalone Character Factory (CP-03/CP-04)** ([`docs/FACTORY_CONTRACT.md`](docs/FACTORY_CONTRACT.md), [`docs/CP04_AUTOMATION_CONTRACT.md`](docs/CP04_AUTOMATION_CONTRACT.md)):
   `character-pixel factory {init,status,plan,generate,import-result,review,repair,build,export,batch,resume,migrate,rollback}`
-  with honest two-mode orchestration (`agent_assisted` emitting `WAITING_FOR_AGENT` job requests,
-  and `offline_manual` for hash-verified local sheets), plus a 7-view local dark-studio UI.
+  plus CP-04 automated worker protocol (`factory worker {doctor,status,claim,complete,fail,reconcile,drain}`),
+  role presets (`tank_shield`, `melee`, `ranged_archer`, `mage`, `floating_support`, `boss`),
+  enhanced visual/temporal QC, body/VFX layer metadata, portable `.zip` project bundles
+  (`factory bundle {export,verify,import}` — see [`docs/PROJECT_PORTABILITY.md`](docs/PROJECT_PORTABILITY.md)),
+  and a 7-view local dark-studio UI with capability banner, worker lease/reconcile controls, and layer mode toggle.
   `game_integration_ready` is always `false`.
 
 ## Two Modes

@@ -58,6 +58,13 @@
     </nav>
 
     <main class="main-area">
+      <div id="capabilityBanner" class="cap-banner" aria-label="Runtime capabilities">
+        <span class="cap-title">CAPABILITIES</span>
+        <span id="capOffline" class="pill pill-ok">OFFLINE_BUILD_AVAILABLE: true</span>
+        <span id="capAgent" class="pill pill-cyan">AGENT_AUTOMATED_AVAILABLE: true</span>
+        <span id="capDirect" class="pill pill-warn">DIRECT_AI_EXECUTION_AVAILABLE: false</span>
+      </div>
+
       <!-- (1) Project Library -->
       <section class="view active" id="view-library">
         <div class="view-head">
@@ -131,15 +138,14 @@
                 </select>
               </label>
               <label class="field">
-                <span>Role</span>
+                <span>Role Preset</span>
                 <select id="ncRole">
-                  <option value="fighter">fighter</option>
-                  <option value="tank">tank</option>
-                  <option value="caster">caster</option>
-                  <option value="assassin">assassin</option>
-                  <option value="support">support</option>
-                  <option value="ranged">ranged</option>
-                  <option value="boss">boss</option>
+                  <option value="tank_shield">tank_shield (ground)</option>
+                  <option value="melee">melee (ground)</option>
+                  <option value="ranged_archer">ranged_archer (ground)</option>
+                  <option value="mage">mage (ground)</option>
+                  <option value="floating_support">floating_support (hover_body)</option>
+                  <option value="boss">boss (ground)</option>
                 </select>
               </label>
               <label class="field">
@@ -165,6 +171,8 @@
                 <input id="ncScale" type="number" min="0.25" max="4" step="0.05" value="1.0" />
               </label>
             </div>
+
+            <div id="ncRoleCue" class="role-cue">Select a role preset to view anchor mode, choreography cues, and chroma-key advisory.</div>
 
             <label class="field">
               <span>Reference Image (PNG / JPEG / WebP, max 10 MiB)</span>
@@ -407,6 +415,14 @@
                 <button id="togglePivotBtn" class="chip active" type="button">Pivot</button>
                 <button id="toggleCanonicalBtn" class="chip active" type="button">Canonical</button>
               </div>
+
+              <div class="tool-group" id="layerModeGroup" role="group" aria-label="Layer preview mode">
+                <span class="tool-label">Layer</span>
+                <button class="chip active" data-layer="composite" type="button">Composite</button>
+                <button class="chip" data-layer="body_only" type="button">Body Only</button>
+                <button class="chip" data-layer="vfx_only" type="button">VFX Only</button>
+                <span id="layerStatusBadge" class="badge">single</span>
+              </div>
             </div>
 
             <div class="viewport-grid" id="viewportGrid">
@@ -578,6 +594,41 @@
           <div class="section-head"><h2>Project Build Version History &amp; Checksums</h2></div>
           <div id="expBuildsList" class="builds-list">No project builds recorded yet.</div>
         </div>
+
+        <div class="card mt-12">
+          <div class="section-head">
+            <h2>Portable Project Bundle (.zip)</h2>
+            <span class="meta-dim">Relative POSIX paths + SHA256SUMS.txt + fail-closed import</span>
+          </div>
+          <div class="two-col">
+            <div>
+              <div class="action-row">
+                <button id="expBundleExportBtn" class="btn btn-gold" type="button">Export Portable Bundle</button>
+              </div>
+              <pre id="expBundleExportOut" class="output-box mt-8">Select a project in Project Library to export a self-contained portable .zip bundle.</pre>
+            </div>
+            <div>
+              <div class="form-grid">
+                <label class="field">
+                  <span>Relative Bundle Path (optional)</span>
+                  <input id="expBundlePath" type="text" placeholder="e.g. _bundles/hero.portable.zip" />
+                </label>
+                <label class="field">
+                  <span>Or Upload .zip</span>
+                  <input id="expBundleFile" type="file" accept=".zip,application/zip" />
+                </label>
+              </div>
+              <label class="check-row">
+                <input id="expBundleOverwrite" type="checkbox" />
+                <span>Allow overwriting existing project</span>
+              </label>
+              <div class="action-row">
+                <button id="expBundleImportBtn" class="btn btn-cyan" type="button">Import &amp; Verify Bundle</button>
+              </div>
+              <pre id="expBundleImportOut" class="output-box mt-8">Ready to import and verify a portable project bundle.</pre>
+            </div>
+          </div>
+        </div>
       </section>
 
       <!-- (7) Batch Queue -->
@@ -599,6 +650,18 @@
           <div class="stat-card"><span class="stat-label">WAITING_FOR_AGENT</span><span id="statWaiting" class="stat-val">0</span></div>
           <div class="stat-card"><span class="stat-label">PAUSED</span><span id="statPaused" class="stat-val">0</span></div>
           <div class="stat-card"><span class="stat-label">CANCELLED</span><span id="statCancelled" class="stat-val">0</span></div>
+        </div>
+
+        <div class="card mt-12">
+          <div class="section-head">
+            <h2>Worker Queue &amp; Lease Status</h2>
+            <div class="action-row">
+              <button id="workerReconcileDryBtn" class="btn btn-secondary btn-xs" type="button">Dry-Run Reconcile</button>
+              <button id="workerReconcileBtn" class="btn btn-warn btn-xs" type="button">Reconcile Expired Leases</button>
+            </div>
+          </div>
+          <div id="workerSummary" class="worker-bar">Loading worker queue status...</div>
+          <pre id="workerLeasesOutput" class="output-box mt-8">No active or expired worker leases.</pre>
         </div>
 
         <div class="card mt-12">

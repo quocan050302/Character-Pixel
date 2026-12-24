@@ -20,3 +20,9 @@ Guides an Antigravity agent (running in an environment with image generation too
 - Never copy private game source code, UI lock screenshots, or unlicensed upstream skill code into this repository.
 - On quota, auth, or IP/rights errors, report `BLOCKED` immediately — do not retry in a loop or fabricate placeholder artwork.
 - If a run crashes after dispatch without a confirmed output, mark it `UNKNOWN_PROVIDER_RESULT` and inspect disk before re-dispatching.
+
+## CP-04 Worker & Bundle Commands
+- Check capabilities before dispatching: `character-pixel factory worker doctor --json`
+- Claim/complete/fail/reconcile jobs atomically: `character-pixel factory worker {status,claim,complete,fail,reconcile,drain}`
+- Export/verify/import portable project archives: `character-pixel factory bundle {export,verify,import}`
+- See [`CP04_AUTOMATION_CONTRACT.md`](CP04_AUTOMATION_CONTRACT.md), [`CP04_ART_QC_CONTRACT.md`](CP04_ART_QC_CONTRACT.md), and [`PROJECT_PORTABILITY.md`](PROJECT_PORTABILITY.md).

@@ -54,3 +54,15 @@ Offline CLI commands do **not** require an AI skill. If you author new sheets wi
 ```
 
 See [`FACTORY_WORKFLOW.md`](FACTORY_WORKFLOW.md) and [`BATCH_RESUME.md`](BATCH_RESUME.md).
+
+## CP-04 Worker & Portable Bundle Verification (macOS bash)
+
+```bash
+.venv/bin/python -m character_pixel factory worker doctor --projects-root outputs/factory_smoke/projects --json
+.venv/bin/python -m character_pixel factory worker status --projects-root outputs/factory_smoke/projects --json
+.venv/bin/python -m character_pixel factory bundle export ci_smoke_hero --projects-root outputs/factory_smoke/projects --output "outputs/portable test/ci_smoke_hero.zip" --json
+.venv/bin/python -m character_pixel factory bundle verify "outputs/portable test/ci_smoke_hero.zip" --json
+.venv/bin/python -m character_pixel factory bundle import "outputs/portable test/ci_smoke_hero.zip" --projects-root "outputs/imported projects" --json
+```
+
+See [`CP04_AUTOMATION_CONTRACT.md`](CP04_AUTOMATION_CONTRACT.md) and [`PROJECT_PORTABILITY.md`](PROJECT_PORTABILITY.md).

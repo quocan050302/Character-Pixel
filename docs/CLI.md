@@ -113,3 +113,31 @@ Standalone Character Generation Factory subcommands (keeping all legacy and `apl
 - `resume --projects-root <dir> --batch-dir <dir>`
 
 See [`FACTORY_WORKFLOW.md`](FACTORY_WORKFLOW.md), [`GENERATION_PROVIDER.md`](GENERATION_PROVIDER.md), and [`BATCH_RESUME.md`](BATCH_RESUME.md).
+
+## `character-pixel factory worker` (CP-04)
+
+Automated agent worker protocol with atomic claim/lease, exponential backoff retries, and crash recovery reconciliation:
+
+`character-pixel factory worker {doctor,status,claim,complete,fail,reconcile,drain}`
+
+- `factory worker doctor [--projects-root <dir>] [--json]` — reports `OFFLINE_BUILD_AVAILABLE=true`, `AGENT_AUTOMATED_AVAILABLE=true`, `DIRECT_AI_EXECUTION_AVAILABLE=false`.
+- `factory worker status --projects-root <dir> [--character-id <id>] [--json]`
+- `factory worker claim --projects-root <dir> ... [--json]`
+- `factory worker complete --projects-root <dir> ... [--json]` (validates `job_id`, canonical revision, SHA-256, path confinement, symlink)
+- `factory worker fail --projects-root <dir> ... [--json]` (max 2 transient retries; immediate `BLOCKED` on quota/auth/rights)
+- `factory worker reconcile --projects-root <dir> [--job-id <id>] [--resolution failed|cancelled|requeue] [--notes <str>] [--json]`
+- `factory worker drain --projects-root <dir> ... [--json]`
+
+See [`CP04_AUTOMATION_CONTRACT.md`](CP04_AUTOMATION_CONTRACT.md).
+
+## `character-pixel factory bundle` (CP-04)
+
+Self-contained, deterministic `.zip` portable project bundles (relative POSIX paths, `SHA256SUMS.txt`, fail-closed import/verify):
+
+`character-pixel factory bundle {export,verify,import}`
+
+- `factory bundle export <character_id> --projects-root <dir> --output <bundle.zip> [--allow-overwrite] [--json]`
+- `factory bundle verify <bundle.zip> [--json]`
+- `factory bundle import <bundle.zip> --projects-root <dir> [--character-id <id>] [--allow-overwrite] [--json]`
+
+See [`PROJECT_PORTABILITY.md`](PROJECT_PORTABILITY.md).
