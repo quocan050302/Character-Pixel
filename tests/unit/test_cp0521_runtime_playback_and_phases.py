@@ -567,11 +567,11 @@ def test_t07_unresolved_ref_and_disguised_jpeg_caught_cleanly(tmp_path: Path) ->
     assert ver_d["raw_jpeg_count"] >= 1
     assert "RAW_JPEG_IN_RUNTIME" in ver_d["blocker_codes"]
 
-    # Corrupt unreadable bytes saved with .png extension -> caught cleanly (no UnidentifiedImageError crash)!
+    # Corrupt unreadable bytes saved with .png extension -> caught cleanly as CORRUPT_RUNTIME_IMAGE (no crash)!
     char_png.write_bytes(b"not-a-valid-image-at-all")
     ver_c = verify_runtime_only_playback(rt_disg)
     assert ver_c["ok"] is False
-    assert "RAW_JPEG_IN_RUNTIME" in ver_c["blocker_codes"]
+    assert "CORRUPT_RUNTIME_IMAGE" in ver_c["blocker_codes"]
 
 
 # --- T08: Distinct body-only skill vs VFX skill (RC-2 Shrine Guard regression) ---
@@ -755,3 +755,75 @@ def test_t10_cli_skill_normalize_verify_and_render_previews(tmp_path: Path) -> N
         jsonschema.validate(json.loads((rt_out / "skills" / "skill_set.json").read_text(encoding="utf-8")), sk_schema)
     except ImportError:
         pass
+
+
+# --- T11 (D1/D2 regression): optional:true / empty skills / skill.phase_ids union ---
+
+
+def test_t11_redteam_d1_d2_no_zero_expected_bypass_and_skill_phase_ids(tmp_path: Path) -> None:
+    root = tmp_path / "projects"
+    pdir = _make_9state_project(root, tmp_path, "t11_boss", tier="boss", role="boss")
+    _add_and_normalize_vfx(root, tmp_path, "t11_boss", "ember_fx")
+    propose_skill_set(root, "t11_boss", tier="boss", role="boss", count=2)
+    for sid in load_skill_set(root, "t11_boss")["skills"]:
+        update_skill(
+            root, "t11_boss", sid,
+            {
+                "phase_ids": ["phase_1", "phase_2"],
+                "art_status": "VERIFIED",
+                "vfx_layers": [{"effect_id": "ember_fx", "layer_order": "front", "start_offset_ms": 0}],
+            },
+        )
+    _add_phase_with_own_clips(
+        root, pdir, "t11_boss", "phase_1", order=0,
+        active_skill_ids=["sovereign_cleave"], common_skill_ids=["void_lance"],
+        next_phase_id="phase_2", include_transition=False, transition_vfx_ref="ember_fx",
+    )
+    _add_phase_with_own_clips(
+        root, pdir, "t11_boss", "phase_2", order=1,
+        active_skill_ids=[], common_skill_ids=[],  # Empty lists on phase_2!
+        next_phase_id=None, include_transition=True, transition_vfx_ref="ember_fx",
+    )
+
+    rt_out = tmp_path / "t11_rt"
+    assert export_minimal_runtime_package(root, "t11_boss", rt_out, mode="production")["ok"] is True
+
+    # D2: Even with empty phase_2 active/common lists, skill.phase_ids MUST pull phase_2 into variants!
+    ver_d2 = verify_runtime_only_playback(rt_out)
+    assert ver_d2["ok"] is True
+    assert ver_d2["phase_variants_expected"] == 4
+    assert ver_d2["phase_variants_rendered"] == 4
+    p2_variants = [r for r in ver_d2["per_skill_results"] if r["phase_id"] == "phase_2"]
+    assert len(p2_variants) == 2
+    assert all(r["body_source_kind"] == "phase_combat_clip" for r in p2_variants)
+
+    # D1a: Marking all skills optional:true with null clip_refs MUST STILL fail closed (cannot dodge expected count!)
+    rt_opt = tmp_path / "t11_opt"
+    shutil.copytree(rt_out, rt_opt)
+    ss_path = rt_opt / "skills" / "skill_set.json"
+    ss = json.loads(ss_path.read_text(encoding="utf-8"))
+    for srec in ss["skills"].values():
+        srec["optional"] = True
+        srec["clip_refs"] = {"body_state": None, "animation_ref": None}
+    atomic_write_json(ss_path, ss, sort_keys=True)
+    _write_sha256sums(rt_opt)
+    ver_opt = verify_runtime_only_playback(rt_opt)
+    assert ver_opt["ok"] is False
+    assert ver_opt["skills_expected"] == 2
+    assert "SKILL_PLAYBACK_EMPTY" in ver_opt["blocker_codes"]
+
+    # D1b: Emptying skills:{} while skill_order & asset_graph still list 2 MUST fail closed!
+    rt_empty = tmp_path / "t11_empty"
+    shutil.copytree(rt_out, rt_empty)
+    ss_e_path = rt_empty / "skills" / "skill_set.json"
+    ss_e = json.loads(ss_e_path.read_text(encoding="utf-8"))
+    ss_e["skills"] = {}
+    atomic_write_json(ss_e_path, ss_e, sort_keys=True)
+    _write_sha256sums(rt_empty)
+    ver_empty = verify_runtime_only_playback(rt_empty)
+    assert ver_empty["ok"] is False
+    assert ver_empty["production_ok"] is False
+    assert ver_empty["skills_expected"] == 2
+    assert ver_empty["skills_rendered"] == 0
+    assert "SKILL_PLAYBACK_EMPTY" in ver_empty["blocker_codes"]
+    assert "SKILL_COVERAGE_INCOMPLETE" in ver_empty["blocker_codes"]

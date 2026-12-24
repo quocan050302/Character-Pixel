@@ -137,13 +137,22 @@ def _copy_normalized_atlas_dir(
     return dst_am_rel, dst_qa_rel, first_page_rel
 
 
-def _is_phase1_or_base_ref(ref: str) -> bool:
+def _is_phase1_or_base_ref(ref: str, *, target_phase_id: str | None = None) -> bool:
     low = ref.strip().lower()
-    return (
-        low.startswith("character/manifest.json#")
-        or "/phase_1/" in low
-        or low.startswith("phases/phase_1/")
-    )
+    if low.startswith("character/manifest.json#"):
+        return True
+    if "/phase_1/" in low or low.startswith("phases/phase_1/"):
+        return True
+    if re.search(r"(^|/)skills/media/[^/]+/body(/|$)", low):
+        return True
+    if target_phase_id:
+        tgt = target_phase_id.strip().lower()
+        m_ph = re.search(r"(^|/)phases/([^/]+)/", low)
+        if m_ph:
+            ref_pid = m_ph.group(2)
+            if ref_pid not in (tgt, "media"):
+                return True
+    return False
 
 
 def _clean_vfx_layer_entry(vl: dict[str, Any]) -> dict[str, Any]:
@@ -322,7 +331,7 @@ def _sanitize_runtime_skills(
                 if not isinstance(pref, str) or not pref.strip():
                     continue
                 pref_s = pref.strip()
-                if pid_key != "phase_1" and _is_phase1_or_base_ref(pref_s):
+                if pid_key != "phase_1" and _is_phase1_or_base_ref(pref_s, target_phase_id=pid_key):
                     if export_mode == "production":
                         raise FactoryError(
                             "PHASE_FALLBACK_TO_PHASE1",
@@ -905,7 +914,7 @@ def _load_atlas_frames_from_runtime(base_dir: Path, am_rel: str) -> tuple[list[I
                     raise FactoryError("ATLAS_TOO_LARGE", f"Runtime atlas page exceeds 1024x1024: {p_entry['path']}")
                 pages[p_idx] = pim.convert("RGBA").copy()
         except (OSError, UnidentifiedImageError) as exc:
-            raise FactoryError("RAW_JPEG_IN_RUNTIME", f"Unreadable runtime atlas page '{p_entry['path']}': {exc}") from exc
+            raise FactoryError("CORRUPT_RUNTIME_IMAGE", f"Unreadable/corrupt runtime atlas page '{p_entry['path']}': {exc}") from exc
     frames: list[Image.Image] = []
     for fe in am.get("frames") or []:
         p_idx = int(fe["page"])
@@ -1220,7 +1229,7 @@ def _resolve_skill_phase_clip(
             explicit = pbc.get(phase_id)
             if isinstance(explicit, str) and explicit.strip():
                 exp_s = explicit.strip()
-                if _is_phase1_or_base_ref(exp_s):
+                if _is_phase1_or_base_ref(exp_s, target_phase_id=phase_id):
                     raise FactoryError(
                         "PHASE_FALLBACK_TO_PHASE1",
                         f"Phase '{phase_id}' skill '{sid}' references phase_1/base clip: {exp_s}",
@@ -1231,7 +1240,7 @@ def _resolve_skill_phase_clip(
                 ce = clips[body_state]
                 c_am = ce.get("atlas_manifest_path")
                 if isinstance(c_am, str) and c_am.strip():
-                    if _is_phase1_or_base_ref(c_am):
+                    if _is_phase1_or_base_ref(c_am, target_phase_id=phase_id):
                         raise FactoryError(
                             "PHASE_FALLBACK_TO_PHASE1",
                             f"Phase '{phase_id}' combat clip '{body_state}' points to phase_1/base: {c_am}",
@@ -1246,7 +1255,7 @@ def _resolve_skill_phase_clip(
                     return frames, fps, loop, hold, ref, "phase_combat_clip"
             if body_state == "idle" and isinstance(phase_rec.get("normalized_appearance_path"), str):
                 app_am = str(phase_rec["normalized_appearance_path"]).strip()
-                if app_am and not _is_phase1_or_base_ref(app_am):
+                if app_am and not _is_phase1_or_base_ref(app_am, target_phase_id=phase_id):
                     return _load_atlas_clip(app_am, "phase_appearance_idle")
             raise FactoryError(
                 "PHASE_SKILL_CLIP_MISSING",
@@ -1420,7 +1429,7 @@ def _evaluate_runtime_package(
                             continue
                         pages[p_idx] = pim.convert("RGBA").copy()
                 except (OSError, UnidentifiedImageError) as exc:
-                    _add("RAW_JPEG_IN_RUNTIME", "character", f"Unreadable character atlas '{p_rel}': {exc}")
+                    _add("CORRUPT_RUNTIME_IMAGE", "character", f"Unreadable/corrupt character atlas '{p_rel}': {exc}")
                     continue
                 kr = float(compute_opaque_key_ratio(pages[p_idx], key_color)["opaque_key_ratio"])
                 opaque_key_max = max(opaque_key_max, kr)
@@ -1483,12 +1492,19 @@ def _evaluate_runtime_package(
                 except FactoryError as exc:
                     _add(exc.code, "effects", f"Effect '{eid}': {exc.message}")
 
-        # 6. Load asset_graph.json uses_vfx edges for cross-check
+        # 6. Load asset_graph.json skill nodes & uses_vfx edges for cross-check
         graph_uses_vfx: dict[str, set[str]] = {}
+        graph_skill_ids: set[str] = set()
         ag_path = rdir / "asset_graph.json"
         if ag_path.is_file():
             try:
                 ag = json.loads(ag_path.read_text(encoding="utf-8"))
+                for node in ag.get("nodes") or []:
+                    nid = str(node.get("id") or "")
+                    if node.get("kind") == "skill" or nid.startswith("skill:"):
+                        sid_n = nid.split(":", 1)[1] if ":" in nid else nid
+                        if sid_n:
+                            graph_skill_ids.add(sid_n)
                 for edge in ag.get("edges") or []:
                     if edge.get("rel") == "uses_vfx":
                         frm = str(edge.get("from") or "")
@@ -1575,24 +1591,76 @@ def _evaluate_runtime_package(
             sset = json.loads(sk_mpath.read_text(encoding="utf-8"))
             skills_map = dict(sset.get("skills") or {})
 
-        required_skill_ids = [
-            sid for sid in sorted(skills_map.keys()) if not bool((skills_map[sid] or {}).get("optional", False))
-        ]
-        skills_expected = len(required_skill_ids)
+        # D1: Expected skills = union(skill_order, skills keys [incl. optional], asset_graph skill nodes, phase active/common ids)
+        phase_declared_skills: set[str] = set()
+        for pid in phase_order:
+            prec = phases_map[pid]
+            for sid in [*(prec.get("active_skill_ids") or []), *(prec.get("common_skill_ids") or [])]:
+                if sid:
+                    phase_declared_skills.add(str(sid))
 
-        # Determine exact (skill_id, phase_id_or_None) variants to verify
+        skill_order_ids = [str(s) for s in (sset.get("skill_order") or []) if s]
+        expected_skill_ids = sorted(
+            set(skill_order_ids) | set(skills_map.keys()) | graph_skill_ids | phase_declared_skills
+        )
+        skills_expected = len(expected_skill_ids)
+
+        # Record any expected skill absent from skills_map as missing_or_skipped (never fail-open 0/0!)
+        for sid in expected_skill_ids:
+            if sid not in skills_map:
+                msg = f"Expected skill '{sid}' listed in skill_order/asset_graph/phases is missing from skills/skill_set.json"
+                _add("SKILL_COVERAGE_INCOMPLETE", "skills", msg)
+                missing_or_skipped.append({"skill_id": sid, "phase_id": None, "reason": "SKILL_COVERAGE_INCOMPLETE", "message": msg})
+                per_skill_results.append(
+                    {
+                        "skill_id": sid,
+                        "phase_id": None,
+                        "ok": False,
+                        "body_ref": None,
+                        "body_source_kind": None,
+                        "vfx_layers": [],
+                        "timeline_samples_expected": 0,
+                        "timeline_samples_rendered": 0,
+                        "events_checked": 0,
+                        "error_code": "SKILL_COVERAGE_INCOMPLETE",
+                        "error": msg,
+                    }
+                )
+
+        # D2: Determine exact (skill_id, phase_id_or_None) variants from BOTH phase manifests AND skill.phase_ids
         variants: list[tuple[str, str | None]] = []
+        seen_variants: set[tuple[str, str | None]] = set()
         skills_in_any_phase: set[str] = set()
         for pid in phase_order:
             prec = phases_map[pid]
             p_skills = list(dict.fromkeys([*(prec.get("active_skill_ids") or []), *(prec.get("common_skill_ids") or [])]))
             for sid in p_skills:
-                if sid in skills_map:
+                if sid in skills_map and (sid, pid) not in seen_variants:
+                    seen_variants.add((sid, pid))
                     variants.append((sid, pid))
                     skills_in_any_phase.add(sid)
                     phase_variants_expected += 1
-        for sid in required_skill_ids:
-            if sid not in skills_in_any_phase:
+        for sid in sorted(skills_map.keys()):
+            srec_p = skills_map[sid] or {}
+            for pid in srec_p.get("phase_ids") or []:
+                pid_s = str(pid)
+                if not pid_s:
+                    continue
+                if pid_s not in phases_map:
+                    msg = f"Skill '{sid}' declares phase_ids entry '{pid_s}' missing from phase_manifest.json"
+                    _add("RUNTIME_REF_UNRESOLVED", "phases", msg)
+                    missing_or_skipped.append({"skill_id": sid, "phase_id": pid_s, "reason": "RUNTIME_REF_UNRESOLVED", "message": msg})
+                    skills_in_any_phase.add(sid)
+                    phase_variants_expected += 1
+                    continue
+                if (sid, pid_s) not in seen_variants:
+                    seen_variants.add((sid, pid_s))
+                    variants.append((sid, pid_s))
+                    skills_in_any_phase.add(sid)
+                    phase_variants_expected += 1
+        for sid in sorted(skills_map.keys()):
+            if sid not in skills_in_any_phase and (sid, None) not in seen_variants:
+                seen_variants.add((sid, None))
                 variants.append((sid, None))
 
         for sid, pid in variants:

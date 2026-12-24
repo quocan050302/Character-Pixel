@@ -1140,7 +1140,13 @@ def run_strict_export_validation(
                 explicit_ref = pbc.get(pid)
                 if isinstance(explicit_ref, str) and explicit_ref:
                     low_ref = explicit_ref.lower()
-                    if low_ref.startswith("character/manifest.json#") or "phases/phase_1/" in low_ref:
+                    is_cross_phase_or_base = (
+                        low_ref.startswith("character/manifest.json#")
+                        or "phases/phase_1/" in low_ref
+                        or "/phase_1/" in low_ref
+                        or "/body/" in low_ref and "skills/media/" in low_ref
+                    )
+                    if is_cross_phase_or_base:
                         _add(
                             "PHASE_FALLBACK_TO_PHASE1",
                             "phases",
