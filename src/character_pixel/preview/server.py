@@ -2789,7 +2789,26 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
                     return
                 except (UploadValidationError, ValueError) as exc:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    code = str(getattr(exc, "code", "") or "").upper()
+                    if code == "OVERWRITE_REFUSED":
+                        self._send_json(HTTPStatus.CONFLICT, {"error": str(exc), "code": code})
+                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY")):
+                        self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc), "code": code})
+                    elif code:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "code": code})
+                    else:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                except Exception as exc:
+                    code = str(getattr(exc, "code", "") or "").upper()
+                    if not code:
+                        raise
+                    if code == "OVERWRITE_REFUSED":
+                        self._send_json(HTTPStatus.CONFLICT, {"error": str(exc), "code": code})
+                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY")):
+                        self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc), "code": code})
+                    else:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "code": code})
                     return
                 self._send_json(HTTPStatus.CREATED, detail)
                 return
@@ -2834,7 +2853,26 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
                     return
                 except ValueError as exc:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    code = str(getattr(exc, "code", "") or "").upper()
+                    if code == "OVERWRITE_REFUSED":
+                        self._send_json(HTTPStatus.CONFLICT, {"error": str(exc), "code": code})
+                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY")):
+                        self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc), "code": code})
+                    elif code:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "code": code})
+                    else:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                except Exception as exc:
+                    code = str(getattr(exc, "code", "") or "").upper()
+                    if not code:
+                        raise
+                    if code == "OVERWRITE_REFUSED":
+                        self._send_json(HTTPStatus.CONFLICT, {"error": str(exc), "code": code})
+                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY")):
+                        self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc), "code": code})
+                    else:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "code": code})
                     return
                 self._send_json(HTTPStatus.OK, res)
                 return
@@ -2875,7 +2913,26 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
                     return
                 except (UploadValidationError, ValueError) as exc:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    code = str(getattr(exc, "code", "") or "").upper()
+                    if code == "OVERWRITE_REFUSED":
+                        self._send_json(HTTPStatus.CONFLICT, {"error": str(exc), "code": code})
+                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY")):
+                        self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc), "code": code})
+                    elif code:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "code": code})
+                    else:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                except Exception as exc:
+                    code = str(getattr(exc, "code", "") or "").upper()
+                    if not code:
+                        raise
+                    if code == "OVERWRITE_REFUSED":
+                        self._send_json(HTTPStatus.CONFLICT, {"error": str(exc), "code": code})
+                    elif any(tok in code for tok in ("TRAVERSAL", "PATH_ESCAPE", "SYMLINK", "ADS", "RESERVED", "SECURITY")):
+                        self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc), "code": code})
+                    else:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "code": code})
                     return
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Route not found."})
