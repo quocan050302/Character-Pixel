@@ -89,3 +89,8 @@ Every built manifest MUST validate against `schemas/manifest.schema.json`:
 5. **ASCII `snake_case` IDs:** Character `id` and state keys match `^[a-z][a-z0-9_]*$`.
 6. **Tiers:** `tier` is restricted to `standard`, `elite`, or `boss`.
 7. **Provenance & license:** Every manifest includes `source_lineage` and `license` fields.
+
+
+## CP-03 Standalone Factory Extension
+
+See [`FACTORY_CONTRACT.md`](FACTORY_CONTRACT.md) for the standalone `projects/<character_id>/` factory lifecycle, honest two-mode provider orchestration (`agent_assisted` vs `offline_manual`), and `GAME_INTEGRATION_APPROVED=false` gate.

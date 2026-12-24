@@ -101,3 +101,14 @@ CI does **not** run Roblox Studio (`WINDOWS_STUDIO_NOT_RUN`). For manual desktop
 - **Script execution disabled:** Use the manual `py -3.11 -m venv .venv` commands above instead of changing global `ExecutionPolicy`.
 - **Port 8765 in use:** Pass `--port 8766` to `character_pixel preview`.
 - **More fixes:** See `docs/TROUBLESHOOTING.md`.
+
+
+## CP-03 Factory Verification (Windows PowerShell)
+
+```powershell
+.\.venv\Scripts\python.exe -m character_pixel factory init ci_smoke_hero --projects-root outputs\factory_smoke\projects --tier standard --profile apl_legacy_9state --json
+.\.venv\Scripts\python.exe -m character_pixel factory plan ci_smoke_hero --projects-root outputs\factory_smoke\projects --profile apl_legacy_9state --json
+.\.venv\Scripts\python.exe -m character_pixel factory status ci_smoke_hero --projects-root outputs\factory_smoke\projects --json
+```
+
+See [`FACTORY_WORKFLOW.md`](FACTORY_WORKFLOW.md) and [`BATCH_RESUME.md`](BATCH_RESUME.md).

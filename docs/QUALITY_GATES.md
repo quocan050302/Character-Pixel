@@ -38,3 +38,8 @@ non-alias art alone:
 - **Roblox Studio Verification:** Manual desktop test required (`WINDOWS_STUDIO_NOT_RUN` in CI).
 - **Production Integration Gate:** `PRODUCTION_GAME_INTEGRATION_APPROVED=false` until both owner
   visual acceptance and manual Studio verification are signed off.
+
+
+## CP-03 Factory Gates
+
+The standalone factory tracks `technical_pass`, `visual_reviewer_pass`, `owner_approved`, `export_compatible`, and `game_integration_ready` (always `false`) independently. Approved canonical revisions are immutable; changing a revision marks downstream states `STALE`. See [`FACTORY_CONTRACT.md`](FACTORY_CONTRACT.md) and [`IDENTITY_LOCK.md`](IDENTITY_LOCK.md).
