@@ -122,9 +122,13 @@ def resolve_safe_child(root: Path, rel_posix: str, *, allow_missing: bool = True
     return candidate
 
 
+_ABS_PATH_IN_STRING_RE = re.compile(
+    r"(?:file://|(?<![A-Za-z0-9_])/(?:Users|home|tmp|var|private)/|(?<![A-Za-z0-9_])[A-Za-z]:[\\/]|(?:^|\s)\\\\[^\\\s]+\\)"
+)
+
+
 def assert_deterministic_payload(obj: Any, location: str = "$") -> None:
     """Ensure JSON payload contains zero timestamps, hostnames, absolute paths, or URIs."""
-    file_uri = "file:" + "//"
     if isinstance(obj, dict):
         for key, value in obj.items():
             if str(key).lower() in _FORBIDDEN_KEY_NAMES:
@@ -137,16 +141,7 @@ def assert_deterministic_payload(obj: Any, location: str = "$") -> None:
         for idx, item in enumerate(obj):
             assert_deterministic_payload(item, f"{location}[{idx}]")
     elif isinstance(obj, str):
-        if (
-            obj.startswith("/Users/")
-            or obj.startswith("/home/")
-            or obj.startswith("/tmp/")
-            or obj.startswith("/var/")
-            or obj.startswith("/private/")
-            or obj.startswith(file_uri)
-            or re.match(r"^[A-Za-z]:[\\/]", obj)
-            or re.match(r"^\\\\[^\\]+\\", obj)
-        ):
+        if _ABS_PATH_IN_STRING_RE.search(obj):
             raise AplBridgeError(
                 "ABSOLUTE_PATH_LEAK",
                 f"Forbidden absolute path or URI in artifact at {location}",

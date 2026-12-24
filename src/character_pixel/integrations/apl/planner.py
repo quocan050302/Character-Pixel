@@ -33,6 +33,7 @@ from character_pixel.integrations.apl.contract import (
 )
 from character_pixel.integrations.apl.packer import (
     find_forbidden_sprite_staging,
+    scan_preexisting_stem_collisions,
     scan_stem_collisions,
 )
 from character_pixel.integrations.apl.patches import (
@@ -59,11 +60,28 @@ def _compute_plan_digest(plan: dict[str, Any]) -> str:
     return sha256_bytes(canonical_json_bytes(body))
 
 
+def _infer_gutter_from_states(states: dict[str, dict[str, Any]]) -> int:
+    """Deterministically infer minimum positive spacing between adjacent frames on a page."""
+    by_page_row: dict[tuple[int, int], list[tuple[int, int]]] = {}
+    for st in states.values():
+        for x, y, w, _h, p_idx in st["frames"]:
+            by_page_row.setdefault((int(p_idx), int(y)), []).append((int(x), int(x) + int(w)))
+    gaps: list[int] = []
+    for intervals in by_page_row.values():
+        ordered = sorted(set(intervals))
+        for (_, end_a), (start_b, _) in zip(ordered, ordered[1:]):
+            gap = start_b - end_a
+            if gap > 0:
+                gaps.append(gap)
+    return min(gaps) if gaps else 0
+
+
 def _load_json_object(path: Path, label: str) -> dict[str, Any]:
     if not path.is_file():
         raise AplBridgeError("MISSING_FILE", f"{label} not found: {path.name}")
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        # utf-8-sig handles UTF-8 BOM files emitted by Windows PowerShell 5.1.
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError) as exc:
         raise AplBridgeError("MALFORMED_JSON", f"Invalid JSON in {label}: {exc}") from exc
     if not isinstance(data, dict):
@@ -238,8 +256,21 @@ def inspect_game_repo(game_root: Path, *, expected_ref: str | None = None) -> di
     key_pngs = list_files(KEY_SHEETS_DIR, {".png"})
     ui_pngs = list_files(UI_DIR, {".png"})
     audio_wavs = list_files(AUDIO_DIR, {".wav"})
+    preexisting_collisions = scan_preexisting_stem_collisions(root)
 
     errors: list[dict[str, str]] = []
+    warnings: list[dict[str, Any]] = []
+    if preexisting_collisions:
+        warnings.append(
+            {
+                "code": "PREEXISTING_STEM_COLLISIONS",
+                "message": (
+                    f"Target has {len(preexisting_collisions)} pre-existing duplicate PNG/WAV stem(s); "
+                    "direct pack.py may fail until resolved. Use asset-only compile/patch workflow."
+                ),
+                "count": len(preexisting_collisions),
+            }
+        )
     if missing_prereqs:
         errors.append(
             {
@@ -293,6 +324,8 @@ def inspect_game_repo(game_root: Path, *, expected_ref: str | None = None) -> di
             "ui_pngs": ui_pngs,
             "audio_wavs": audio_wavs,
         },
+        "preexisting_stem_collisions": preexisting_collisions,
+        "warnings": warnings,
         "errors": errors,
     }
 
@@ -571,6 +604,7 @@ def plan_apl_integration(
 
     normalized_states: dict[str, dict[str, Any]] = {}
     aliased_states: list[str] = []
+    contract_mismatches: list[dict[str, Any]] = []
     for state_name in LEGACY_9_STATES:
         src_st = raw_states[state_name]
         if not isinstance(src_st, dict):
@@ -606,6 +640,45 @@ def plan_apl_integration(
         loop = bool(src_st.get("loop", contract["loop"]))
         hold = bool(src_st.get("hold", contract["hold"]))
         events = _normalize_events(src_st.get("events", contract["events"]), state_name, len(clean_frames))
+        expected_events = _normalize_events(contract["events"], state_name, len(clean_frames))
+
+        if float(fps) != float(contract["fps"]):
+            contract_mismatches.append(
+                {
+                    "code": "CONTRACT_FPS_MISMATCH",
+                    "state": state_name,
+                    "expected": contract["fps"],
+                    "actual": fps,
+                }
+            )
+        if loop != bool(contract["loop"]):
+            contract_mismatches.append(
+                {
+                    "code": "CONTRACT_LOOP_MISMATCH",
+                    "state": state_name,
+                    "expected": bool(contract["loop"]),
+                    "actual": loop,
+                }
+            )
+        if hold != bool(contract["hold"]):
+            contract_mismatches.append(
+                {
+                    "code": "CONTRACT_HOLD_MISMATCH",
+                    "state": state_name,
+                    "expected": bool(contract["hold"]),
+                    "actual": hold,
+                }
+            )
+        if events != expected_events:
+            contract_mismatches.append(
+                {
+                    "code": "CONTRACT_EVENT_MISMATCH",
+                    "state": state_name,
+                    "expected": expected_events,
+                    "actual": events,
+                }
+            )
+
         is_alias = bool(src_st.get("is_alias", False))
         alias_of = src_st.get("alias_of") if is_alias else None
         if is_alias:
@@ -621,9 +694,10 @@ def plan_apl_integration(
             "alias_of": alias_of,
         }
 
-    # Check alias & production_ready policy (fail closed).
+    # Check alias, contract drift, & production_ready policy (fail closed).
     manifest_prod_flag = manifest.get("production_ready")
     has_aliases = bool(aliased_states)
+    contract_compatible = (not has_aliases) and (len(contract_mismatches) == 0)
     if has_aliases and not allow_aliases and not prod_requested:
         raise AplBridgeError(
             "ALIAS_STATE_REJECTED",
@@ -635,6 +709,12 @@ def plan_apl_integration(
             "ALIAS_IN_PRODUCTION_READY",
             "Refusing production_ready plan with aliased states or production_ready=false manifest",
             details={"aliased_states": aliased_states},
+        )
+    if prod_requested and contract_mismatches:
+        raise AplBridgeError(
+            "CONTRACT_MISMATCH_IN_PRODUCTION_READY",
+            f"Refusing production_ready plan with {len(contract_mismatches)} contract drift item(s) vs {profile}",
+            details={"contract_mismatches": contract_mismatches},
         )
 
     missing_approvals: list[str] = []
@@ -653,7 +733,12 @@ def plan_apl_integration(
     cell = [int(cell_raw[0]), int(cell_raw[1])]
     pivot_raw = manifest.get("pivot", [cell[0] // 2, cell[1] - 8])
     pivot = [int(pivot_raw[0]), int(pivot_raw[1])]
-    gutter = int(manifest.get("gutter", 0))
+    if "gutter" in manifest and manifest["gutter"] is not None:
+        gutter = int(manifest["gutter"])
+        gutter_inferred = False
+    else:
+        gutter = _infer_gutter_from_states(normalized_states)
+        gutter_inferred = True
     license_info = manifest.get("license", "UNKNOWN")
 
     options = mapping.get("options", {}) if isinstance(mapping.get("options"), dict) else {}
@@ -737,7 +822,31 @@ def plan_apl_integration(
     if prod_requested:
         approvals_required.append("owner_approved")
 
-    is_production_ready = bool(prod_requested and owner_approved and not has_aliases)
+    is_production_ready = bool(prod_requested and owner_approved and contract_compatible)
+
+    # Record non-blocking diagnostics (contract drift + pre-existing target stem collisions).
+    if contract_mismatches:
+        for mm in contract_mismatches:
+            val_warnings.append(
+                {
+                    "code": mm["code"],
+                    "message": (
+                        f"State {mm['state']!r} differs from {profile} contract: "
+                        f"expected {mm['expected']!r}, got {mm['actual']!r}"
+                    ),
+                }
+            )
+    if inspect_result["preexisting_stem_collisions"]:
+        val_warnings.append(
+            {
+                "code": "PREEXISTING_STEM_COLLISIONS",
+                "message": (
+                    f"Target has {len(inspect_result['preexisting_stem_collisions'])} pre-existing "
+                    "duplicate PNG/WAV stem(s); direct pack.py may fail until resolved."
+                ),
+                "count": len(inspect_result["preexisting_stem_collisions"]),
+            }
+        )
 
     # Write staged payloads & deterministic patches into output_dir (NOT game_root!).
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -827,7 +936,10 @@ def plan_apl_integration(
         },
         "validation_evidence": {
             "technical_export_valid": True,
-            "contract_compatible": not has_aliases,
+            "contract_compatible": contract_compatible,
+            "contract_mismatches": contract_mismatches,
+            "gutter": gutter,
+            "gutter_inferred": gutter_inferred,
             "owner_approved": owner_approved,
             "production_ready": is_production_ready,
             "aliased_states": aliased_states,
@@ -846,6 +958,7 @@ def plan_apl_integration(
         "drift_check": {
             "conflicts": [],
             "collisions": [],
+            "preexisting_stem_collisions": inspect_result["preexisting_stem_collisions"],
             "forbidden_staging_present": [],
             "dirty_paths": inspect_result["target"]["dirty_paths"],
         },

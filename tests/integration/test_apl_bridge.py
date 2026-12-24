@@ -267,7 +267,10 @@ def test_plan_is_deterministic_clean_and_readonly(tmp_path: Path) -> None:
     rects_patch = (out_a / "patches" / "rects_patch.luau").read_text(encoding="utf-8")
     catalog_patch = (out_a / "patches" / "catalog_patch.json").read_text(encoding="utf-8")
     assert "DO NOT wholesale-replace" in rects_patch
-    assert "local PatchEntry = {" in rects_patch
+    assert "actors = {" in rects_patch
+    assert "synth_knight = {" in rects_patch
+    assert '{ 0, 0, 16, 16, "synth_knight" }' in rects_patch
+    assert 'pageKey = "0"' not in rects_patch
     _assert_no_abs_or_timestamps(rects_patch)
     _assert_no_abs_or_timestamps(catalog_patch)
     cat_obj = json.loads(catalog_patch)
@@ -858,3 +861,140 @@ def test_cli_apl_full_workflow_json(tmp_path: Path, capsys: pytest.CaptureFixtur
     rb = json.loads(capsys.readouterr().out)
     assert rb["status"] == "rolled_back"
     assert snapshot_tree_hashes(game) == original_hashes
+
+
+# ---------------------------------------------------------------------------
+# 7. R3/R4 Review Regression Tests
+# ---------------------------------------------------------------------------
+
+def test_contract_drift_gutter_inference_and_page_order_12_pages(tmp_path: Path) -> None:
+    from character_pixel.integrations.apl.patches import serialize_pack_actor_json
+
+    # 1. >=11 pages preserve numeric insertion order (foo_2.png before foo_10.png)
+    pages_12 = [
+        {
+            "index": i,
+            "staged_filename": "hero.png" if i == 0 else f"hero_{i}.png",
+            "sha256": f"{i:064x}",
+        }
+        for i in range(12)
+    ]
+    raw = serialize_pack_actor_json(
+        filename_stem="hero",
+        cell=[16, 16],
+        gutter=2,
+        pivot=[8, 15],
+        license_info="MIT",
+        pages=pages_12,
+        states={},
+    )
+    parsed = json.loads(raw.decode("utf-8"))
+    expected_keys = ["hero.png"] + [f"hero_{i}.png" for i in range(1, 12)]
+    assert list(parsed["pages"].keys()) == expected_keys
+
+    # 2. Contract FPS mismatch sets contract_compatible=False and blocks production_ready
+    game, _ = _make_game_copy(tmp_path)
+    bundle_dir = tmp_path / "bundle_drift"
+    manifest_path = _make_synthetic_bundle(bundle_dir, actor_id="drift_actor", pages_count=1)
+    m_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    m_data["states"]["idle"]["fps"] = 24  # differs from legacy 8 fps
+    del m_data["gutter"]  # force deterministic gutter inference
+    # Shift frames with 2px horizontal gap so inferred gutter == 2
+    m_data["states"]["idle"]["frames"] = [
+        [0, 0, 16, 16, 0],
+        [18, 0, 16, 16, 0],
+        [36, 0, 16, 16, 0],
+        [0, 18, 16, 16, 0],
+        [18, 18, 16, 16, 0],
+        [36, 18, 16, 16, 0],
+    ]
+    manifest_path.write_text(json.dumps(m_data, indent=2) + "\n", encoding="utf-8")
+
+    # Non-production plan succeeds with warning + contract_compatible=False + inferred gutter=2
+    mapping_nonprod = _write_mapping(tmp_path / "map_np.json", _default_mapping(actor_id="drift_actor"))
+    out_np = tmp_path / "plan_np"
+    plan_apl_integration(
+        bundle_path=manifest_path,
+        game_root=game,
+        profile="apl_legacy_9state",
+        mapping_path=mapping_nonprod,
+        output_dir=out_np,
+    )
+    plan_np = json.loads((out_np / "plan.json").read_text(encoding="utf-8"))
+    assert plan_np["validation_evidence"]["contract_compatible"] is False
+    assert plan_np["validation_evidence"]["gutter"] == 2
+    assert plan_np["validation_evidence"]["gutter_inferred"] is True
+    assert any(w["code"] == "CONTRACT_FPS_MISMATCH" for w in plan_np["diagnostics"]["warnings"])
+
+    # Production-ready plan fails closed on contract mismatch even with owner approval
+    mapping_prod = _write_mapping(
+        tmp_path / "map_p.json",
+        _default_mapping(
+            actor_id="drift_actor",
+            approvals={"owner_approved": True, "production_ready_requested": True},
+        ),
+    )
+    with pytest.raises(AplBridgeError) as exc_mm:
+        plan_apl_integration(
+            bundle_path=manifest_path,
+            game_root=game,
+            profile="apl_legacy_9state",
+            mapping_path=mapping_prod,
+            output_dir=tmp_path / "plan_p",
+        )
+    assert exc_mm.value.code == "CONTRACT_MISMATCH_IN_PRODUCTION_READY"
+
+
+def test_preexisting_collisions_bom_midstring_path_and_receipt_dir(tmp_path: Path) -> None:
+    from character_pixel.integrations.apl.security import assert_deterministic_payload
+
+    game, _ = _make_game_copy(tmp_path, mark_sandbox=True)
+    # Introduce a pre-existing unrelated PNG/WAV duplicate stem (committed in target repo)
+    dup_wav = game / "assets" / "original" / "audio" / "panel.wav"
+    dup_wav.write_bytes((game / "assets" / "original" / "audio" / "hit_sfx.wav").read_bytes())
+    env = dict(os.environ)
+    env["GIT_AUTHOR_NAME"] = "Test Bot"
+    env["GIT_AUTHOR_EMAIL"] = "test@example.invalid"
+    env["GIT_COMMITTER_NAME"] = "Test Bot"
+    env["GIT_COMMITTER_EMAIL"] = "test@example.invalid"
+    subprocess.run(["git", "-C", str(game), "add", "assets/original/audio/panel.wav"], check=True, capture_output=True, env=env)
+    subprocess.run(["git", "-C", str(game), "commit", "-m", "preexisting dup stem"], check=True, capture_output=True, env=env)
+
+    ins = inspect_game_repo(game)
+    assert any(c["stem"] == "panel" for c in ins["preexisting_stem_collisions"])
+    assert any(w["code"] == "PREEXISTING_STEM_COLLISIONS" for w in ins["warnings"])
+
+    # UTF-8 BOM mapping.json (as produced by Windows PowerShell 5.1) loads cleanly
+    manifest = _make_synthetic_bundle(tmp_path / "bundle", actor_id="bom_actor", pages_count=1)
+    bom_map = tmp_path / "mapping_bom.json"
+    bom_map.write_text(json.dumps(_default_mapping(actor_id="bom_actor")), encoding="utf-8-sig")
+
+    plan_dir = tmp_path / "plan_bom"
+    plan_apl_integration(
+        bundle_path=manifest,
+        game_root=game,
+        profile="apl_legacy_9state",
+        mapping_path=bom_map,
+        output_dir=plan_dir,
+    )
+    plan_obj = json.loads((plan_dir / "plan.json").read_text(encoding="utf-8"))
+    assert any(c["stem"] == "panel" for c in plan_obj["drift_check"]["preexisting_stem_collisions"])
+    assert any(w["code"] == "PREEXISTING_STEM_COLLISIONS" for w in plan_obj["diagnostics"]["warnings"])
+
+    # Mid-string absolute path rejected by assert_deterministic_payload
+    with pytest.raises(AplBridgeError) as exc_abs:
+        assert_deterministic_payload({"note": "leaked path C:\\secret\\file.png here"})
+    assert exc_abs.value.code == "ABSOLUTE_PATH_LEAK"
+    with pytest.raises(AplBridgeError) as exc_unix:
+        assert_deterministic_payload({"note": "leaked /Users/alice/repo/x.png inside note"})
+    assert exc_unix.value.code == "ABSOLUTE_PATH_LEAK"
+
+    # receipt_dir inside sandbox_root/assets/original/sprites/ refused
+    with pytest.raises(AplBridgeError) as exc_rcpt:
+        apply_apl_plan(
+            plan_path=plan_dir / "plan.json",
+            sandbox_root=game,
+            confirm_sandbox=True,
+            receipt_dir=game / "assets" / "original" / "sprites" / "bad_receipt_dir",
+        )
+    assert exc_rcpt.value.code == "FORBIDDEN_RECEIPT_DIR"

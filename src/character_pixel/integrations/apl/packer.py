@@ -58,16 +58,7 @@ def find_forbidden_sprite_staging(game_root: Path) -> list[str]:
     return found
 
 
-def scan_stem_collisions(
-    game_root: Path,
-    planned_page_targets: list[tuple[str, str]],
-) -> list[dict[str, Any]]:
-    """Detect PNG/WAV filename-stem collisions (case-insensitive) across game assets.
-
-    Args:
-        game_root: Root of the target game repository copy.
-        planned_page_targets: List of (staged_rel_posix, stem) tuples for planned PNG pages.
-    """
+def _collect_existing_stems(game_root: Path) -> dict[str, list[str]]:
     existing_by_stem: dict[str, list[str]] = {}
     for scan_root in COLLISION_SCAN_ROOTS:
         root_dir = resolve_safe_child(game_root, scan_root, allow_missing=True)
@@ -81,8 +72,31 @@ def scan_stem_collisions(
             rel = item.relative_to(game_root).as_posix()
             stem_key = item.stem.lower()
             existing_by_stem.setdefault(stem_key, []).append(rel)
+    return existing_by_stem
 
-    planned_rel_set = {rel.lower() for rel, _ in planned_page_targets}
+
+def scan_preexisting_stem_collisions(game_root: Path) -> list[dict[str, Any]]:
+    """List pre-existing duplicate PNG/WAV stems across game assets (sorted deterministically)."""
+    existing_by_stem = _collect_existing_stems(game_root)
+    duplicates: list[dict[str, Any]] = []
+    for stem_key in sorted(existing_by_stem.keys()):
+        paths = sorted(existing_by_stem[stem_key])
+        if len(paths) > 1:
+            duplicates.append({"stem": stem_key, "paths": paths})
+    return duplicates
+
+
+def scan_stem_collisions(
+    game_root: Path,
+    planned_page_targets: list[tuple[str, str]],
+) -> list[dict[str, Any]]:
+    """Detect PNG/WAV filename-stem collisions (case-insensitive) across game assets.
+
+    Args:
+        game_root: Root of the target game repository copy.
+        planned_page_targets: List of (staged_rel_posix, stem) tuples for planned PNG pages.
+    """
+    existing_by_stem = _collect_existing_stems(game_root)
     planned_by_stem: dict[str, list[str]] = {}
     collisions: list[dict[str, Any]] = []
 
@@ -121,8 +135,6 @@ def scan_stem_collisions(
                 }
             )
 
-    # Also surface any pre-existing PNG/WAV collisions unrelated to our targets (informational only unless overlapping).
-    _ = planned_rel_set
     collisions.sort(
         key=lambda c: (
             c["code"],

@@ -9,6 +9,7 @@ from typing import Any
 from character_pixel.integrations.apl.contract import (
     APL_BRIDGE_VERSION,
     RECEIPT_SCHEMA_VERSION,
+    SPRITES_DIR,
 )
 from character_pixel.integrations.apl.packer import (
     run_packer_isolated,
@@ -110,6 +111,16 @@ def apply_apl_plan(
         )
 
     out_dir = Path(receipt_dir) if receipt_dir is not None else (plan_dir / "applied" / plan["plan_id"])
+    try:
+        out_dir.resolve().relative_to((sandbox_root / SPRITES_DIR).resolve())
+        receipt_inside_sprites = True
+    except ValueError:
+        receipt_inside_sprites = False
+    if receipt_inside_sprites:
+        raise AplBridgeError(
+            "FORBIDDEN_RECEIPT_DIR",
+            f"receipt_dir must never be inside {SPRITES_DIR}/",
+        )
     receipt_path = out_dir / "receipt.json"
 
     # Clean idempotent rerun (no-op) when already applied with exact target hashes.
