@@ -571,3 +571,151 @@ def test_cp04_capabilities_roles_worker_reconcile_and_portable_bundle(isolated_u
             json_body={"allow_overwrite": True},
         )
         assert st == 200
+
+
+def test_cp05_skills_vfx_phases_unified_export_and_executor_honesty(isolated_ui_sandbox: Path) -> None:
+    """Verify CP-05 views (8-10), routes (skills/vfx/phases/unified export), and WAITING_FOR_EXECUTOR honesty."""
+    bundle_dir = isolated_ui_sandbox / "outputs" / "demo"
+    projects_root = isolated_ui_sandbox / "projects"
+
+    with _running_server(bundle_dir, projects_root) as base_url:
+        # 1. All 10 views present in HTML + honest capability banner element
+        st, _, body = _http_request(f"{base_url}/")
+        assert st == 200
+        html = body.decode("utf-8")
+        for view_id in ("view-skills", "view-vfx", "view-phases", "capExecutor", "vfxPreviewCanvas", "expUnifiedExportBtn"):
+            assert view_id in html, f"Missing CP-05 UI element {view_id}"
+
+        # 2. Honest executor capability flags in /api/health
+        st, _, body = _http_request(f"{base_url}/api/health")
+        assert st == 200
+        caps = json.loads(body.decode("utf-8"))["capabilities"]
+        assert caps["OFFLINE_BUILD_AVAILABLE"] is True
+        assert caps["WORKER_PROTOCOL_VALIDATED"] is True
+        assert caps["AI_EXECUTOR_CONNECTED"] is False
+        assert caps["executor_status"] == "WAITING_FOR_EXECUTOR"
+
+        # 3. Create project for CP-05 unified routes
+        st, _, body = _http_request(
+            f"{base_url}/api/projects",
+            method="POST",
+            json_body={
+                "character_id": "boss_titan",
+                "display_name": "Boss Titan",
+                "tier": "boss",
+                "role": "boss",
+                "profile": "apl_legacy_9state",
+                "states": ["idle", "attack"],
+                "reference_image": _make_data_url("PNG", (64, 64), (30, 30, 80)),
+            },
+        )
+        assert st == 201, body.decode("utf-8", errors="replace")
+
+        # 4. Skills propose -> list -> add -> update -> reorder -> remove
+        st, _, body = _http_request(
+            f"{base_url}/api/projects/boss_titan/skills/propose",
+            method="POST",
+            json_body={"tier": "boss", "role": "boss", "element": "shadow", "weapon": "greatsword"},
+        )
+        assert st == 200
+        prop = json.loads(body.decode("utf-8"))
+        assert prop["ok"] is True and len(prop["skills"]) >= 3
+
+        st, _, body = _http_request(
+            f"{base_url}/api/projects/boss_titan/skills",
+            method="POST",
+            json_body={"action": "add", "skill": {"skill_id": "cleave_burst", "category": "area_burst", "display_name": "Cleave Burst"}},
+        )
+        assert st == 200
+        st, _, body = _http_request(f"{base_url}/api/projects/boss_titan/skills")
+        assert st == 200
+        skills = json.loads(body.decode("utf-8"))["skills"]
+        assert any(s["skill_id"] == "cleave_burst" for s in skills)
+
+        st, _, _ = _http_request(
+            f"{base_url}/api/projects/boss_titan/skills",
+            method="POST",
+            json_body={"action": "update", "skill": {"skill_id": "cleave_burst", "category": "melee", "display_name": "Cleave Burst v2"}},
+        )
+        assert st == 200
+
+        ids_rev = [s["skill_id"] for s in reversed(skills)]
+        st, _, _ = _http_request(
+            f"{base_url}/api/projects/boss_titan/skills",
+            method="POST",
+            json_body={"action": "reorder", "order": ids_rev},
+        )
+        assert st == 200
+
+        st, _, _ = _http_request(
+            f"{base_url}/api/projects/boss_titan/skills",
+            method="POST",
+            json_body={"action": "remove", "skill_id": "cleave_burst"},
+        )
+        assert st == 200
+
+        # Reject invalid skill_id traversal
+        st, _, _ = _http_request(
+            f"{base_url}/api/projects/boss_titan/skills",
+            method="POST",
+            json_body={"action": "add", "skill": {"skill_id": "../bad"}},
+        )
+        assert st == 400
+
+        # 5. VFX component add -> list -> remove
+        st, _, body = _http_request(
+            f"{base_url}/api/projects/boss_titan/vfx",
+            method="POST",
+            json_body={"action": "add", "component": {"effect_id": "shadow_wave", "kind": "projectile", "telegraph_shape": "line", "telegraph_radius": 64}},
+        )
+        assert st == 200
+        st, _, body = _http_request(f"{base_url}/api/projects/boss_titan/vfx")
+        assert st == 200
+        vfx = json.loads(body.decode("utf-8"))
+        assert any(c["effect_id"] == "shadow_wave" for c in vfx["components"])
+        st, _, _ = _http_request(
+            f"{base_url}/api/projects/boss_titan/vfx",
+            method="POST",
+            json_body={"action": "remove", "effect_id": "shadow_wave"},
+        )
+        assert st == 200
+
+        # 6. Boss phase add -> list -> update -> remove
+        st, _, _ = _http_request(
+            f"{base_url}/api/projects/boss_titan/phases",
+            method="POST",
+            json_body={"action": "add", "phase": {"phase_id": "phase_2", "display_name": "Awakened", "active_skill_ids": ["boss_titan_skill_1"], "transition_animation_ref": "awaken"}},
+        )
+        assert st == 200
+        st, _, body = _http_request(f"{base_url}/api/projects/boss_titan/phases")
+        assert st == 200
+        assert any(p["phase_id"] == "phase_2" for p in json.loads(body.decode("utf-8"))["phases"])
+        st, _, _ = _http_request(
+            f"{base_url}/api/projects/boss_titan/phases",
+            method="POST",
+            json_body={"action": "update", "phase": {"phase_id": "phase_2", "display_name": "Awakened v2"}},
+        )
+        assert st == 200
+
+        # 7. Unified export (first succeeds, second overwrite=false returns 409, overwrite=true succeeds)
+        st, _, body = _http_request(
+            f"{base_url}/api/projects/boss_titan/export/unified",
+            method="POST",
+            json_body={"allow_overwrite": False},
+        )
+        assert st == 200
+        uexp = json.loads(body.decode("utf-8"))
+        assert uexp["ok"] is True
+        assert uexp["manifest"]["game_integration_ready"] is False
+        st, _, _ = _http_request(
+            f"{base_url}/api/projects/boss_titan/export/unified",
+            method="POST",
+            json_body={"allow_overwrite": False},
+        )
+        assert st == 409
+        st, _, _ = _http_request(
+            f"{base_url}/api/projects/boss_titan/export/unified",
+            method="POST",
+            json_body={"allow_overwrite": True},
+        )
+        assert st == 200

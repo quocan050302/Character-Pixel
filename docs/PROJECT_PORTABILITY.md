@@ -34,3 +34,12 @@ Both CLI (`factory bundle import` / `verify`) and Factory UI (`POST /api/project
 ## 4. CI Verification
 
 GitHub Actions (`.github/workflows/ci.yml`) step `[11/11]` verifies `factory worker doctor` + portable bundle export -> `verify` -> clean-dir `import` into a directory **with spaces in the path** -> `status` (verify-only; full offline rebuild & decoded-RGBA equality roundtrip is verified in the factory/acceptance test suite) on both `windows-latest` and `macos-latest`.
+
+## 5. Portable v2 (CP-05)
+
+Portable bundles now support schema `2.0.0` (while remaining 100% backward-compatible with CP-04 `1.x` bundles). When present, bundles automatically emit `2.0.0` and include:
+- `skill_set.json` and `skills/<skill_id>/<rev>/skill.json`
+- `component_registry.json` and `effects/<effect_id>/<rev>/`
+- `phase_manifest.json` and `phases/<phase_id>/<rev>/phase.json`
+
+CI step `[12/12]` verifies `skill propose/validate` -> `vfx validate` -> `phase validate` -> `export-unified` -> `bundle export/verify` on both Windows and macOS.

@@ -48,6 +48,15 @@
       <button class="nav-tab" data-view="batch" type="button">
         <span class="nav-num">7</span><span>Batch Queue</span>
       </button>
+      <button class="nav-tab" data-view="skills" type="button">
+        <span class="nav-num">8</span><span>Skill Designer</span>
+      </button>
+      <button class="nav-tab" data-view="vfx" type="button">
+        <span class="nav-num">9</span><span>VFX Workspace</span>
+      </button>
+      <button class="nav-tab" data-view="phases" type="button">
+        <span class="nav-num">10</span><span>Boss Phases</span>
+      </button>
 
       <div class="sidenav-footer">
         <div class="honesty-note">
@@ -63,6 +72,7 @@
         <span id="capOffline" class="pill pill-ok">OFFLINE_BUILD_AVAILABLE: true</span>
         <span id="capAgent" class="pill pill-cyan">AGENT_AUTOMATED_AVAILABLE: true</span>
         <span id="capDirect" class="pill pill-warn">DIRECT_AI_EXECUTION_AVAILABLE: false</span>
+        <span id="capExecutor" class="pill pill-warn">WAITING_FOR_EXECUTOR</span>
       </div>
 
       <!-- (1) Project Library -->
@@ -574,6 +584,7 @@
               <button id="expValidateBundleBtn" class="btn btn-cyan" type="button">Validate Active Bundle</button>
               <button id="expRunProjectBuildBtn" class="btn btn-gold" type="button">Snapshot Project Build</button>
               <button id="expExportBundleBtn" class="btn btn-secondary" type="button">Export Active Bundle</button>
+              <button id="expUnifiedExportBtn" class="btn btn-gold" type="button">Export Unified Package</button>
             </div>
             <pre id="expOutput" class="output-box mt-8">Select a variant and target to validate, build, or export.</pre>
           </div>
@@ -681,6 +692,251 @@
               </thead>
               <tbody id="batchTableBody"></tbody>
             </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- (8) Skill Designer / Library -->
+      <section class="view" id="view-skills">
+        <div class="view-head">
+          <div>
+            <h1>Skill Designer / Library</h1>
+            <p class="view-sub">Design, propose, edit, remove, and reorder data-driven skills without altering the legacy 9-state contract.</p>
+          </div>
+          <div class="view-head-actions">
+            <span id="skillsRevBadge" class="badge">rev: none</span>
+            <button id="skillsRefreshBtn" class="btn btn-secondary" type="button">Reload Skills</button>
+          </div>
+        </div>
+
+        <div id="skillsEmptyBanner" class="banner banner-warn">Select or create a project in Project Library to manage its skill set.</div>
+
+        <div id="skillsWorkspace" hidden>
+          <div class="card">
+            <div class="section-head"><h2>Propose Skill Set</h2></div>
+            <div class="form-grid">
+              <label class="field">
+                <span>Tier</span>
+                <select id="skPropTier">
+                  <option value="standard">standard</option>
+                  <option value="elite">elite</option>
+                  <option value="mini_boss">mini_boss</option>
+                  <option value="boss">boss</option>
+                  <option value="raid_boss">raid_boss</option>
+                </select>
+              </label>
+              <label class="field"><span>Role</span><input id="skPropRole" type="text" value="melee" /></label>
+              <label class="field"><span>Element</span><input id="skPropElement" type="text" value="neutral" /></label>
+              <label class="field"><span>Weapon</span><input id="skPropWeapon" type="text" value="blade" /></label>
+            </div>
+            <div class="action-row">
+              <button id="skProposeBtn" class="btn btn-gold" type="button">Propose Skill Set</button>
+            </div>
+          </div>
+
+          <div class="card mt-12">
+            <div class="section-head">
+              <h2>Skill Library</h2>
+              <span id="skillsCountBadge" class="badge">0 skills</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Skill ID</th>
+                    <th>Category</th>
+                    <th>Linked Rev</th>
+                    <th>Art Status</th>
+                    <th>Timing / Markers</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="skillsTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card mt-12">
+            <div class="section-head"><h2>Add / Edit Skill</h2></div>
+            <div class="form-grid">
+              <label class="field"><span>Skill ID</span><input id="skId" type="text" placeholder="e.g. slash_arc" /></label>
+              <label class="field"><span>Display Name</span><input id="skName" type="text" placeholder="e.g. Slash Arc" /></label>
+              <label class="field">
+                <span>Category</span>
+                <select id="skCategory">
+                  <option value="melee">melee</option>
+                  <option value="ranged">ranged</option>
+                  <option value="magic">magic</option>
+                  <option value="buff">buff</option>
+                  <option value="support">support</option>
+                  <option value="area_burst">area_burst</option>
+                  <option value="summon">summon</option>
+                  <option value="dash">dash</option>
+                  <option value="transformation">transformation</option>
+                </select>
+              </label>
+              <label class="field"><span>Choreography</span><input id="skChoreo" type="text" placeholder="windup -> strike -> recover" /></label>
+              <label class="field"><span>Timing JSON</span><input id="skTiming" type="text" value='{"windup_frames":2,"active_frames":2,"recovery_frames":2,"fps":12}' /></label>
+              <label class="field"><span>Event Markers JSON</span><input id="skEvents" type="text" value='[{"name":"impact","frame":2}]' /></label>
+              <label class="field"><span>Telegraph Hint JSON</span><input id="skTelegraph" type="text" value='{"shape":"circle","radius":48,"debug_preview_only":true}' /></label>
+              <label class="field"><span>Projectile Hint JSON</span><input id="skProjectile" type="text" value='{"enabled":false,"speed":0,"arc":"straight"}' /></label>
+            </div>
+            <div class="action-row">
+              <button id="skAddBtn" class="btn btn-cyan" type="button">Add Skill</button>
+              <button id="skUpdateBtn" class="btn btn-gold" type="button">Update Skill</button>
+            </div>
+            <pre id="skillsOutput" class="output-box mt-8">Ready.</pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- (9) VFX & Projectile Workspace -->
+      <section class="view" id="view-vfx">
+        <div class="view-head">
+          <div>
+            <h1>VFX &amp; Projectile Workspace</h1>
+            <p class="view-sub">Manage independent VFX, projectile, trail, impact, and telegraph components. Geometry overlays are clearly labelled as debug preview only.</p>
+          </div>
+          <div class="view-head-actions">
+            <span id="vfxEngineBadge" class="pill pill-muted">ENGINE: pending</span>
+            <span id="vfxRealArtBadge" class="pill pill-warn">REAL_ART: false</span>
+          </div>
+        </div>
+
+        <div id="vfxEmptyBanner" class="banner banner-warn">Select or create a project in Project Library to manage VFX components.</div>
+
+        <div id="vfxWorkspace" hidden>
+          <div class="two-col">
+            <div class="card">
+              <div class="section-head">
+                <h2>Component Registry</h2>
+                <span id="vfxCountBadge" class="badge">0 components</span>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Effect ID</th>
+                      <th>Kind</th>
+                      <th>Rev</th>
+                      <th>FPS / Frames</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody id="vfxTableBody"></tbody>
+                </table>
+              </div>
+              <div class="form-grid mt-12">
+                <label class="field"><span>Effect ID</span><input id="vfxId" type="text" placeholder="e.g. slash_vfx" /></label>
+                <label class="field">
+                  <span>Kind</span>
+                  <select id="vfxKind">
+                    <option value="vfx">vfx</option>
+                    <option value="projectile">projectile</option>
+                    <option value="trail">trail</option>
+                    <option value="impact">impact</option>
+                    <option value="telegraph">telegraph</option>
+                  </select>
+                </label>
+                <label class="field"><span>Telegraph Shape</span>
+                  <select id="vfxShape">
+                    <option value="circle">circle</option>
+                    <option value="cone">cone</option>
+                    <option value="rect">rect</option>
+                    <option value="line">line</option>
+                    <option value="ring">ring</option>
+                  </select>
+                </label>
+                <label class="field"><span>Radius / Range</span><input id="vfxRadius" type="number" min="0" value="48" /></label>
+                <label class="field"><span>Projectile Speed</span><input id="vfxSpeed" type="number" min="0" value="240" /></label>
+                <label class="field"><span>FPS</span><input id="vfxFps" type="number" min="1" value="12" /></label>
+              </div>
+              <div class="action-row">
+                <button id="vfxAddBtn" class="btn btn-cyan" type="button">Add Component</button>
+              </div>
+              <pre id="vfxOutput" class="output-box mt-8">Ready.</pre>
+            </div>
+
+            <div class="card">
+              <div class="section-head">
+                <h2>Composite &amp; Debug Geometry Preview</h2>
+                <span class="pill pill-warn">METADATA DEBUG PREVIEW — NOT AI ART</span>
+              </div>
+              <div class="tool-group mb-8">
+                <span class="tool-label">Mode</span>
+                <button class="chip active" data-vfx-mode="composite" type="button">Composite</button>
+                <button class="chip" data-vfx-mode="body_only" type="button">Body Only</button>
+                <button class="chip" data-vfx-mode="vfx_only" type="button">VFX Only</button>
+                <button id="vfxDebugToggle" class="chip active" type="button">Telegraph Overlay</button>
+              </div>
+              <div class="canvas-stage bg-battle mt-8">
+                <canvas id="vfxPreviewCanvas" width="320" height="220" aria-label="VFX telegraph and projectile path debug preview"></canvas>
+              </div>
+              <div class="meta-dim mt-8" id="vfxPreviewCaption">Showing projectile path &amp; telegraph geometry debug overlay.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- (10) Boss Phase Manager -->
+      <section class="view" id="view-phases">
+        <div class="view-head">
+          <div>
+            <h1>Boss Phase Manager</h1>
+            <p class="view-sub">Manage multi-phase boss manifests, active/common skill rosters, transition playback references, and canonical phase comparison.</p>
+          </div>
+          <div class="view-head-actions">
+            <span id="phasesRevBadge" class="badge">rev: none</span>
+            <button id="phasesRefreshBtn" class="btn btn-secondary" type="button">Reload Phases</button>
+          </div>
+        </div>
+
+        <div id="phasesEmptyBanner" class="banner banner-warn">Select or create a project in Project Library to manage boss phases.</div>
+
+        <div id="phasesWorkspace" hidden>
+          <div class="two-col">
+            <div class="card">
+              <div class="section-head">
+                <h2>Phase Selector</h2>
+                <span id="phasesCountBadge" class="badge">0 phases</span>
+              </div>
+              <div id="phaseList" class="state-list"></div>
+
+              <div class="section-head mt-12"><h2>Add / Update Phase</h2></div>
+              <div class="form-grid">
+                <label class="field"><span>Phase ID</span><input id="phId" type="text" placeholder="e.g. phase_2" /></label>
+                <label class="field"><span>Display Name</span><input id="phName" type="text" placeholder="e.g. Awakening" /></label>
+                <label class="field"><span>Active Skill IDs (comma-sep)</span><input id="phSkills" type="text" placeholder="skill_a, skill_b" /></label>
+                <label class="field"><span>Next Phase ID</span><input id="phNext" type="text" placeholder="e.g. phase_3" /></label>
+                <label class="field"><span>Transition Anim Ref</span><input id="phTransAnim" type="text" placeholder="awaken" /></label>
+                <label class="field"><span>Transition VFX Ref</span><input id="phTransVfx" type="text" placeholder="phase_burst" /></label>
+                <label class="field"><span>Phase Appearance Ref</span><input id="phAppRef" type="text" placeholder="rev_002" /></label>
+                <label class="field"><span>Trigger Hint (non-auth)</span><input id="phTrigger" type="text" placeholder="e.g. hp <= 50%" /></label>
+              </div>
+              <div class="action-row">
+                <button id="phAddBtn" class="btn btn-cyan" type="button">Add Phase</button>
+                <button id="phUpdateBtn" class="btn btn-gold" type="button">Update Phase</button>
+              </div>
+              <pre id="phasesOutput" class="output-box mt-8">Ready.</pre>
+            </div>
+
+            <div class="card">
+              <div class="section-head"><h2>Phase Details &amp; Canonical Compare</h2></div>
+              <dl class="kv-grid">
+                <dt>Selected Phase</dt><dd id="phDetId">—</dd>
+                <dt>Version</dt><dd id="phDetVer">—</dd>
+                <dt>Linked Canonical Rev</dt><dd id="phDetRev">—</dd>
+                <dt>Active Skills</dt><dd id="phDetSkills">—</dd>
+                <dt>Transition Anim / VFX</dt><dd id="phDetTrans">—</dd>
+                <dt>Appearance Ref</dt><dd id="phDetApp">—</dd>
+                <dt>Next Phase</dt><dd id="phDetNext">—</dd>
+              </dl>
+              <div class="action-row mt-12">
+                <button id="phPlayTransBtn" class="btn btn-gold" type="button">Preview Transition</button>
+              </div>
+              <pre id="phCompareBox" class="output-box mt-8">Select a phase to compare canonical revision &amp; active skill roster.</pre>
+            </div>
           </div>
         </div>
       </section>

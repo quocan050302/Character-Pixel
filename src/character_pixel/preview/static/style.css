@@ -677,3 +677,11 @@ canvas#spriteCanvas, .pixel-img {
   .workbench, .two-col, .viewport-grid, .can-grid, .stats-row { grid-template-columns: 1fr; }
   .crop-grid { grid-template-columns: repeat(2, 1fr); }
 }
+
+.mb-8 { margin-bottom: 8px; }
+#vfxPreviewCanvas {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: #060418;
+  max-width: 100%;
+}

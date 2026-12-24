@@ -66,3 +66,15 @@ See [`FACTORY_WORKFLOW.md`](FACTORY_WORKFLOW.md) and [`BATCH_RESUME.md`](BATCH_R
 ```
 
 See [`CP04_AUTOMATION_CONTRACT.md`](CP04_AUTOMATION_CONTRACT.md) and [`PROJECT_PORTABILITY.md`](PROJECT_PORTABILITY.md).
+
+## CP-05 Unified Skill, VFX, Boss Phase & Export Verification (macOS bash)
+
+```bash
+.venv/bin/python -m character_pixel factory skill propose ci_smoke_hero --projects-root outputs/factory_smoke/projects --tier boss --role boss --element shadow --weapon greatsword --overwrite --json
+.venv/bin/python -m character_pixel factory skill validate ci_smoke_hero --projects-root outputs/factory_smoke/projects --json
+.venv/bin/python -m character_pixel factory vfx validate ci_smoke_hero --projects-root outputs/factory_smoke/projects --json
+.venv/bin/python -m character_pixel factory phase validate ci_smoke_hero --projects-root outputs/factory_smoke/projects --json
+.venv/bin/python -m character_pixel factory export-unified ci_smoke_hero --projects-root outputs/factory_smoke/projects -o outputs/factory_smoke/unified --allow-overwrite --json
+```
+
+See [`CP05_WORKER_EXECUTION_CONTRACT.md`](CP05_WORKER_EXECUTION_CONTRACT.md) and [`CP05_UNIFIED_EXPORT_CONTRACT.md`](CP05_UNIFIED_EXPORT_CONTRACT.md).

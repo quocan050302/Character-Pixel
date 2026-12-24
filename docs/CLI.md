@@ -141,3 +141,29 @@ Self-contained, deterministic `.zip` portable project bundles (relative POSIX pa
 - `factory bundle import <bundle.zip> --projects-root <dir> [--character-id <id>] [--allow-overwrite] [--json]`
 
 See [`PROJECT_PORTABILITY.md`](PROJECT_PORTABILITY.md).
+
+## CP-05 Unified Skill, VFX, Boss Phase & Export Commands
+
+All CP-05 factory commands accept `--projects-root <dir>` and `--json`.
+
+### `character-pixel factory skill`
+- `factory skill propose <id> [--tier standard|elite|mini_boss|boss|raid_boss] [--role <role>] [--element <elem>] [--weapon <weapon>] [--count N] [--overwrite] [--projects-root <dir>] [--json]`
+- `factory skill add <id> --spec <file|json> [--allow-existing] [--projects-root <dir>] [--json]`
+- `factory skill list <id> [--category <cat>] [--phase-id <pid>] [--projects-root <dir>] [--json]`
+- `factory skill validate <id> [--strict-refs] [--projects-root <dir>] [--json]`
+
+### `character-pixel factory vfx`
+- `factory vfx add <id> --spec <file|json> [--sheet <path>] [--allow-existing] [--projects-root <dir>] [--json]`
+- `factory vfx list <id> [--kind vfx|projectile|trail|impact|telegraph] [--projects-root <dir>] [--json]`
+- `factory vfx validate <id> [--projects-root <dir>] [--json]`
+- `factory vfx compose <id> --body-state <s> --effect-id <e> [--timestamps ms,ms] [-o <dir>] [--projects-root <dir>] [--json]`
+
+### `character-pixel factory phase`
+- `factory phase add <id> --spec <file|json> [--allow-existing] [--projects-root <dir>] [--json]`
+- `factory phase list <id> [--projects-root <dir>] [--json]`
+- `factory phase validate <id> [--strict-refs] [--projects-root <dir>] [--json]`
+
+### `character-pixel factory export-unified`
+- `factory export-unified <id> -o <dir> [--build-rev <rev>] [--allow-overwrite] [--projects-root <dir>] [--json]`
+
+See [`CP05_WORKER_EXECUTION_CONTRACT.md`](CP05_WORKER_EXECUTION_CONTRACT.md), [`CP05_SKILL_CONTRACT.md`](CP05_SKILL_CONTRACT.md), [`CP05_VFX_COMPONENT_CONTRACT.md`](CP05_VFX_COMPONENT_CONTRACT.md), [`CP05_BOSS_PHASE_CONTRACT.md`](CP05_BOSS_PHASE_CONTRACT.md), and [`CP05_UNIFIED_EXPORT_CONTRACT.md`](CP05_UNIFIED_EXPORT_CONTRACT.md).

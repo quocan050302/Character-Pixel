@@ -151,6 +151,24 @@ jobs:
           & $py -m character_pixel factory status ci_smoke_hero --projects-root "$portWork\imported projects" --json | Tee-Object -FilePath "$evDir\factory_bundle_status.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+          Write-Host "=== [12/12] CP-05 skill -> vfx -> phase -> export-unified -> bundle export/verify ==="
+          $uOut = Join-Path $portWork "unified_export"
+          $bundleZipV2 = Join-Path $portWork "ci_smoke_hero_v2.zip"
+          & $py -m character_pixel factory skill propose ci_smoke_hero --projects-root "$facWork\projects" --tier boss --role boss --element shadow --weapon greatsword --overwrite --json | Tee-Object -FilePath "$evDir\factory_skill_propose.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $py -m character_pixel factory skill validate ci_smoke_hero --projects-root "$facWork\projects" --json | Tee-Object -FilePath "$evDir\factory_skill_validate.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $py -m character_pixel factory vfx validate ci_smoke_hero --projects-root "$facWork\projects" --json | Tee-Object -FilePath "$evDir\factory_vfx_validate.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $py -m character_pixel factory phase validate ci_smoke_hero --projects-root "$facWork\projects" --json | Tee-Object -FilePath "$evDir\factory_phase_validate.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $py -m character_pixel factory export-unified ci_smoke_hero --projects-root "$facWork\projects" -o "$uOut" --allow-overwrite --json | Tee-Object -FilePath "$evDir\factory_export_unified.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $py -m character_pixel factory bundle export ci_smoke_hero --projects-root "$facWork\projects" --output "$bundleZipV2" --allow-overwrite --json | Tee-Object -FilePath "$evDir\factory_bundle_v2_export.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $py -m character_pixel factory bundle verify "$bundleZipV2" --json | Tee-Object -FilePath "$evDir\factory_bundle_v2_verify.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Run doctor, pytest, demo, validate, exporters, and headless UI smoke (macOS bash)
         if: runner.os != 'Windows'
         shell: bash
@@ -223,6 +241,17 @@ jobs:
           "$PY" -m character_pixel factory bundle verify "$BUNDLE_ZIP" --json | tee "$EV_DIR/factory_bundle_verify.json"
           "$PY" -m character_pixel factory bundle import "$BUNDLE_ZIP" --projects-root "$PORT_WORK/imported projects" --json | tee "$EV_DIR/factory_bundle_import.json"
           "$PY" -m character_pixel factory status ci_smoke_hero --projects-root "$PORT_WORK/imported projects" --json | tee "$EV_DIR/factory_bundle_status.json"
+
+          echo "=== [12/12] CP-05 skill -> vfx -> phase -> export-unified -> bundle export/verify ==="
+          U_OUT="$PORT_WORK/unified_export"
+          BUNDLE_ZIP_V2="$PORT_WORK/ci_smoke_hero_v2.zip"
+          "$PY" -m character_pixel factory skill propose ci_smoke_hero --projects-root "$FAC_WORK/projects" --tier boss --role boss --element shadow --weapon greatsword --overwrite --json | tee "$EV_DIR/factory_skill_propose.json"
+          "$PY" -m character_pixel factory skill validate ci_smoke_hero --projects-root "$FAC_WORK/projects" --json | tee "$EV_DIR/factory_skill_validate.json"
+          "$PY" -m character_pixel factory vfx validate ci_smoke_hero --projects-root "$FAC_WORK/projects" --json | tee "$EV_DIR/factory_vfx_validate.json"
+          "$PY" -m character_pixel factory phase validate ci_smoke_hero --projects-root "$FAC_WORK/projects" --json | tee "$EV_DIR/factory_phase_validate.json"
+          "$PY" -m character_pixel factory export-unified ci_smoke_hero --projects-root "$FAC_WORK/projects" -o "$U_OUT" --allow-overwrite --json | tee "$EV_DIR/factory_export_unified.json"
+          "$PY" -m character_pixel factory bundle export ci_smoke_hero --projects-root "$FAC_WORK/projects" --output "$BUNDLE_ZIP_V2" --allow-overwrite --json | tee "$EV_DIR/factory_bundle_v2_export.json"
+          "$PY" -m character_pixel factory bundle verify "$BUNDLE_ZIP_V2" --json | tee "$EV_DIR/factory_bundle_v2_verify.json"
 
       - name: Upload CI evidence artifact
         if: always()
