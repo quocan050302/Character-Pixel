@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/quocan050302/Character-Pixel/schemas/profile.schema.json",
+  "title": "Character-Pixel Versioned Target Profile",
+  "description": "Config-driven target profile schema separating authoring masters, legacy 9-state runtime contracts, and candidate role-based contracts.",
+  "type": "object",
+  "required": [
+    "profile_id",
+    "profile_version",
+    "max_atlas_size",
+    "min_gutter_px",
+    "allowed_cell_sizes",
+    "row_order",
+    "states"
+  ],
+  "properties": {
+    "profile_id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+    "profile_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+(\\.[0-9]+)?$" },
+    "description": { "type": "string" },
+    "immutable_authoring": { "type": "boolean" },
+    "runtime_contract_status": { "type": "string", "minLength": 1 },
+    "blocked_reason": { "type": "string" },
+    "preview_policy_notes": { "type": "string" },
+    "contract_ref_hint": { "type": "string" },
+    "hero_reference_cell_px": { "type": "integer", "minimum": 1 },
+    "max_atlas_size": {
+      "type": "array",
+      "prefixItems": [
+        { "type": "integer", "minimum": 1, "maximum": 1024 },
+        { "type": "integer", "minimum": 1, "maximum": 1024 }
+      ],
+      "items": false,
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "min_gutter_px": { "type": "integer", "minimum": 0 },
+    "allowed_cell_sizes": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "integer", "minimum": 1 }
+    },
+    "tier_cell_sizes": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 1,
+        "items": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "tier_role_states": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 1,
+        "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+      }
+    },
+    "row_order": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+    },
+    "allowed_events": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+    },
+    "total_frames": { "type": "integer", "minimum": 1 },
+    "require_exact_frame_counts": { "type": "boolean" },
+    "require_exact_fps": { "type": "boolean" },
+    "require_exact_loop": { "type": "boolean" },
+    "require_exact_row_order": { "type": "boolean" },
+    "allow_silent_resample": { "type": "boolean" },
+    "allow_silent_pad": { "type": "boolean" },
+    "allow_silent_event_clamp": { "type": "boolean" },
+    "allow_alias_fallback": { "type": "boolean" },
+    "allow_fake_legacy_alias": { "type": "boolean" },
+    "states": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "row": { "type": "integer", "minimum": 0 },
+          "frames": { "type": "integer", "minimum": 1 },
+          "fps": { "type": "number", "exclusiveMinimum": 0 },
+          "loop": { "type": "boolean" },
+          "hold": { "type": "boolean" }
+        }
+      }
+    }
+  }
+}

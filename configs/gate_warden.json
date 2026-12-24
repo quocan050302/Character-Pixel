@@ -122,12 +122,37 @@
         }
       ],
       "fps": 12,
+      "frame_overrides": {
+        "1": {
+          "airborne": true,
+          "anchor_offset": [
+            0,
+            0
+          ]
+        },
+        "2": {
+          "airborne": true,
+          "anchor_offset": [
+            0,
+            0
+          ]
+        },
+        "3": {
+          "scale_override": 0.4855
+        },
+        "4": {
+          "scale_override": 0.4466
+        }
+      },
+      "frame_scale_mode": "per_frame_body",
       "frames": 10,
       "grid": "2x5",
       "hold": false,
       "loop": false,
       "optional": true,
-      "source": "assets/raw/gate_warden_ultimate.png"
+      "source": "assets/raw/gate_warden_ultimate.png",
+      "vfx_note": "Baked slash/lightning VFX shares armor/axe palette; preserve source artwork and author separate VFX layer.",
+      "vfx_separation_required": true
     },
     "victory": {
       "events": [],

@@ -40,10 +40,10 @@ def encode_deterministic_png(image: Image.Image) -> bytes:
     return buf.getvalue()
 
 
-def page_filename(character_id: str, page_index: int) -> str:
+def page_filename(filename_stem: str, page_index: int) -> str:
     if page_index == 0:
-        return f"{character_id}.png"
-    return f"{character_id}_{page_index}.png"
+        return f"{filename_stem}.png"
+    return f"{filename_stem}_{page_index}.png"
 
 
 def pack_atlas(
@@ -60,6 +60,16 @@ def pack_atlas(
     max_page_size: tuple[int, int] = STANDARD_ATLAS_MAX_SIZE,
     gutter: int = 2,
     margin: int = 2,
+    schema_version: str = SCHEMA_VERSION,
+    filename_stem: str | None = None,
+    profile: str | None = None,
+    profile_version: str | None = None,
+    identity: dict[str, str] | None = None,
+    gates: dict[str, Any] | None = None,
+    runtime_contract_status: str | None = None,
+    vfx_separation_required: bool | None = None,
+    event_cues: list[dict[str, Any]] | None = None,
+    state_order: list[str] | tuple[str, ...] | None = None,
 ) -> PackResult:
     """Pack normalized frames deterministically across 1024x1024 RGBA PNG pages.
 
@@ -70,10 +80,16 @@ def pack_atlas(
     if not is_valid_snake_case(character_id):
         raise ConfigError(f"Character ID must be ASCII snake_case: {character_id!r}")
 
+    stem = filename_stem or character_id
+    if not is_valid_snake_case(stem):
+        raise ConfigError(f"Filename stem must be ASCII snake_case: {stem!r}")
+
     cell_w, cell_h = int(cell[0]), int(cell[1])
     page_w, page_h = int(max_page_size[0]), int(max_page_size[1])
     if page_w > 1024 or page_h > 1024 or page_w < cell_w or page_h < cell_h:
         raise PackError(f"Invalid atlas page size {page_w}x{page_h} for cell {cell_w}x{cell_h}")
+    if gutter < 0 or margin < 0:
+        raise PackError(f"Atlas gutter ({gutter}) and margin ({margin}) must be >= 0")
 
     cols = (page_w - 2 * margin + gutter) // (cell_w + gutter)
     rows = (page_h - 2 * margin + gutter) // (cell_h + gutter)
@@ -86,9 +102,10 @@ def pack_atlas(
     out_dir = output_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Canonical state order first, then any custom states in sorted ASCII order
-    ordered_states = [s for s in CANONICAL_STATE_ORDER if s in state_frames]
-    ordered_states.extend(sorted(s for s in state_frames if s not in CANONICAL_STATE_ORDER))
+    # Profile-defined row order or canonical state order first, then custom states sorted ASCII
+    base_order = state_order if state_order is not None else CANONICAL_STATE_ORDER
+    ordered_states = [s for s in base_order if s in state_frames]
+    ordered_states.extend(sorted(s for s in state_frames if s not in base_order))
     if not ordered_states:
         raise PackError("No states to pack")
 
@@ -137,7 +154,7 @@ def pack_atlas(
     page_reports: list[dict[str, Any]] = []
 
     for page_idx, page_img in enumerate(pages_img):
-        fname = page_filename(character_id, page_idx)
+        fname = page_filename(stem, page_idx)
         png_bytes = encode_deterministic_png(page_img)
         file_sha = sha256_bytes(png_bytes)
         pixel_sha = sha256_bytes(page_img.convert("RGBA").tobytes())
@@ -166,6 +183,7 @@ def pack_atlas(
             }
         )
 
+    schema_major = str(schema_version).split(".", 1)[0]
     manifest_states: dict[str, dict[str, Any]] = {}
     for st_name in ordered_states:
         meta = state_meta[st_name]
@@ -184,9 +202,22 @@ def pack_atlas(
             st_entry["is_alias"] = True
         if meta.get("alias_of"):
             st_entry["alias_of"] = str(meta["alias_of"])
+        if schema_major == "2":
+            if meta.get("vfx_separation_required"):
+                st_entry["vfx_separation_required"] = True
+            if meta.get("vfx_note"):
+                st_entry["vfx_note"] = str(meta["vfx_note"])
+            if meta.get("airborne_frames"):
+                st_entry["airborne_frames"] = [int(i) for i in meta["airborne_frames"]]
+            if meta.get("frame_offsets"):
+                st_entry["frame_offsets"] = {
+                    str(k): [int(v[0]), int(v[1])] for k, v in sorted(meta["frame_offsets"].items())
+                }
+            if meta.get("event_cues"):
+                st_entry["event_cues"] = list(meta["event_cues"])
         manifest_states[st_name] = st_entry
 
-    # Clean deterministic source_lineage strictly matching schemas/manifest.schema.json
+    # Clean deterministic source_lineage strictly matching manifest schema
     clean_lineage: dict[str, Any] = {
         "inputs": sorted(
             [
@@ -215,11 +246,26 @@ def pack_atlas(
         "license": license_info,
         "pages": manifest_pages,
         "pivot": [int(pivot[0]), int(pivot[1])],
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": str(schema_version),
         "source_lineage": clean_lineage,
         "states": manifest_states,
         "tier": tier,
     }
+    if schema_major == "2":
+        if profile:
+            manifest["profile"] = str(profile)
+        if profile_version:
+            manifest["profile_version"] = str(profile_version)
+        if identity:
+            manifest["identity"] = dict(identity)
+        if gates is not None:
+            manifest["gates"] = dict(gates)
+        if runtime_contract_status:
+            manifest["runtime_contract_status"] = str(runtime_contract_status)
+        if vfx_separation_required is not None:
+            manifest["vfx_separation_required"] = bool(vfx_separation_required)
+        if event_cues is not None:
+            manifest["event_cues"] = list(event_cues)
 
     manifest_path = out_dir / "manifest.json"
     atomic_write_json(manifest_path, manifest, sort_keys=True)

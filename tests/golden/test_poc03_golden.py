@@ -163,3 +163,68 @@ def test_poc03_golden_build_matches_golden_baseline(
             assert iou >= min_iou_by_state[st_name], (
                 f"{st_name}[{idx}] silhouette IoU {iou:.3f} < {min_iou_by_state[st_name]}"
             )
+
+
+def test_poc03_named_version_pixel_hashes_and_diff_vs_approved_63(
+    tmp_path: Path, repo_root: Path
+) -> None:
+    """Emit versioned RGBA pixel hashes and diff report comparing named versions without altering golden."""
+    from character_pixel.pipeline.diff_report import compute_bundle_pixel_hashes, diff_bundles
+
+    golden_dir = repo_root / "assets" / "fixtures" / "gate_warden_poc03_golden"
+    approved_63_dir = repo_root / "assets" / "approved" / "gate_warden"
+
+    # Named version hash snapshot for untouched POC-03 golden 21
+    g_hashes = compute_bundle_pixel_hashes(golden_dir, version_label="poc03_golden_21")
+    assert g_hashes["version_label"] == "poc03_golden_21"
+    assert g_hashes["total_frames"] == 21
+    assert g_hashes["state_counts"] == {"attack": 6, "defeat": 6, "hit": 3, "idle": 6}
+    assert len(g_hashes["bundle_rgba_sha256"]) == 64
+
+    # Re-building POC-03 emits versioned pixel hashes in build_report.json and diff_report.json
+    out_dir = tmp_path / "poc03_diff_check"
+    build_character(
+        config_path=repo_root / "configs" / "gate_warden.json",
+        out_dir=out_dir,
+        poc03_golden=True,
+        export_preview_artifacts=False,
+        validate_output=True,
+        baseline_diff_dir=golden_dir,
+        baseline_version="poc03_golden_21",
+        candidate_version="poc03_rebuilt_r1",
+    )
+    report = json.loads((out_dir / "build_report.json").read_text(encoding="utf-8"))
+    assert report["versioned_pixel_hashes"]["version_label"] == "poc03_rebuilt_r1"
+    assert report["diff_report_present"] is True
+    diff_data = json.loads((out_dir / "diff_report.json").read_text(encoding="utf-8"))
+    assert diff_data["baseline_version"] == "poc03_golden_21"
+    assert diff_data["candidate_version"] == "poc03_rebuilt_r1"
+    assert diff_data["common_states"] == ["attack", "defeat", "hit", "idle"]
+
+    # Diff full 63-frame build against previous approved_63_v1.0.0
+    rebuilt_63 = tmp_path / "gw_63_r1"
+    build_character(
+        config_path=repo_root / "configs" / "gate_warden.json",
+        out_dir=rebuilt_63,
+        export_preview_artifacts=False,
+        validate_output=True,
+    )
+    diff_63 = diff_bundles(
+        approved_63_dir,
+        rebuilt_63,
+        baseline_version="approved_63_v1.0.0",
+        candidate_version="gate_warden_63_r1",
+    )
+    assert diff_63["baseline_version"] == "approved_63_v1.0.0"
+    assert diff_63["candidate_version"] == "gate_warden_63_r1"
+    assert diff_63["added_states"] == []
+    assert diff_63["removed_states"] == []
+    # Ultimate changed due to per-frame body scale recovery (without regenerating raw);
+    # ult[4] stays at exact max-fit scale 0.4466 so 9/10 frames change, 51/63 overall unchanged.
+    assert diff_63["states"]["ultimate"]["identical"] is False
+    assert diff_63["states"]["ultimate"]["changed_frame_count"] == 9
+    # Normalization refuses misleading PASS while ultimate has baked VFX & clamping
+    rep_63 = json.loads((rebuilt_63 / "build_report.json").read_text(encoding="utf-8"))
+    assert rep_63["normalization"]["summary"]["misleading_pass_prevented"] is True
+    assert rep_63["normalization"]["states"]["ultimate"]["vfx_separation_required"] is True
+    assert rep_63["normalization"]["states"]["ultimate"]["qc_status"] != "PASS"

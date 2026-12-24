@@ -1,0 +1,196 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/quocan050302/Character-Pixel/schemas/manifest.v2.schema.json",
+  "title": "Character-Pixel Deterministic Sprite Manifest v2",
+  "description": "Extended versioned manifest schema supporting profile provenance, separated identity fields, decoupled fail-closed gates, presentation-only event cues, and VFX separation metadata.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "id",
+    "tier",
+    "cell",
+    "pivot",
+    "pages",
+    "states",
+    "source_lineage",
+    "license"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "pattern": "^2\\.[0-9]+(\\.[0-9]+)?$",
+      "description": "Semantic manifest schema version (major 2, e.g. '2.0.0')."
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "description": "Canonical character identifier in ASCII snake_case."
+    },
+    "tier": {
+      "type": "string",
+      "enum": ["standard", "elite", "boss"]
+    },
+    "profile": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "profile_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+(\\.[0-9]+)?$"
+    },
+    "runtime_contract_status": {
+      "type": "string",
+      "minLength": 1
+    },
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "character_id": { "type": "string", "minLength": 1 },
+        "content_id": { "type": "string", "minLength": 1 },
+        "ast_art_id": { "type": "string", "minLength": 1 },
+        "sprite_key": { "type": "string", "minLength": 1 },
+        "entity_id": { "type": "string", "minLength": 1 },
+        "filename_stem": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+      }
+    },
+    "gates": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "technical_export_valid",
+        "contract_compatible",
+        "owner_approved",
+        "production_ready"
+      ],
+      "properties": {
+        "technical_export_valid": { "type": "boolean" },
+        "contract_compatible": { "type": "boolean" },
+        "owner_approved": { "type": "boolean" },
+        "production_ready": { "type": "boolean" },
+        "runtime_contract_status": { "type": "string" },
+        "block_reasons": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "vfx_separation_required": {
+      "type": "boolean"
+    },
+    "event_cues": {
+      "type": "array",
+      "description": "Presentation-only cues (audio/VFX hints); never gameplay authority.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["state", "frame", "cue"],
+        "properties": {
+          "state": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+          "frame": { "type": "integer", "minimum": 0 },
+          "cue": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+          "authority": { "type": "string", "const": "presentation_only" }
+        }
+      }
+    },
+    "cell": {
+      "type": "array",
+      "prefixItems": [
+        { "type": "integer", "minimum": 1 },
+        { "type": "integer", "minimum": 1 }
+      ],
+      "items": false,
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "pivot": {
+      "type": "array",
+      "prefixItems": [
+        { "type": "integer", "minimum": 0 },
+        { "type": "integer", "minimum": 0 }
+      ],
+      "items": false,
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "pages": {
+      "oneOf": [
+        {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "manifest.schema.json#/$defs/pageEntry" }
+        },
+        {
+          "type": "object",
+          "minProperties": 1,
+          "patternProperties": {
+            "^(?:0|[1-9][0-9]*)$": { "$ref": "manifest.schema.json#/$defs/pageMapEntry" }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "states": {
+      "type": "object",
+      "minProperties": 1,
+      "patternProperties": {
+        "^[a-z][a-z0-9_]*$": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["frames", "fps", "loop", "events"],
+          "properties": {
+            "frames": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "manifest.schema.json#/$defs/frameTuple" }
+            },
+            "fps": { "type": "number", "exclusiveMinimum": 0 },
+            "loop": { "type": "boolean" },
+            "hold": { "type": "boolean", "default": false },
+            "events": {
+              "type": "array",
+              "items": { "$ref": "manifest.schema.json#/$defs/stateEvent" }
+            },
+            "event_cues": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["frame", "cue"],
+                "properties": {
+                  "frame": { "type": "integer", "minimum": 0 },
+                  "cue": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+                  "authority": { "type": "string", "const": "presentation_only" }
+                }
+              }
+            },
+            "is_alias": { "type": "boolean" },
+            "alias_of": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+            "vfx_separation_required": { "type": "boolean" },
+            "vfx_note": { "type": "string" },
+            "airborne_frames": {
+              "type": "array",
+              "items": { "type": "integer", "minimum": 0 }
+            },
+            "frame_offsets": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "array",
+                "prefixItems": [{ "type": "integer" }, { "type": "integer" }],
+                "items": false,
+                "minItems": 2,
+                "maxItems": 2
+              }
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "is_alias": { "type": "boolean" },
+    "alias_of": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+    "source_lineage": { "$ref": "manifest.schema.json#/properties/source_lineage" },
+    "license": { "$ref": "manifest.schema.json#/properties/license" }
+  }
+}
