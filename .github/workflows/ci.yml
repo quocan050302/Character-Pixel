@@ -7,13 +7,13 @@ on:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 jobs:
   verify:
     name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -175,6 +175,10 @@ jobs:
           $vrRc = $LASTEXITCODE
           & $py -c "import json,sys; d=json.load(open(sys.argv[1], encoding='utf-8')); rc=int(sys.argv[2]); assert all(k in d for k in ('production_ok','raw_jpeg_count','blocker_codes','skills_expected','composites_checked')); assert d.get('timebase_unit','rational_ms')=='rational_ms'; assert (d.get('source_frame_coverage') is None) or isinstance(d['source_frame_coverage'], dict); assert (rc==0) == bool(d['production_ok']); print('VERIFY_RUNTIME_CHECK_OK', rc, d['production_ok'], d['skills_expected'], d['composites_checked'], d.get('timebase_unit'), d.get('logical_samples_total'))" "$evDir\factory_verify_runtime.json" $vrRc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $py -m character_pixel.integrations.apl.runtime_consumer "$rOut" --json | Tee-Object -FilePath "$evDir\apl_runtime_consumer.json"
+          $rcRc = $LASTEXITCODE
+          & $py -c "import json,sys; d=json.load(open(sys.argv[1], encoding='utf-8')); rc=int(sys.argv[2]); assert all(k in d for k in ('ok','production_ok','blocker_codes','blockers','summary','variants')); assert d['summary'].get('consumer')=='independent_serialized_apl_consumer'; assert (rc==0) == bool(d['ok']); assert (d['ok'] or len(d['blocker_codes'])>0); print('RUNTIME_CONSUMER_SMOKE_OK', rc, d['ok'], d['blocker_codes'])" "$evDir\apl_runtime_consumer.json" $rcRc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $py -m character_pixel factory bundle export ci_smoke_hero --projects-root "$facWork\projects" --output "$bundleZipV2" --allow-overwrite --json | Tee-Object -FilePath "$evDir\factory_bundle_v2_export.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $py -m character_pixel factory bundle verify "$bundleZipV2" --json | Tee-Object -FilePath "$evDir\factory_bundle_v2_verify.json"
@@ -271,6 +275,9 @@ jobs:
           VR_RC=0
           "$PY" -m character_pixel factory verify-runtime "$R_OUT" --json | tee "$EV_DIR/factory_verify_runtime.json" || VR_RC=$?
           "$PY" -c "import json,sys; d=json.load(open(sys.argv[1], encoding='utf-8')); rc=int(sys.argv[2]); assert all(k in d for k in ('production_ok','raw_jpeg_count','blocker_codes','skills_expected','composites_checked')); assert d.get('timebase_unit','rational_ms')=='rational_ms'; assert (d.get('source_frame_coverage') is None) or isinstance(d['source_frame_coverage'], dict); assert (rc==0) == bool(d['production_ok']); print('VERIFY_RUNTIME_CHECK_OK', rc, d['production_ok'], d['skills_expected'], d['composites_checked'], d.get('timebase_unit'), d.get('logical_samples_total'))" "$EV_DIR/factory_verify_runtime.json" "$VR_RC"
+          RC_RC=0
+          "$PY" -m character_pixel.integrations.apl.runtime_consumer "$R_OUT" --json | tee "$EV_DIR/apl_runtime_consumer.json" || RC_RC=$?
+          "$PY" -c "import json,sys; d=json.load(open(sys.argv[1], encoding='utf-8')); rc=int(sys.argv[2]); assert all(k in d for k in ('ok','production_ok','blocker_codes','blockers','summary','variants')); assert d['summary'].get('consumer')=='independent_serialized_apl_consumer'; assert (rc==0) == bool(d['ok']); assert (d['ok'] or len(d['blocker_codes'])>0); print('RUNTIME_CONSUMER_SMOKE_OK', rc, d['ok'], d['blocker_codes'])" "$EV_DIR/apl_runtime_consumer.json" "$RC_RC"
           "$PY" -m character_pixel factory bundle export ci_smoke_hero --projects-root "$FAC_WORK/projects" --output "$BUNDLE_ZIP_V2" --allow-overwrite --json | tee "$EV_DIR/factory_bundle_v2_export.json"
           "$PY" -m character_pixel factory bundle verify "$BUNDLE_ZIP_V2" --json | tee "$EV_DIR/factory_bundle_v2_verify.json"
 
@@ -306,7 +313,7 @@ jobs:
           pattern: ci-evidence-*
 
       - name: Compare decoded RGBA pixel hashes and canonical JSON manifests
-        run: python scripts/compare_cross_os.py --compare outputs/all_ci_evidence --min-jobs 4 --report outputs/cross_os_report.json
+        run: python scripts/compare_cross_os.py --compare outputs/all_ci_evidence --min-jobs 4 --require-jobs ci-evidence-windows-latest-py3.11 ci-evidence-windows-latest-py3.12 ci-evidence-macos-latest-py3.11 ci-evidence-macos-latest-py3.12 --report outputs/cross_os_report.json
 
       - name: Upload cross-OS comparison report
         if: always()

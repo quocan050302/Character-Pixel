@@ -23,7 +23,10 @@ from character_pixel.config import is_valid_snake_case
 from character_pixel.factory.security import FactoryError
 
 PLAYBACK_CONTRACT_SCHEMA_VERSION = "1.1.0"
+SUPPORTED_PLAYBACK_CONTRACT_VERSIONS: frozenset[str] = frozenset({PLAYBACK_CONTRACT_SCHEMA_VERSION})
 TIMEBASE_UNIT = "rational_ms"
+SUPPORTED_TIMEBASE_UNITS: frozenset[str] = frozenset({TIMEBASE_UNIT})
+DUAL_NUMERIC_RATIONAL_TOLERANCE = Fraction(1, 500_000)  # 2e-6 (accommodates 6-decimal round(float(q), 6))
 
 SUPPORTED_VFX_ANCHORS: tuple[str, ...] = (
     "body_center",
@@ -57,6 +60,13 @@ CP0522_BLOCKER_CODES: tuple[str, ...] = (
     "INVALID_EVENT_TIMESTAMP",
     "VFX_ANCHOR_UNRESOLVED",
     "INVALID_TRANSFORM_CONTRACT",
+    "RUNTIME_CONTRACT_MISSING",
+    "RUNTIME_SCHEMA_UNSUPPORTED",
+    "PLAYBACK_CONTRACT_UNSUPPORTED",
+    "BODY_TRANSFORM_MISSING",
+    "BODY_TRANSFORM_CONFLICT",
+    "PHASE_VARIANT_CONTRACT_CONFLICT",
+    "ANCHOR_CONTRACT_CONFLICT",
 )
 
 _BEHIND_LAYER_NAMES: frozenset[str] = frozenset({"behind", "background", "back", "under", "ground_fx"})
@@ -1187,6 +1197,250 @@ def compute_body_transform(
     }
 
 
+def _validate_strict_int(value: Any, field_name: str, *, minimum: int | None = None, error_code: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise FactoryError(error_code, f"{field_name} must be an integer, got {value!r}")
+    if minimum is not None and value < minimum:
+        raise FactoryError(error_code, f"{field_name} must be >= {minimum}, got {value!r}")
+    return int(value)
+
+
+def _validate_strict_number(
+    value: Any,
+    field_name: str,
+    *,
+    allow_zero: bool = True,
+    allow_negative: bool = False,
+    error_code: str = "INVALID_PLAYBACK_TIMING",
+) -> Fraction:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise FactoryError(error_code, f"{field_name} must be a finite number, got {value!r}")
+    if isinstance(value, float) and not math.isfinite(value):
+        raise FactoryError(error_code, f"{field_name} must be finite, got {value!r}")
+    return to_exact_fraction(
+        value,
+        field_name=field_name,
+        allow_zero=allow_zero,
+        allow_negative=allow_negative,
+        error_code=error_code,
+    )
+
+
+def _validate_strict_rational_str(
+    value: Any,
+    field_name: str,
+    *,
+    allow_zero: bool = True,
+    allow_negative: bool = False,
+    error_code: str = "INVALID_PLAYBACK_TIMING",
+) -> Fraction:
+    if not isinstance(value, str) or not value.strip() or "/" not in value:
+        raise FactoryError(error_code, f"{field_name} must be a rational 'num/den' string, got {value!r}")
+    return to_exact_fraction(
+        value,
+        field_name=field_name,
+        allow_zero=allow_zero,
+        allow_negative=allow_negative,
+        error_code=error_code,
+    )
+
+
+_REQUIRED_BODY_TRANSFORM_FIELDS: tuple[str, ...] = (
+    "native_size",
+    "logical_size",
+    "landmark_bbox",
+    "reference_landmark_height",
+    "measured_landmark_height",
+    "uniform_scale",
+    "intentional_scale_factor",
+    "source_pivot",
+    "logical_pivot",
+    "foot_baseline_y",
+    "facing",
+    "scale_policy",
+    "calibration_status",
+)
+
+
+def validate_body_transform(
+    declared: Any,
+    *,
+    expected: dict[str, Any] | None = None,
+    scope_label: str = "body_transform",
+) -> list[dict[str, str]]:
+    """Fail-closed structural + semantic validator for declared ``body_transform`` contracts.
+
+    Validates required fields, strict types (rejecting bool-as-int / NaN / Inf / <=0 scales),
+    internal geometric invariants, and exact agreement against an independently derived oracle
+    when ``expected`` is provided. NEVER repairs or substitutes the declared object.
+    """
+    issues: list[dict[str, str]] = []
+    if declared is None:
+        return [{"code": "BODY_TRANSFORM_MISSING", "section": "transform", "message": f"{scope_label}: body_transform is missing"}]
+    if not isinstance(declared, dict) or not declared:
+        return [
+            {
+                "code": "INVALID_TRANSFORM_CONTRACT",
+                "section": "transform",
+                "message": f"{scope_label}: body_transform must be a non-empty object",
+            }
+        ]
+
+    missing_fields = [k for k in _REQUIRED_BODY_TRANSFORM_FIELDS if k not in declared or declared[k] is None]
+    if missing_fields:
+        issues.append(
+            {
+                "code": "INVALID_TRANSFORM_CONTRACT",
+                "section": "transform",
+                "message": f"{scope_label}: body_transform missing required fields {missing_fields}",
+            }
+        )
+        return issues
+
+    def _check_int_pair(val: Any, name: str, *, min_val: int | None = None) -> tuple[int, int] | None:
+        if not isinstance(val, (list, tuple)) or len(val) != 2:
+            issues.append({"code": "INVALID_TRANSFORM_CONTRACT", "section": "transform", "message": f"{scope_label}.{name} must be a 2-int array"})
+            return None
+        try:
+            a = _validate_strict_int(val[0], f"{scope_label}.{name}[0]", minimum=min_val, error_code="INVALID_TRANSFORM_CONTRACT")
+            b = _validate_strict_int(val[1], f"{scope_label}.{name}[1]", minimum=min_val, error_code="INVALID_TRANSFORM_CONTRACT")
+            return a, b
+        except FactoryError as exc:
+            issues.append({"code": exc.code, "section": "transform", "message": exc.message})
+            return None
+
+    ns = _check_int_pair(declared["native_size"], "native_size", min_val=1)
+    ls = _check_int_pair(declared["logical_size"], "logical_size", min_val=1)
+    lp = _check_int_pair(declared["logical_pivot"], "logical_pivot", min_val=None)
+
+    bbox_vals: tuple[int, int, int, int] | None = None
+    raw_bbox = declared["landmark_bbox"]
+    if not isinstance(raw_bbox, (list, tuple)) or len(raw_bbox) != 4:
+        issues.append({"code": "INVALID_TRANSFORM_CONTRACT", "section": "transform", "message": f"{scope_label}.landmark_bbox must be a 4-int array"})
+    else:
+        try:
+            bx0 = _validate_strict_int(raw_bbox[0], f"{scope_label}.landmark_bbox[0]", minimum=0, error_code="INVALID_TRANSFORM_CONTRACT")
+            by0 = _validate_strict_int(raw_bbox[1], f"{scope_label}.landmark_bbox[1]", minimum=0, error_code="INVALID_TRANSFORM_CONTRACT")
+            bx1 = _validate_strict_int(raw_bbox[2], f"{scope_label}.landmark_bbox[2]", minimum=0, error_code="INVALID_TRANSFORM_CONTRACT")
+            by1 = _validate_strict_int(raw_bbox[3], f"{scope_label}.landmark_bbox[3]", minimum=0, error_code="INVALID_TRANSFORM_CONTRACT")
+            if bx1 <= bx0 or by1 <= by0:
+                issues.append({"code": "INVALID_TRANSFORM_CONTRACT", "section": "transform", "message": f"{scope_label}.landmark_bbox must have positive area"})
+            elif ns is not None and (bx1 > ns[0] or by1 > ns[1]):
+                issues.append({"code": "INVALID_TRANSFORM_CONTRACT", "section": "transform", "message": f"{scope_label}.landmark_bbox exceeds native_size {list(ns)}"})
+            else:
+                bbox_vals = (bx0, by0, bx1, by1)
+        except FactoryError as exc:
+            issues.append({"code": exc.code, "section": "transform", "message": exc.message})
+
+    try:
+        u_scale = _validate_positive_finite(declared["uniform_scale"], f"{scope_label}.uniform_scale")
+    except FactoryError as exc:
+        u_scale = None
+        issues.append({"code": exc.code, "section": "transform", "message": exc.message})
+    try:
+        intent_f = _validate_positive_finite(declared["intentional_scale_factor"], f"{scope_label}.intentional_scale_factor")
+    except FactoryError as exc:
+        intent_f = None
+        issues.append({"code": exc.code, "section": "transform", "message": exc.message})
+    try:
+        ref_h = _validate_positive_finite(declared["reference_landmark_height"], f"{scope_label}.reference_landmark_height")
+    except FactoryError as exc:
+        ref_h = None
+        issues.append({"code": exc.code, "section": "transform", "message": exc.message})
+    try:
+        meas_h = _validate_positive_finite(declared["measured_landmark_height"], f"{scope_label}.measured_landmark_height")
+    except FactoryError as exc:
+        meas_h = None
+        issues.append({"code": exc.code, "section": "transform", "message": exc.message})
+    try:
+        sp = _validate_finite_pair(declared["source_pivot"], f"{scope_label}.source_pivot")
+    except FactoryError as exc:
+        sp = None
+        issues.append({"code": exc.code, "section": "transform", "message": exc.message})
+    try:
+        foot_y = _validate_strict_int(declared["foot_baseline_y"], f"{scope_label}.foot_baseline_y", error_code="INVALID_TRANSFORM_CONTRACT")
+    except FactoryError as exc:
+        foot_y = None
+        issues.append({"code": exc.code, "section": "transform", "message": exc.message})
+
+    facing_raw = declared["facing"]
+    if not isinstance(facing_raw, str) or facing_raw.strip().lower() not in SUPPORTED_FACINGS:
+        issues.append({"code": "INVALID_TRANSFORM_CONTRACT", "section": "transform", "message": f"{scope_label}.facing={facing_raw!r} unsupported"})
+    for sk in ("scale_policy", "calibration_status"):
+        if not isinstance(declared[sk], str) or not declared[sk].strip():
+            issues.append({"code": "INVALID_TRANSFORM_CONTRACT", "section": "transform", "message": f"{scope_label}.{sk} must be a non-empty string"})
+
+    # Internal consistency: logical_size must match round(native_size * uniform_scale)
+    if ns is not None and ls is not None and u_scale is not None:
+        exp_lw = max(1, int(round(ns[0] * u_scale)))
+        exp_lh = max(1, int(round(ns[1] * u_scale)))
+        if ls != (exp_lw, exp_lh):
+            issues.append(
+                {
+                    "code": "BODY_TRANSFORM_CONFLICT",
+                    "section": "transform",
+                    "message": f"{scope_label}.logical_size={list(ls)} inconsistent with native_size={list(ns)} * uniform_scale={u_scale}",
+                }
+            )
+
+    if issues or expected is None:
+        return issues
+
+    # Semantic agreement against independently derived oracle
+    if list(ns or ()) != list(expected["native_size"]):
+        issues.append({"code": "BODY_TRANSFORM_CONFLICT", "section": "transform", "message": f"{scope_label}.native_size={list(ns or ())} != expected {expected['native_size']}"})
+    if list(ls or ()) != list(expected["logical_size"]):
+        issues.append({"code": "BODY_TRANSFORM_CONFLICT", "section": "transform", "message": f"{scope_label}.logical_size={list(ls or ())} != expected {expected['logical_size']}"})
+    if bbox_vals is not None and list(bbox_vals) != list(expected["landmark_bbox"]):
+        issues.append({"code": "BODY_TRANSFORM_CONFLICT", "section": "transform", "message": f"{scope_label}.landmark_bbox={list(bbox_vals)} != expected {expected['landmark_bbox']}"})
+    if u_scale is not None and abs(u_scale - float(expected["uniform_scale"])) > 1e-5:
+        issues.append({"code": "BODY_TRANSFORM_CONFLICT", "section": "transform", "message": f"{scope_label}.uniform_scale={u_scale} != expected {expected['uniform_scale']}"})
+    if intent_f is not None and abs(intent_f - float(expected["intentional_scale_factor"])) > 1e-5:
+        issues.append({"code": "BODY_TRANSFORM_CONFLICT", "section": "transform", "message": f"{scope_label}.intentional_scale_factor={intent_f} != expected {expected['intentional_scale_factor']}"})
+    if ref_h is not None and abs(ref_h - float(expected["reference_landmark_height"])) > 1e-2:
+        issues.append({"code": "BODY_TRANSFORM_CONFLICT", "section": "transform", "message": f"{scope_label}.reference_landmark_height={ref_h} != expected {expected['reference_landmark_height']}"})
+    if meas_h is not None and abs(meas_h - float(expected["measured_landmark_height"])) > 1e-2:
+        issues.append({"code": "BODY_TRANSFORM_CONFLICT", "section": "transform", "message": f"{scope_label}.measured_landmark_height={meas_h} != expected {expected['measured_landmark_height']}"})
+    if sp is not None and (
+        abs(sp[0] - float(expected["source_pivot"][0])) > 1e-2
+        or abs(sp[1] - float(expected["source_pivot"][1])) > 1e-2
+    ):
+        issues.append({"code": "BODY_TRANSFORM_CONFLICT", "section": "transform", "message": f"{scope_label}.source_pivot={list(sp)} != expected {expected['source_pivot']}"})
+    if list(lp or ()) != list(expected["logical_pivot"]):
+        issues.append({"code": "BODY_TRANSFORM_CONFLICT", "section": "transform", "message": f"{scope_label}.logical_pivot={list(lp or ())} != expected {expected['logical_pivot']}"})
+    if foot_y != int(expected["foot_baseline_y"]):
+        issues.append({"code": "BODY_TRANSFORM_CONFLICT", "section": "transform", "message": f"{scope_label}.foot_baseline_y={foot_y} != expected {expected['foot_baseline_y']}"})
+    if str(facing_raw).strip().lower() != str(expected["facing"]).strip().lower():
+        issues.append({"code": "BODY_TRANSFORM_CONFLICT", "section": "transform", "message": f"{scope_label}.facing={facing_raw!r} != expected {expected['facing']!r}"})
+    for sk in ("scale_policy", "calibration_status"):
+        if str(declared[sk]) != str(expected[sk]):
+            issues.append({"code": "BODY_TRANSFORM_CONFLICT", "section": "transform", "message": f"{scope_label}.{sk}={declared[sk]!r} != expected {expected[sk]!r}"})
+
+    return issues
+
+
+def contracts_semantically_equal(a: Any, b: Any, *, float_tol: float = 1e-6) -> bool:
+    """Strict structural & semantic equality for contract mirrors (rejecting bool-as-int aliasing)."""
+    if type(a) is bool or type(b) is bool:
+        return type(a) is type(b) and a == b
+    if a is None or b is None:
+        return a is b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        fa, fb = float(a), float(b)
+        if not (math.isfinite(fa) and math.isfinite(fb)):
+            return False
+        return abs(fa - fb) <= float_tol
+    if isinstance(a, str) and isinstance(b, str):
+        return a == b
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(contracts_semantically_equal(x, y, float_tol=float_tol) for x, y in zip(a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return set(a.keys()) == set(b.keys()) and all(
+            contracts_semantically_equal(a[k], b[k], float_tol=float_tol) for k in a
+        )
+    return False
+
+
 def apply_body_transform_to_frame(
     frame: Image.Image,
     body_transform: dict[str, Any],
@@ -1315,6 +1569,44 @@ def build_executable_timing(
     }
 
 
+_REQUIRED_EXEC_TIMING_FIELDS: tuple[str, ...] = (
+    "schema_version",
+    "authoritative",
+    "body_clip_ref",
+    "body_frame_count",
+    "body_fps",
+    "body_fps_rational",
+    "body_duration_ms",
+    "body_duration_ms_rational",
+    "body_loop",
+    "body_hold_last_frame",
+    "layer_timings",
+    "composite_duration_ms",
+    "composite_duration_ms_rational",
+    "timebase_unit",
+    "events",
+)
+
+_REQUIRED_LAYER_TIMING_FIELDS: tuple[str, ...] = (
+    "instance_index",
+    "instance_id",
+    "effect_id",
+    "frame_count",
+    "fps",
+    "fps_rational",
+    "duration_ms",
+    "duration_ms_rational",
+    "start_offset_ms",
+    "start_offset_ms_rational",
+    "end_ms",
+    "end_ms_rational",
+    "loop",
+    "hold",
+    "layer_order",
+    "anchor",
+)
+
+
 def validate_executable_timing(
     declared: dict[str, Any],
     *,
@@ -1324,14 +1616,65 @@ def validate_executable_timing(
     actual_body_loop: bool,
     actual_body_hold: bool,
     actual_layer_timings: list[dict[str, Any]],
+    actual_event_markers: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, str]]:
-    """Fail-closed consistency check comparing declared ``executable_timing`` against resolved runtime assets.
+    """Fail-closed structural + semantic check comparing declared ``executable_timing`` against resolved runtime assets.
 
-    NEVER silently patches conflicts with ``max()``.
+    Rejects empty/partial objects, unsupported schema/timebase versions, bool-as-int, NaN/Inf,
+    zero-denominator rationals, and numeric-vs-rational drift. NEVER silently patches with ``max()``.
     """
     issues: list[dict[str, str]] = []
-    if not isinstance(declared, dict):
-        return [{"code": "TIMING_CONTRACT_CONFLICT", "section": "timing", "message": "executable_timing must be an object"}]
+    if declared is None:
+        return [{"code": "RUNTIME_CONTRACT_MISSING", "section": "timing", "message": "executable_timing is missing"}]
+    if not isinstance(declared, dict) or not declared:
+        return [
+            {
+                "code": "RUNTIME_CONTRACT_MISSING",
+                "section": "timing",
+                "message": "executable_timing must be a non-empty object",
+            }
+        ]
+
+    # Version & authoritative header allowlists
+    sv = declared.get("schema_version")
+    if sv is None:
+        issues.append({"code": "RUNTIME_CONTRACT_MISSING", "section": "timing", "message": "executable_timing missing required 'schema_version'"})
+    elif not isinstance(sv, str) or sv not in SUPPORTED_PLAYBACK_CONTRACT_VERSIONS:
+        issues.append(
+            {
+                "code": "PLAYBACK_CONTRACT_UNSUPPORTED",
+                "section": "timing",
+                "message": f"executable_timing.schema_version={sv!r} unsupported (allowed={sorted(SUPPORTED_PLAYBACK_CONTRACT_VERSIONS)})",
+            }
+        )
+
+    tb = declared.get("timebase_unit")
+    if tb is None:
+        issues.append({"code": "RUNTIME_CONTRACT_MISSING", "section": "timing", "message": "executable_timing missing required 'timebase_unit'"})
+    elif not isinstance(tb, str) or tb not in SUPPORTED_TIMEBASE_UNITS:
+        issues.append(
+            {
+                "code": "PLAYBACK_CONTRACT_UNSUPPORTED",
+                "section": "timing",
+                "message": f"executable_timing.timebase_unit={tb!r} unsupported (allowed={sorted(SUPPORTED_TIMEBASE_UNITS)})",
+            }
+        )
+
+    auth = declared.get("authoritative")
+    if "authoritative" not in declared:
+        issues.append({"code": "RUNTIME_CONTRACT_MISSING", "section": "timing", "message": "executable_timing missing required 'authoritative'"})
+    elif auth is not True:
+        issues.append({"code": "TIMING_CONTRACT_CONFLICT", "section": "timing", "message": f"executable_timing.authoritative must be true, got {auth!r}"})
+
+    missing_top = [k for k in _REQUIRED_EXEC_TIMING_FIELDS if k not in declared or declared[k] is None]
+    if missing_top:
+        issues.append(
+            {
+                "code": "RUNTIME_CONTRACT_MISSING",
+                "section": "timing",
+                "message": f"executable_timing missing required field(s): {missing_top}",
+            }
+        )
 
     expected = build_executable_timing(
         body_clip_ref=actual_body_clip_ref or str(declared.get("body_clip_ref") or ""),
@@ -1340,74 +1683,114 @@ def validate_executable_timing(
         body_loop=actual_body_loop,
         body_hold_last_frame=actual_body_hold,
         layer_timings=actual_layer_timings,
-        event_markers=None,
+        event_markers=actual_event_markers,
     )
 
-    if declared.get("body_frame_count") is not None and int(declared["body_frame_count"]) != expected["body_frame_count"]:
-        issues.append(
-            {
-                "code": "TIMING_CONTRACT_CONFLICT",
-                "section": "timing",
-                "message": (
-                    f"executable_timing.body_frame_count={declared['body_frame_count']} "
-                    f"conflicts with resolved frame_count={expected['body_frame_count']}"
-                ),
-            }
-        )
-    if declared.get("body_clip_ref") and actual_body_clip_ref and str(declared["body_clip_ref"]) != str(actual_body_clip_ref):
-        issues.append(
-            {
-                "code": "TIMING_CONTRACT_CONFLICT",
-                "section": "timing",
-                "message": f"executable_timing.body_clip_ref='{declared['body_clip_ref']}' != resolved '{actual_body_clip_ref}'",
-            }
-        )
-    if declared.get("body_fps_rational") or declared.get("body_fps") is not None:
-        raw_dfps = declared.get("body_fps_rational") or declared.get("body_fps")
+    def _check_dual_pair(
+        obj: dict[str, Any],
+        num_key: str,
+        rat_key: str,
+        expected_rat: str,
+        *,
+        label_prefix: str,
+        allow_zero: bool = False,
+        tol: Fraction = DUAL_NUMERIC_RATIONAL_TOLERANCE,
+    ) -> None:
+        has_num = num_key in obj and obj[num_key] is not None
+        has_rat = rat_key in obj and obj[rat_key] is not None
+        if not has_num or not has_rat:
+            return
+        e_q = to_exact_fraction(expected_rat, field_name=f"expected.{label_prefix}.{num_key}", allow_zero=allow_zero)
+        d_rat_q: Fraction | None = None
+        d_num_q: Fraction | None = None
         try:
-            d_fps = to_exact_fraction(raw_dfps, field_name="body_fps", allow_zero=False)
-            e_fps = to_exact_fraction(expected["body_fps_rational"], field_name="expected.body_fps", allow_zero=False)
-            if abs(d_fps - e_fps) > Fraction(1, 1000):
-                issues.append(
-                    {
-                        "code": "TIMING_CONTRACT_CONFLICT",
-                        "section": "timing",
-                        "message": f"executable_timing.body_fps={float(d_fps)} conflicts with resolved {float(e_fps)}",
-                    }
-                )
+            d_rat_q = _validate_strict_rational_str(obj[rat_key], f"{label_prefix}.{rat_key}", allow_zero=allow_zero)
         except FactoryError as exc:
             issues.append({"code": "INVALID_PLAYBACK_TIMING", "section": "timing", "message": exc.message})
-
-    for b_key in ("body_loop", "body_hold_last_frame"):
-        if b_key in declared and declared[b_key] is not None and bool(declared[b_key]) != bool(expected[b_key]):
+        try:
+            d_num_q = _validate_strict_number(obj[num_key], f"{label_prefix}.{num_key}", allow_zero=allow_zero)
+        except FactoryError as exc:
+            issues.append({"code": "INVALID_PLAYBACK_TIMING", "section": "timing", "message": exc.message})
+        if d_rat_q is not None and d_rat_q != e_q:
             issues.append(
                 {
                     "code": "TIMING_CONTRACT_CONFLICT",
                     "section": "timing",
-                    "message": f"executable_timing.{b_key}={declared[b_key]} conflicts with resolved {expected[b_key]}",
+                    "message": f"{label_prefix}.{rat_key}={format_fraction(d_rat_q)} conflicts with resolved {format_fraction(e_q)}",
+                }
+            )
+        if d_num_q is not None and d_rat_q is not None and abs(d_num_q - d_rat_q) > tol:
+            issues.append(
+                {
+                    "code": "TIMING_CONTRACT_CONFLICT",
+                    "section": "timing",
+                    "message": (
+                        f"{label_prefix}.{num_key}={float(d_num_q):.6f} conflicts with "
+                        f"{label_prefix}.{rat_key}={format_fraction(d_rat_q)} ({float(d_rat_q):.6f})"
+                    ),
+                }
+            )
+        elif d_num_q is not None and abs(d_num_q - e_q) > tol:
+            issues.append(
+                {
+                    "code": "TIMING_CONTRACT_CONFLICT",
+                    "section": "timing",
+                    "message": f"{label_prefix}.{num_key}={float(d_num_q):.6f} conflicts with resolved {float(e_q):.6f}",
                 }
             )
 
-    for d_key in ("body_duration_ms", "composite_duration_ms"):
-        rat_key = f"{d_key}_rational"
-        raw_val = declared.get(rat_key) if declared.get(rat_key) is not None else declared.get(d_key)
-        if raw_val is not None:
-            try:
-                dq = to_exact_fraction(raw_val, field_name=d_key, allow_zero=False)
-                eq = to_exact_fraction(expected[rat_key], field_name=f"expected.{d_key}", allow_zero=False)
-                tol = Fraction(0, 1) if declared.get(rat_key) is not None else LEGACY_TIMESTAMP_ROUND_TOLERANCE_MS
-                if abs(dq - eq) > tol:
-                    issues.append(
-                        {
-                            "code": "TIMING_CONTRACT_CONFLICT",
-                            "section": "timing",
-                            "message": f"executable_timing.{d_key}={float(dq):.6f} conflicts with resolved {float(eq):.6f}",
-                        }
-                    )
-            except FactoryError as exc:
-                issues.append({"code": "INVALID_PLAYBACK_TIMING", "section": "timing", "message": exc.message})
+    if "body_frame_count" in declared and declared["body_frame_count"] is not None:
+        raw_bfc = declared["body_frame_count"]
+        if isinstance(raw_bfc, bool) or not isinstance(raw_bfc, int) or raw_bfc < 1:
+            issues.append(
+                {
+                    "code": "INVALID_PLAYBACK_TIMING",
+                    "section": "timing",
+                    "message": f"executable_timing.body_frame_count must be int >= 1, got {raw_bfc!r}",
+                }
+            )
+        elif raw_bfc != expected["body_frame_count"]:
+            issues.append(
+                {
+                    "code": "TIMING_CONTRACT_CONFLICT",
+                    "section": "timing",
+                    "message": (
+                        f"executable_timing.body_frame_count={raw_bfc} "
+                        f"conflicts with resolved frame_count={expected['body_frame_count']}"
+                    ),
+                }
+            )
 
-    if declared.get("layer_timings") is not None:
+    if "body_clip_ref" in declared and declared["body_clip_ref"] is not None:
+        if not isinstance(declared["body_clip_ref"], str) or not declared["body_clip_ref"].strip():
+            issues.append({"code": "INVALID_PLAYBACK_TIMING", "section": "timing", "message": "executable_timing.body_clip_ref must be a non-empty string"})
+        elif actual_body_clip_ref and declared["body_clip_ref"] != str(actual_body_clip_ref):
+            issues.append(
+                {
+                    "code": "TIMING_CONTRACT_CONFLICT",
+                    "section": "timing",
+                    "message": f"executable_timing.body_clip_ref='{declared['body_clip_ref']}' != resolved '{actual_body_clip_ref}'",
+                }
+            )
+
+    _check_dual_pair(declared, "body_fps", "body_fps_rational", expected["body_fps_rational"], label_prefix="executable_timing", allow_zero=False)
+    _check_dual_pair(declared, "body_duration_ms", "body_duration_ms_rational", expected["body_duration_ms_rational"], label_prefix="executable_timing", allow_zero=False)
+    _check_dual_pair(declared, "composite_duration_ms", "composite_duration_ms_rational", expected["composite_duration_ms_rational"], label_prefix="executable_timing", allow_zero=False)
+
+    for b_key in ("body_loop", "body_hold_last_frame"):
+        if b_key in declared and declared[b_key] is not None:
+            if not isinstance(declared[b_key], bool):
+                issues.append({"code": "INVALID_PLAYBACK_TIMING", "section": "timing", "message": f"executable_timing.{b_key} must be boolean, got {declared[b_key]!r}"})
+            elif declared[b_key] != bool(expected[b_key]):
+                issues.append(
+                    {
+                        "code": "TIMING_CONTRACT_CONFLICT",
+                        "section": "timing",
+                        "message": f"executable_timing.{b_key}={declared[b_key]} conflicts with resolved {expected[b_key]}",
+                    }
+                )
+
+    if "layer_timings" in declared and declared["layer_timings"] is not None:
         d_layers = declared["layer_timings"]
         if not isinstance(d_layers, list) or len(d_layers) != len(expected["layer_timings"]):
             issues.append(
@@ -1421,85 +1804,114 @@ def validate_executable_timing(
                 }
             )
         else:
+            seen_inst_ids: set[str] = set()
+            seen_inst_idxs: set[int] = set()
             for dl, el in zip(d_layers, expected["layer_timings"]):
-                if not isinstance(dl, dict) or str(dl.get("effect_id") or "") != el["effect_id"]:
+                if not isinstance(dl, dict) or not dl:
                     issues.append(
                         {
-                            "code": "TIMING_CONTRACT_CONFLICT",
+                            "code": "RUNTIME_CONTRACT_MISSING",
                             "section": "timing",
-                            "message": f"executable_timing.layer_timings entry mismatch for '{el['instance_id']}'",
+                            "message": f"executable_timing.layer_timings entry for '{el['instance_id']}' must be a non-empty object",
                         }
                     )
                     continue
-                if dl.get("frame_count") is not None and int(dl["frame_count"]) != el["frame_count"]:
+                missing_lf = [k for k in _REQUIRED_LAYER_TIMING_FIELDS if k not in dl or (k != "anchor" and dl[k] is None)]
+                if missing_lf:
+                    issues.append(
+                        {
+                            "code": "RUNTIME_CONTRACT_MISSING",
+                            "section": "timing",
+                            "message": f"layer '{el['instance_id']}' missing required field(s): {missing_lf}",
+                        }
+                    )
+                if str(dl.get("effect_id") or "") != el["effect_id"]:
                     issues.append(
                         {
                             "code": "TIMING_CONTRACT_CONFLICT",
                             "section": "timing",
-                            "message": f"layer '{el['instance_id']}' frame_count={dl['frame_count']} != {el['frame_count']}",
+                            "message": f"executable_timing.layer_timings entry effect_id={dl.get('effect_id')!r} != '{el['effect_id']}'",
                         }
                     )
-                if dl.get("fps") is not None:
-                    try:
-                        df = to_exact_fraction(dl["fps"], field_name=f"{el['instance_id']}.fps", allow_zero=False)
-                        ef = to_exact_fraction(el["fps_rational"], field_name=f"expected.{el['instance_id']}.fps", allow_zero=False)
-                        if abs(df - ef) > Fraction(1, 1000):
+                    continue
+                d_iid = dl.get("instance_id")
+                if isinstance(d_iid, str):
+                    if d_iid in seen_inst_ids:
+                        issues.append({"code": "TIMING_CONTRACT_CONFLICT", "section": "timing", "message": f"duplicate layer instance_id '{d_iid}'"})
+                    seen_inst_ids.add(d_iid)
+                    if d_iid != el["instance_id"]:
+                        issues.append({"code": "TIMING_CONTRACT_CONFLICT", "section": "timing", "message": f"layer instance_id={d_iid!r} != {el['instance_id']!r}"})
+                d_iidx = dl.get("instance_index")
+                if "instance_index" in dl and d_iidx is not None:
+                    if isinstance(d_iidx, bool) or not isinstance(d_iidx, int) or d_iidx < 0:
+                        issues.append({"code": "INVALID_PLAYBACK_TIMING", "section": "timing", "message": f"layer '{el['instance_id']}' instance_index must be int >= 0, got {d_iidx!r}"})
+                    else:
+                        if d_iidx in seen_inst_idxs:
+                            issues.append({"code": "TIMING_CONTRACT_CONFLICT", "section": "timing", "message": f"duplicate layer instance_index {d_iidx}"})
+                        seen_inst_idxs.add(d_iidx)
+                        if d_iidx != el["instance_index"]:
+                            issues.append({"code": "TIMING_CONTRACT_CONFLICT", "section": "timing", "message": f"layer '{el['instance_id']}' instance_index={d_iidx} != {el['instance_index']}"})
+                if "frame_count" in dl and dl["frame_count"] is not None:
+                    raw_lfc = dl["frame_count"]
+                    if isinstance(raw_lfc, bool) or not isinstance(raw_lfc, int) or raw_lfc < 1:
+                        issues.append({"code": "INVALID_PLAYBACK_TIMING", "section": "timing", "message": f"layer '{el['instance_id']}' frame_count must be int >= 1, got {raw_lfc!r}"})
+                    elif raw_lfc != el["frame_count"]:
+                        issues.append({"code": "TIMING_CONTRACT_CONFLICT", "section": "timing", "message": f"layer '{el['instance_id']}' frame_count={raw_lfc} != {el['frame_count']}"})
+
+                _check_dual_pair(dl, "fps", "fps_rational", el["fps_rational"], label_prefix=f"layer[{el['instance_id']}]", allow_zero=False)
+                _check_dual_pair(dl, "start_offset_ms", "start_offset_ms_rational", el["start_offset_ms_rational"], label_prefix=f"layer[{el['instance_id']}]", allow_zero=True)
+                _check_dual_pair(dl, "duration_ms", "duration_ms_rational", el["duration_ms_rational"], label_prefix=f"layer[{el['instance_id']}]", allow_zero=False)
+                _check_dual_pair(dl, "end_ms", "end_ms_rational", el["end_ms_rational"], label_prefix=f"layer[{el['instance_id']}]", allow_zero=False)
+
+                for l_bool_key in ("loop", "hold"):
+                    if l_bool_key in dl and dl[l_bool_key] is not None:
+                        if not isinstance(dl[l_bool_key], bool):
+                            issues.append({"code": "INVALID_PLAYBACK_TIMING", "section": "timing", "message": f"layer '{el['instance_id']}' {l_bool_key} must be boolean, got {dl[l_bool_key]!r}"})
+                        elif dl[l_bool_key] != bool(el[l_bool_key]):
                             issues.append(
                                 {
                                     "code": "TIMING_CONTRACT_CONFLICT",
                                     "section": "timing",
-                                    "message": f"layer '{el['instance_id']}' fps={float(df)} != {float(ef)}",
+                                    "message": f"layer '{el['instance_id']}' {l_bool_key}={dl[l_bool_key]} != {el[l_bool_key]}",
                                 }
                             )
-                    except FactoryError as exc:
-                        issues.append({"code": "INVALID_PLAYBACK_TIMING", "section": "timing", "message": exc.message})
-                for l_dur_key in ("start_offset_ms", "duration_ms", "end_ms"):
-                    l_rat_key = f"{l_dur_key}_rational"
-                    l_raw = dl.get(l_rat_key) if dl.get(l_rat_key) is not None else dl.get(l_dur_key)
-                    if l_raw is not None:
+                if "layer_order" in dl and dl["layer_order"] is not None:
+                    raw_lo = dl["layer_order"]
+                    if not isinstance(raw_lo, str) or raw_lo.strip().lower() not in ({"front"} | _BEHIND_LAYER_NAMES):
+                        issues.append({"code": "TIMING_CONTRACT_CONFLICT", "section": "timing", "message": f"layer '{el['instance_id']}' invalid layer_order={raw_lo!r}"})
+                    else:
+                        d_ord = "behind" if raw_lo.strip().lower() in _BEHIND_LAYER_NAMES else "front"
+                        if d_ord != el["layer_order"]:
+                            issues.append(
+                                {
+                                    "code": "TIMING_CONTRACT_CONFLICT",
+                                    "section": "timing",
+                                    "message": f"layer '{el['instance_id']}' layer_order={d_ord!r} != {el['layer_order']!r}",
+                                }
+                            )
+                if "anchor" in dl:
+                    da = dl["anchor"]
+                    ea = el.get("anchor")
+                    if da is not None and not isinstance(da, str):
+                        issues.append({"code": "ANCHOR_CONTRACT_CONFLICT", "section": "anchors", "message": f"layer '{el['instance_id']}' anchor must be string or null, got {da!r}"})
+                    elif (da is None) != (ea is None):
+                        issues.append({"code": "ANCHOR_CONTRACT_CONFLICT", "section": "anchors", "message": f"layer '{el['instance_id']}' anchor={da!r} != {ea!r}"})
+                    elif isinstance(da, str) and isinstance(ea, str):
                         try:
-                            ldq = to_exact_fraction(l_raw, field_name=f"{el['instance_id']}.{l_dur_key}", allow_zero=(l_dur_key == "start_offset_ms"))
-                            leq = to_exact_fraction(el[l_rat_key], field_name=f"expected.{el['instance_id']}.{l_dur_key}", allow_zero=(l_dur_key == "start_offset_ms"))
-                            l_tol = Fraction(0, 1) if dl.get(l_rat_key) is not None else LEGACY_TIMESTAMP_ROUND_TOLERANCE_MS
-                            if abs(ldq - leq) > l_tol:
+                            _, da_c, _ = _canonicalize_anchor_name(da)
+                            _, ea_c, _ = _canonicalize_anchor_name(ea)
+                            if da_c != ea_c:
                                 issues.append(
                                     {
-                                        "code": "TIMING_CONTRACT_CONFLICT",
-                                        "section": "timing",
-                                        "message": f"layer '{el['instance_id']}' {l_dur_key}={float(ldq):.6f} != {float(leq):.6f}",
+                                        "code": "ANCHOR_CONTRACT_CONFLICT",
+                                        "section": "anchors",
+                                        "message": f"layer '{el['instance_id']}' anchor={da!r} ({da_c}) != {ea!r} ({ea_c})",
                                     }
                                 )
                         except FactoryError as exc:
-                            issues.append({"code": "INVALID_PLAYBACK_TIMING", "section": "timing", "message": exc.message})
-                for l_bool_key in ("loop", "hold"):
-                    if l_bool_key in dl and dl[l_bool_key] is not None and bool(dl[l_bool_key]) != bool(el[l_bool_key]):
-                        issues.append(
-                            {
-                                "code": "TIMING_CONTRACT_CONFLICT",
-                                "section": "timing",
-                                "message": f"layer '{el['instance_id']}' {l_bool_key}={dl[l_bool_key]} != {el[l_bool_key]}",
-                            }
-                        )
-                if dl.get("layer_order") is not None:
-                    d_ord = "behind" if str(dl["layer_order"]).strip().lower() in _BEHIND_LAYER_NAMES else "front"
-                    if d_ord != el["layer_order"]:
-                        issues.append(
-                            {
-                                "code": "TIMING_CONTRACT_CONFLICT",
-                                "section": "timing",
-                                "message": f"layer '{el['instance_id']}' layer_order={d_ord!r} != {el['layer_order']!r}",
-                            }
-                        )
-                if dl.get("anchor") is not None and el.get("anchor") is not None and str(dl["anchor"]).strip().lower() != str(el["anchor"]).strip().lower():
-                    issues.append(
-                        {
-                            "code": "TIMING_CONTRACT_CONFLICT",
-                            "section": "timing",
-                            "message": f"layer '{el['instance_id']}' anchor={dl['anchor']!r} != {el['anchor']!r}",
-                        }
-                    )
+                            issues.append({"code": exc.code, "section": "anchors", "message": f"layer '{el['instance_id']}': {exc.message}"})
 
-    if declared.get("events") is not None:
+    if "events" in declared and declared["events"] is not None:
         d_events = declared["events"]
         if not isinstance(d_events, list):
             issues.append(
@@ -1512,6 +1924,15 @@ def validate_executable_timing(
         else:
             comp_dur_q = to_exact_fraction(expected["composite_duration_ms_rational"], field_name="composite_duration_ms", allow_zero=False)
             body_fps_q = to_exact_fraction(expected["body_fps_rational"], field_name="body_fps", allow_zero=False)
+            if actual_event_markers is not None and len(d_events) != len(expected["events"]):
+                issues.append(
+                    {
+                        "code": "TIMING_CONTRACT_CONFLICT",
+                        "section": "timing",
+                        "message": f"executable_timing.events count={len(d_events)} != expected {len(expected['events'])}",
+                    }
+                )
+            seen_event_keys: set[tuple[str, int]] = set()
             for ei, ev in enumerate(d_events):
                 if not isinstance(ev, dict):
                     issues.append({"code": "INVALID_EVENT_TIMESTAMP", "section": "timing", "message": f"events[{ei}] must be an object"})
@@ -1525,16 +1946,76 @@ def validate_executable_timing(
                             "message": f"events[{ei}] frame={ef!r} out of range 0..{expected['body_frame_count'] - 1}",
                         }
                     )
+                else:
+                    ev_key_name = str(ev.get("event_id") or ev.get("id") or ev.get("name") or "").strip()
+                    if ev_key_name:
+                        ev_key = (ev_key_name, ef)
+                        if ev_key in seen_event_keys:
+                            issues.append(
+                                {
+                                    "code": "TIMING_CONTRACT_CONFLICT",
+                                    "section": "timing",
+                                    "message": f"events[{ei}] duplicate event {ev_key_name!r} at frame {ef}",
+                                }
+                            )
+                        seen_event_keys.add(ev_key)
+                if ev.get("time_ms_rational") is None:
+                    issues.append(
+                        {
+                            "code": "RUNTIME_CONTRACT_MISSING",
+                            "section": "timing",
+                            "message": f"events[{ei}] missing required time_ms_rational",
+                        }
+                    )
                 try:
-                    _resolve_event_time_q(
+                    t_res_q = _resolve_event_time_q(
                         ev,
                         duration_q=comp_dur_q,
                         fps_q=body_fps_q,
                         frame_count=expected["body_frame_count"],
                         allow_legacy_rounding=(ev.get("time_ms_rational") is None),
                     )
+                    if ev.get("time_ms_rational") is not None and ev.get("time_ms") is not None:
+                        t_num_q = _validate_strict_number(
+                            ev["time_ms"],
+                            f"events[{ei}].time_ms",
+                            allow_zero=True,
+                            error_code="INVALID_EVENT_TIMESTAMP",
+                        )
+                        if abs(t_num_q - t_res_q) > DUAL_NUMERIC_RATIONAL_TOLERANCE:
+                            issues.append(
+                                {
+                                    "code": "TIMING_CONTRACT_CONFLICT",
+                                    "section": "timing",
+                                    "message": f"events[{ei}].time_ms={float(t_num_q):.6f} conflicts with time_ms_rational={format_fraction(t_res_q)}",
+                                }
+                            )
                 except FactoryError as exc:
                     issues.append({"code": exc.code, "section": "timing", "message": f"events[{ei}]: {exc.message}"})
+                if actual_event_markers is not None and ei < len(expected["events"]):
+                    eev = expected["events"][ei]
+                    if str(ev.get("name") or "").strip() != eev["name"]:
+                        issues.append(
+                            {
+                                "code": "TIMING_CONTRACT_CONFLICT",
+                                "section": "timing",
+                                "message": f"events[{ei}].name={ev.get('name')!r} != expected {eev['name']!r}",
+                            }
+                        )
+                    if ef == eev["frame"] and ev.get("time_ms_rational") is not None:
+                        try:
+                            ev_rq = _validate_strict_rational_str(ev["time_ms_rational"], f"events[{ei}].time_ms_rational", allow_zero=True, error_code="INVALID_EVENT_TIMESTAMP")
+                            exp_rq = to_exact_fraction(eev["time_ms_rational"], field_name=f"expected.events[{ei}]", allow_zero=True)
+                            if ev_rq != exp_rq:
+                                issues.append(
+                                    {
+                                        "code": "TIMING_CONTRACT_CONFLICT",
+                                        "section": "timing",
+                                        "message": f"events[{ei}].time_ms_rational={format_fraction(ev_rq)} != expected {format_fraction(exp_rq)}",
+                                    }
+                                )
+                        except FactoryError as exc:
+                            issues.append({"code": exc.code, "section": "timing", "message": exc.message})
 
     return issues
 

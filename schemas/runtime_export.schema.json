@@ -2,11 +2,13 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/quocan050302/Character-Pixel/schemas/runtime_export.schema.json",
   "title": "Character-Pixel Minimal Runtime Package Manifest",
-  "description": "Minimal runtime-only package manifest containing PNG atlases, sanitized JSON manifests, page slots, and checksums (zero raw sheets, prompts, receipts, or Python).",
+  "description": "Minimal runtime-only package manifest containing PNG atlases, sanitized JSON manifests, authoritative playback contracts, page slots, and checksums (zero raw sheets, prompts, receipts, or Python).",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "schema_version",
+    "playback_contract_version",
+    "timebase_unit",
     "package_kind",
     "character_id",
     "mode",
@@ -16,11 +18,194 @@
     "blocker_codes",
     "page_slots",
     "decoded_rgba_hashes",
+    "body_transforms",
+    "executable_timings",
+    "phase_ownership",
     "gates",
     "files_count"
   ],
+  "$defs": {
+    "rationalString": {
+      "type": "string",
+      "pattern": "^[0-9]+/[1-9][0-9]*$"
+    },
+    "positivePairInt": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": { "type": "integer", "minimum": 1 }
+    },
+    "intPair": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": { "type": "integer" }
+    },
+    "numberPair": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": { "type": "number" }
+    },
+    "bboxInt4": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": { "type": "integer", "minimum": 0 }
+    },
+    "bodyTransform": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "native_size",
+        "logical_size",
+        "landmark_bbox",
+        "reference_landmark_height",
+        "measured_landmark_height",
+        "uniform_scale",
+        "intentional_scale_factor",
+        "source_pivot",
+        "logical_pivot",
+        "foot_baseline_y",
+        "facing",
+        "scale_policy",
+        "calibration_status"
+      ],
+      "properties": {
+        "native_size": { "$ref": "#/$defs/positivePairInt" },
+        "logical_size": { "$ref": "#/$defs/positivePairInt" },
+        "landmark_bbox": { "$ref": "#/$defs/bboxInt4" },
+        "reference_landmark_height": { "type": "number", "exclusiveMinimum": 0 },
+        "measured_landmark_height": { "type": "number", "exclusiveMinimum": 0 },
+        "uniform_scale": { "type": "number", "exclusiveMinimum": 0 },
+        "intentional_scale_factor": { "type": "number", "exclusiveMinimum": 0 },
+        "source_pivot": { "$ref": "#/$defs/numberPair" },
+        "logical_pivot": { "$ref": "#/$defs/intPair" },
+        "foot_baseline_y": { "type": "integer" },
+        "facing": { "type": "string", "enum": ["right", "left", "front", "back"] },
+        "scale_policy": { "type": "string", "minLength": 1 },
+        "calibration_status": { "type": "string", "minLength": 1 }
+      }
+    },
+    "layerTiming": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "instance_index",
+        "instance_id",
+        "effect_id",
+        "frame_count",
+        "fps",
+        "fps_rational",
+        "duration_ms",
+        "duration_ms_rational",
+        "start_offset_ms",
+        "start_offset_ms_rational",
+        "end_ms",
+        "end_ms_rational",
+        "loop",
+        "hold",
+        "layer_order",
+        "anchor"
+      ],
+      "properties": {
+        "instance_index": { "type": "integer", "minimum": 0 },
+        "instance_id": { "type": "string", "minLength": 1 },
+        "effect_id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+        "frame_count": { "type": "integer", "minimum": 1 },
+        "fps": { "type": "number", "exclusiveMinimum": 0 },
+        "fps_rational": { "$ref": "#/$defs/rationalString" },
+        "duration_ms": { "type": "number", "exclusiveMinimum": 0 },
+        "duration_ms_rational": { "$ref": "#/$defs/rationalString" },
+        "start_offset_ms": { "type": "number", "minimum": 0 },
+        "start_offset_ms_rational": { "$ref": "#/$defs/rationalString" },
+        "end_ms": { "type": "number", "exclusiveMinimum": 0 },
+        "end_ms_rational": { "$ref": "#/$defs/rationalString" },
+        "loop": { "type": "boolean" },
+        "hold": { "type": "boolean" },
+        "layer_order": { "type": "string", "enum": ["front", "behind"] },
+        "anchor": { "type": ["string", "null"] }
+      }
+    },
+    "eventTiming": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "frame",
+        "time_ms",
+        "time_ms_rational",
+        "category",
+        "authoritative_damage"
+      ],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "frame": { "type": "integer", "minimum": 0 },
+        "time_ms": { "type": "number", "minimum": 0 },
+        "time_ms_rational": { "$ref": "#/$defs/rationalString" },
+        "category": { "type": "string", "const": "visual_only" },
+        "authoritative_damage": { "type": "boolean", "const": false },
+        "hit_index": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "executableTiming": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "authoritative",
+        "body_clip_ref",
+        "body_frame_count",
+        "body_fps",
+        "body_fps_rational",
+        "body_duration_ms",
+        "body_duration_ms_rational",
+        "body_loop",
+        "body_hold_last_frame",
+        "layer_timings",
+        "composite_duration_ms",
+        "composite_duration_ms_rational",
+        "timebase_unit",
+        "events"
+      ],
+      "properties": {
+        "schema_version": { "type": "string", "enum": ["1.1.0"] },
+        "authoritative": { "type": "boolean", "const": true },
+        "body_clip_ref": { "type": "string", "minLength": 1 },
+        "body_frame_count": { "type": "integer", "minimum": 1 },
+        "body_fps": { "type": "number", "exclusiveMinimum": 0 },
+        "body_fps_rational": { "$ref": "#/$defs/rationalString" },
+        "body_duration_ms": { "type": "number", "exclusiveMinimum": 0 },
+        "body_duration_ms_rational": { "$ref": "#/$defs/rationalString" },
+        "body_loop": { "type": "boolean" },
+        "body_hold_last_frame": { "type": "boolean" },
+        "layer_timings": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/layerTiming" }
+        },
+        "composite_duration_ms": { "type": "number", "exclusiveMinimum": 0 },
+        "composite_duration_ms_rational": { "$ref": "#/$defs/rationalString" },
+        "timebase_unit": { "type": "string", "enum": ["rational_ms"] },
+        "events": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/eventTiming" }
+        }
+      }
+    },
+    "phaseOwnershipEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "order", "is_base_phase", "owner_phase_id"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "order": { "type": "integer", "minimum": 0 },
+        "is_base_phase": { "type": "boolean" },
+        "owner_phase_id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+      }
+    }
+  },
   "properties": {
-    "schema_version": { "type": "string", "pattern": "^1\\.[0-9]+(\\.[0-9]+)?$" },
+    "schema_version": { "type": "string", "enum": ["1.0.0"] },
     "package_kind": { "type": "string", "const": "minimal_runtime" },
     "character_id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
     "mode": { "type": "string", "enum": ["preview", "production"] },
@@ -44,6 +229,7 @@
     "tier": { "type": ["string", "null"] },
     "role": { "type": ["string", "null"] },
     "profile": { "type": ["string", "null"] },
+    "facing": { "type": "string", "enum": ["right", "left", "front", "back"] },
     "canonical_rev": { "type": ["string", "null"] },
     "canonical_rev_hash": { "type": ["string", "null"] },
     "build_rev": { "type": ["string", "null"] },
@@ -70,12 +256,21 @@
     "checksums_path": { "type": "string" },
     "skill_body_atlas_count": { "type": "integer", "minimum": 0 },
     "phase_skill_resolution": { "type": "object" },
-    "playback_contract_version": { "type": "string" },
-    "timebase_unit": { "type": "string" },
-    "body_transforms": { "type": "object" },
-    "executable_timings": { "type": "object" },
+    "playback_contract_version": { "type": "string", "enum": ["1.1.0"] },
+    "timebase_unit": { "type": "string", "enum": ["rational_ms"] },
+    "body_transforms": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/bodyTransform" }
+    },
+    "executable_timings": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/executableTiming" }
+    },
     "design_intent_timings": { "type": "object" },
-    "phase_ownership": { "type": "object" },
+    "phase_ownership": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/phaseOwnershipEntry" }
+    },
     "gates": {
       "type": "object",
       "required": [

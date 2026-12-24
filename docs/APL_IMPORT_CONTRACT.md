@@ -95,4 +95,111 @@ Downstream binding metadata is supplied externally via a JSON mapping file (neve
 4. **No external writes:** Character-Pixel outputs stay inside its own `outputs/` directory or explicitly specified temp/sandbox path.
 5. **Reversible sandbox apply:** Every `apl apply` writes a pre-apply receipt so `apl rollback` restores exact prior SHA-256 hashes.
 
-See also: [`APL_BRIDGE.md`](APL_BRIDGE.md), [`TIMELINE_CONTRACT.md`](TIMELINE_CONTRACT.md), [`VFX_ANCHOR_CONTRACT.md`](VFX_ANCHOR_CONTRACT.md), [`RUNTIME_PLAYBACK_GATE.md`](RUNTIME_PLAYBACK_GATE.md), [`EXPORT_SCHEMA.md`](EXPORT_SCHEMA.md), [`PROFILE_MATRIX.md`](PROFILE_MATRIX.md), and [`QUALITY_GATES.md`](QUALITY_GATES.md).
+See also: [`CONTRACT_VERSION_POLICY.md`](CONTRACT_VERSION_POLICY.md), [`APL_BRIDGE.md`](APL_BRIDGE.md), [`TIMELINE_CONTRACT.md`](TIMELINE_CONTRACT.md), [`VFX_ANCHOR_CONTRACT.md`](VFX_ANCHOR_CONTRACT.md), [`RUNTIME_PLAYBACK_GATE.md`](RUNTIME_PLAYBACK_GATE.md), [`EXPORT_SCHEMA.md`](EXPORT_SCHEMA.md), [`PROFILE_MATRIX.md`](PROFILE_MATRIX.md), and [`QUALITY_GATES.md`](QUALITY_GATES.md).
+
+---
+
+## 6. Exact HF1 Consumer Integration Spec (In-Game Integration NOT Yet Executed)
+
+> **Status note:** This section specifies the exact serialized contract derived from the read-only APL QA contract snapshot **`QA-a8-polish @ 3a35d4b`**. **In-game Roblox Studio / live APL integration has NOT yet been executed** (`game_integration_ready: false`).
+
+### 6.1 0-Based JSON to Luau 1-Based Boundary Mapping
+
+| Concept | Character-Pixel JSON (0-based) | Luau / Roblox Table (1-based) |
+| --- | --- | --- |
+| Frame index `k` (`0 <= k < frame_count`) | `k` | `k + 1` |
+| Atlas page index | `page` (`0, 1, 2, ...`) | `page + 1` (or keyed map `pages[page]`) |
+| Frame active interval | `[k * 1000 / fps_q, (k + 1) * 1000 / fps_q)` ms | `idx0 = math.floor((t_ms * fps_num) / (1000 * fps_den))` -> `tableIndex = idx0 + 1` |
+| `ImageRectOffset` | `[x, y]` (px, top-left origin) | `Vector2.new(rect[1], rect[2])` |
+| `ImageRectSize` | `[w, h]` (px) | `Vector2.new(rect[3], rect[4])` |
+| Event `frame` | `0..body_frame_count - 1` | `ev.frame + 1` |
+
+### 6.2 Rational Timebase, Coordinates, Pivot, Facing & Atlas Slots
+
+- **Rational timebase:** Parse `*_rational` strings (`"num/den"`) into integer pairs `(num, den)` with `den > 0`. Reject `"nan"`, `"inf"`, `den == 0`, and any numeric-vs-rational mismatch beyond tolerance. Compute elapsed playback in exact milliseconds (or scaled integer ticks using `lcm` of denominators) without epsilon-nudged float `floor`.
+- **Coordinates & pivot:** Root `[0, 0]` is the character's planted foot baseline (`logical_pivot` in `body_transforms["skill:<variant_key>"]`). Top-left of the scaled logical body sprite is `[-logical_pivot[1], -logical_pivot[2]]` (Luau 1-based indexing) with size `logical_size = [lw, lh]`. Apply `uniform_scale` **once** (never re-scale VFX by body scale).
+- **Facing:** Native facing is declared per `body_transform.facing` (`right`, `left`, `front`, `back`). When mirroring horizontally (`left <-> right`), mirror both the sprite rect and local horizontal offsets (`eff_lpx = lw - lpx`, `eff_loc_dx = -loc_dx`).
+- **Multipage atlas slots:** Look up each frame's `page` in `runtime_manifest.page_slots` (sorted deterministically by `(slot, path)`) to map each PNG atlas page to its uploaded Roblox `rbxassetid://...`. Never assume all frames fit on page `0`.
+- **Phase variant lookup (`skill_id@phase_id`):** Resolve phase-scoped boss/character skills via `executable_timings[skill_id .. "@" .. phase_id]` and `body_transforms["skill:" .. skill_id .. "@" .. phase_id]`. Non-phase skills use `skill_id` / `"skill:" .. skill_id`. **Never** fall back from `phase_2+` to `phase_1` or `character/manifest.json`.
+- **Visual-only events (server authority preserved):** Every event in `executable_timings[key].events` carries `category: "visual_only"` and `authoritative_damage: false`. Client playback triggers VFX/SFX/hitstop cues only; authoritative damage, hit validation, cooldowns, and phase transitions remain strictly server-side.
+
+### 6.3 Sample Serialized Variant Entry (JSON)
+
+```json
+{
+  "schema_version": "1.0.0",
+  "playback_contract_version": "1.1.0",
+  "timebase_unit": "rational_ms",
+  "package_kind": "minimal_runtime",
+  "executable_timings": {
+    "slash@phase_2": {
+      "schema_version": "1.1.0",
+      "authoritative": true,
+      "timebase_unit": "rational_ms",
+      "body_clip_ref": "phases/phase_2/combat_clips/attack/atlas.json",
+      "body_frame_count": 6,
+      "body_fps": 12.0,
+      "body_fps_rational": "12/1",
+      "body_duration_ms": 500.0,
+      "body_duration_ms_rational": "500/1",
+      "body_loop": false,
+      "body_hold_last_frame": false,
+      "composite_duration_ms": 500.0,
+      "composite_duration_ms_rational": "500/1",
+      "layer_timings": [],
+      "events": [
+        {
+          "name": "slash_vfx",
+          "frame": 2,
+          "time_ms": 166.666667,
+          "time_ms_rational": "500/3",
+          "category": "visual_only",
+          "authoritative_damage": false
+        }
+      ]
+    }
+  }
+}
+```
+
+### 6.4 Luau Import Pseudocode (Reference Only)
+
+```lua
+-- Reference pseudocode: consumes serialized JSON only; zero Python required in Roblox.
+local function parseRational(s)
+    local numStr, denStr = string.match(s, "^([+-]?%d+)/([+-]?%d+)$")
+    assert(numStr and denStr, "Malformed rational: " .. tostring(s))
+    local num, den = tonumber(numStr), tonumber(denStr)
+    assert(den > 0, "Invalid denominator in rational: " .. tostring(s))
+    return num, den
+end
+
+local function sampleFrameIndex1Based(tMs, frameCount, fpsRational, isLoop, holdLast)
+    local fn, fd = parseRational(fpsRational)
+    local idx0 = math.floor((tMs * fn) / (1000 * fd))
+    if idx0 < 0 then return nil end
+    if isLoop then
+        return (idx0 % frameCount) + 1
+    elseif idx0 < frameCount then
+        return idx0 + 1
+    elseif holdLast then
+        return frameCount
+    end
+    return nil
+end
+
+local function lookupVariant(manifest, skillId, phaseId)
+    local key = phaseId and (skillId .. "@" .. phaseId) or skillId
+    local timing = manifest.executable_timings[key]
+    local transform = manifest.body_transforms["skill:" .. key]
+    assert(timing and transform, "Missing strict contract for variant: " .. key)
+    return timing, transform
+end
+```
+
+### 6.5 4-Step APL Agent Handoff Checklist
+
+1. **Verify package & checksums:** Run `python -m character_pixel.integrations.apl.runtime_consumer <runtime_zip_or_dir> --json` and confirm exit `0`, `ok: true`, `blocker_codes: []`, and `SHA256SUMS.txt` parity before uploading any PNGs.
+2. **Upload PNG atlas pages & bind slots:** Upload each unique RGBA PNG listed in `runtime_manifest.page_slots` to Roblox and record its `slot -> rbxassetid://...` table without resizing or re-compressing pixel geometry.
+3. **Wire strict read-only contract loader:** Parse `schema_version == "1.0.0"`, `playback_contract_version == "1.1.0"`, and `timebase_unit == "rational_ms"`; fail closed on missing `executable_timings[variant_key]`, missing `body_transforms["skill:" .. variant_key]`, or any non-base phase fallback. Keep all combat damage server-authoritative.
+4. **Capture Studio verification evidence:** Test `0.5x`, `1x`, `2x`, `4x`, large `dt` jumps, replay reset, multipage swaps, phase transitions, and defeat hold in Roblox Studio with real screenshots before flipping any downstream approval flag.

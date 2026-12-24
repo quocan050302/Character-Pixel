@@ -123,8 +123,21 @@ def _parse_sha256sums(path: Path) -> dict[str, str]:
     return result
 
 
-def compare_evidence(evidence_root: Path, report_path: Path | None, min_jobs: int = 2) -> int:
+def compare_evidence(
+    evidence_root: Path,
+    report_path: Path | None,
+    min_jobs: int = 2,
+    required_jobs: list[str] | None = None,
+) -> int:
     hash_files = sorted(evidence_root.rglob("atlas_pixel_hashes.json"))
+    found_labels = {p.parent.name for p in hash_files}
+    missing_required = [j for j in (required_jobs or []) if j not in found_labels]
+    if missing_required:
+        print(
+            f"ERROR: missing required matrix job artifact(s): {missing_required} (found={sorted(found_labels)})",
+            file=sys.stderr,
+        )
+        return 1
     if len(hash_files) < min_jobs:
         print(
             f"ERROR: expected >= {min_jobs} atlas_pixel_hashes.json files under {evidence_root}, found {len(hash_files)}",
@@ -233,12 +246,23 @@ def main() -> int:
     parser.add_argument("--compare", metavar="EVIDENCE_ROOT")
     parser.add_argument("--report", metavar="REPORT_JSON")
     parser.add_argument("--min-jobs", type=int, default=2, help="Minimum number of job artifacts required")
+    parser.add_argument(
+        "--require-jobs",
+        nargs="+",
+        default=None,
+        help="Exact matrix artifact directory names that must all be present",
+    )
     args = parser.parse_args()
 
     if args.dump_hashes:
         return dump_hashes(Path(args.dump_hashes[0]), Path(args.dump_hashes[1]))
     if args.compare:
-        return compare_evidence(Path(args.compare), Path(args.report) if args.report else None, min_jobs=args.min_jobs)
+        return compare_evidence(
+            Path(args.compare),
+            Path(args.report) if args.report else None,
+            min_jobs=args.min_jobs,
+            required_jobs=args.require_jobs,
+        )
 
     parser.error("Specify either --dump-hashes or --compare")
     return 2

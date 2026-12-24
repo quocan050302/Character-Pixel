@@ -21,6 +21,9 @@ from character_pixel.integrations.apl.planner import (
     plan_apl_integration,
     verify_apl_plan,
 )
+from character_pixel.integrations.apl.runtime_consumer import (
+    consume_runtime_package,
+)
 
 __all__ = [
     "APL_BRIDGE_VERSION",
@@ -34,4 +37,5 @@ __all__ = [
     "verify_apl_plan",
     "apply_apl_plan",
     "rollback_apl_receipt",
+    "consume_runtime_package",
 ]

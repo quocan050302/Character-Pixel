@@ -257,6 +257,13 @@ PRODUCTION_BLOCKER_HTTP422_CODES = frozenset(
         "VFX_NOT_NORMALIZED",
         "VFX_QA_FAILED",
         "VFX_CLIPPED",
+        "RUNTIME_CONTRACT_MISSING",
+        "RUNTIME_SCHEMA_UNSUPPORTED",
+        "PLAYBACK_CONTRACT_UNSUPPORTED",
+        "BODY_TRANSFORM_MISSING",
+        "BODY_TRANSFORM_CONFLICT",
+        "PHASE_VARIANT_CONTRACT_CONFLICT",
+        "ANCHOR_CONTRACT_CONFLICT",
     }
 )
 
@@ -3334,12 +3341,18 @@ class PreviewState:
                 except (FileExistsError, FileNotFoundError, PathSecurityError, ProductionValidationError):
                     raise
                 except Exception as exc:
-                    blockers = getattr(exc, "blocker_codes", None) or getattr(exc, "blockers", None)
+                    details = getattr(exc, "details", None)
+                    blockers = (
+                        getattr(exc, "blocker_codes", None)
+                        or getattr(exc, "blockers", None)
+                        or (details.get("blocker_codes") if isinstance(details, dict) else None)
+                    )
                     if mode == "production" and blockers is not None:
                         err_payload = {
                             "ok": False,
                             "production_ok": False,
                             "mode": "production",
+                            "badge": "BLOCKED",
                             "character_id": safe_cid,
                             "blocker_codes": list(blockers),
                             "source": "factory.runtime_export",
@@ -3640,7 +3653,7 @@ class PreviewState:
                         "composites_checked": int(res.get("composites_checked", 0) or 0),
                         "events_checked": int(res.get("events_checked", 0) or 0),
                         "missing_or_skipped": list(res.get("missing_or_skipped") or []),
-                        "timebase_unit": res.get("timebase_unit") or "rational_ms",
+                        "timebase_unit": res.get("timebase_unit") if "timebase_unit" in res else "rational_ms",
                         "source_frame_coverage": sfc_dict,
                         "logical_samples_total": int(
                             res.get("logical_samples_total", res.get("timeline_samples_rendered", 0)) or 0
@@ -3696,6 +3709,7 @@ class PreviewState:
                             **coverage_fields,
                             "ok": False,
                             "production_ok": False,
+                            "badge": "BLOCKED",
                             "character_id": res.get("character_id", safe_cid),
                             "blocker_codes": blocker_codes or ["RUNTIME_PLAYBACK_FAILED"],
                             "source": "factory.verify_runtime_only_playback",

@@ -1,4 +1,4 @@
-# Exact Rational Timeline Contract (CP-05.2.2)
+# Exact Rational Timeline Contract (CP-05.2.2 / CP-05.2.2-HF1)
 
 Authoritative specification for **exact rational timeline sampling**, **half-open frame intervals**, **per-source and per-instance frame coverage**, **`executable_timing` vs `design_intent_timing`**, and **logical samples vs encoded GIF frames**.
 
@@ -22,9 +22,10 @@ CP-05.2.2 replaces floating-point sampling with Python `fractions.Fraction` exac
 
 - **Hold-last-frame rule:** Non-looping clips with `hold_last_frame = true` (e.g., `defeat`) remain on frame `frame_count - 1` for all `t >= frame_count / fps`. Non-looping clips without hold expire cleanly at `t = frame_count / fps`.
 - **Looping rule:** Looping clips wrap cleanly modulo `frame_count / fps` across the finite composite horizon without dropping the final source frame (`k = frame_count - 1`).
-- **Validation guardrails (fail-closed `INVALID_PLAYBACK_TIMING`):**
-  - Reject `fps <= 0`, `NaN`, or `Inf`.
+- **Validation guardrails (fail-closed `INVALID_PLAYBACK_TIMING` / `TIMING_CONTRACT_CONFLICT`):**
+  - Reject `fps <= 0`, `NaN`, or `Inf`, bool-as-int, duplicate JSON keys, and zero-denominator rational strings (`"N/0"`).
   - Reject negative durations, negative `start_offset_ms`, or negative sample times.
+  - Reject numeric-vs-rational conflicts (`body_fps` vs `body_fps_rational`, `duration_ms` vs `duration_ms_rational`, `composite_duration_ms` vs `composite_duration_ms_rational`, event `time_ms` vs `time_ms_rational`).
   - Reject unbounded sample explosions exceeding `MAX_TIMELINE_SAMPLES = 4096`.
 
 ---
@@ -84,7 +85,7 @@ Contradictions between declared executable timing fields fail closed with `TIMIN
 
 Event markers explicitly carry `category: "visual_only"` and `authoritative_damage: false` (never authoritative server combat damage):
 
-- Verified at `0.5x`, `1x`, and `2x` playback speeds, plus irregular/long `dt` jumps and clean replay resets.
+- Verified at `0.5x`, `1x`, `2x`, and `4x` playback speeds (in the HF1 independent consumer), plus irregular/long `dt` jumps and clean replay resets.
 - Each one-shot event fires exactly once per playback cycle when playback crosses its exact rational timestamp.
 - Replay reset clears fired-event tracking cleanly so subsequent runs fire deterministically again.
 
@@ -99,4 +100,4 @@ Therefore, `preview_ledger.json` and the local UI **always report and label thes
 - **Offline exact rational timeline verification (`verify-runtime`):** Authoritative proof over exact `Fraction` logical samples (`logical_samples_total`) and source-frame index coverage (`source_frame_coverage`).
 - **Pre-rendered GIF preview playback (`render-runtime-previews`):** Visual inspection aid reporting `logical_sample_count` and `encoded_gif_frame_count` per GIF (plus `logical_samples_total` and `encoded_gif_frames_total` at top level, with `frame_count` equal to encoded count) — never equated to exact rational timing proof.
 
-See also: [`VFX_ANCHOR_CONTRACT.md`](VFX_ANCHOR_CONTRACT.md), [`RUNTIME_PLAYBACK_GATE.md`](RUNTIME_PLAYBACK_GATE.md), [`BLOCKER_CODE_REGISTRY.md`](BLOCKER_CODE_REGISTRY.md), and [`EXPORT_SCHEMA.md`](EXPORT_SCHEMA.md).
+See also: [`CONTRACT_VERSION_POLICY.md`](CONTRACT_VERSION_POLICY.md), [`VFX_ANCHOR_CONTRACT.md`](VFX_ANCHOR_CONTRACT.md), [`RUNTIME_PLAYBACK_GATE.md`](RUNTIME_PLAYBACK_GATE.md), [`BLOCKER_CODE_REGISTRY.md`](BLOCKER_CODE_REGISTRY.md), and [`EXPORT_SCHEMA.md`](EXPORT_SCHEMA.md).

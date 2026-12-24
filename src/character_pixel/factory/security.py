@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path, PurePosixPath
@@ -264,3 +265,43 @@ def validate_crop_box(
     if x1 <= x0 or y1 <= y0:
         raise FactoryError("INVALID_CROP_BOX", f"Crop box must have positive area: {(x0, y0, x1, y1)}")
     return (x0, y0, x1, y1)
+
+
+def loads_strict_json(
+    raw_text: str,
+    *,
+    source_name: str = "json",
+    error_code: str = "RUNTIME_CONTRACT_MISSING",
+) -> Any:
+    """Parse JSON strictly, failing closed on duplicate object keys and NaN/Infinity constants."""
+
+    def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k, v in pairs:
+            if k in out:
+                raise FactoryError(
+                    error_code,
+                    f"Duplicate JSON key '{k}' rejected in {source_name}",
+                )
+            out[k] = v
+        return out
+
+    def _reject_non_finite_constant(token: str) -> Any:
+        raise FactoryError(
+            error_code,
+            f"Non-standard JSON numeric constant '{token}' rejected in {source_name}",
+        )
+
+    try:
+        return json.loads(
+            raw_text,
+            object_pairs_hook=_reject_duplicate_keys,
+            parse_constant=_reject_non_finite_constant,
+        )
+    except FactoryError:
+        raise
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise FactoryError(
+            error_code,
+            f"Invalid JSON in {source_name}: {exc}",
+        ) from exc

@@ -1,4 +1,4 @@
-# Export Schema & Package Contract (CP-05.2 / CP-05.2.1 / CP-05.2.2)
+# Export Schema & Package Contract (CP-05.2 / CP-05.2.1 / CP-05.2.2 / CP-05.2.2-HF1)
 
 This document defines the strict separation between **preview** and **production** export modes, safe atomic managed-overwrite semantics, zero-raw-JPEG runtime packaging, and the distinction between **minimal runtime packages** and **full portable authoring bundles**.
 
@@ -42,6 +42,7 @@ Common blocker code categories include (full table in [`BLOCKER_CODE_REGISTRY.md
 - Raw `.jpg`/`.jpeg` animation assets present in a minimal runtime package (`RAW_JPEG_IN_RUNTIME`)
 - Incomplete or unvalidated skill definitions / referenced skill assets (`MISSING_SKILL_ART`, `SKILL_BINDING_MISSING`)
 - Empty or incomplete full-timeline runtime playback coverage (`SKILL_PLAYBACK_EMPTY`, `SKILL_COVERAGE_INCOMPLETE`, `BODY_FRAME_COVERAGE_INCOMPLETE`, `VFX_FRAME_COVERAGE_INCOMPLETE`, `INVALID_PLAYBACK_TIMING`)
+- Missing/invalid contract headers or serialized transform/timing mirrors (`RUNTIME_CONTRACT_MISSING`, `RUNTIME_SCHEMA_UNSUPPORTED`, `PLAYBACK_CONTRACT_UNSUPPORTED`, `BODY_TRANSFORM_MISSING`, `BODY_TRANSFORM_CONFLICT`, `PHASE_VARIANT_CONTRACT_CONFLICT`, `ANCHOR_CONTRACT_CONFLICT`)
 - Missing/invalid VFX component metadata, textures, unresolved named anchors, or invalid transform contracts (`MISSING_VFX_ART`, `VFX_ANCHOR_UNRESOLVED`, `INVALID_TRANSFORM_CONTRACT`)
 - Authoritative `executable_timing` conflicts or invalid visual event timestamps (`TIMING_CONTRACT_CONFLICT`, `INVALID_EVENT_TIMESTAMP`)
 - Missing or incomplete boss phase manifests, transition references, Phase 2 combat clips, or phase ownership violations (`PHASE_CLIPS_INCOMPLETE`, `PHASE_SKILL_CLIP_MISSING`, `PHASE_FALLBACK_TO_PHASE1`, `PHASE_OWNERSHIP_VIOLATION`)
@@ -84,4 +85,4 @@ Export commands NEVER conflate technical validity with human sign-off or game in
 - `production_ready`: Fail-closed (`false`) until technical, contract, and owner gates all pass.
 - `game_integration_ready`: Always `false` within Character-Pixel (downstream game repositories are read-only / untouched).
 
-See also: [`TIMELINE_CONTRACT.md`](TIMELINE_CONTRACT.md), [`VFX_ANCHOR_CONTRACT.md`](VFX_ANCHOR_CONTRACT.md), [`RUNTIME_PLAYBACK_GATE.md`](RUNTIME_PLAYBACK_GATE.md), [`BLOCKER_CODE_REGISTRY.md`](BLOCKER_CODE_REGISTRY.md), [`CP05_UNIFIED_EXPORT_CONTRACT.md`](CP05_UNIFIED_EXPORT_CONTRACT.md), [`PROJECT_PORTABILITY.md`](PROJECT_PORTABILITY.md), [`QUALITY_GATES.md`](QUALITY_GATES.md), and [`APL_IMPORT_CONTRACT.md`](APL_IMPORT_CONTRACT.md).
+See also: [`CONTRACT_VERSION_POLICY.md`](CONTRACT_VERSION_POLICY.md), [`TIMELINE_CONTRACT.md`](TIMELINE_CONTRACT.md), [`VFX_ANCHOR_CONTRACT.md`](VFX_ANCHOR_CONTRACT.md), [`RUNTIME_PLAYBACK_GATE.md`](RUNTIME_PLAYBACK_GATE.md), [`BLOCKER_CODE_REGISTRY.md`](BLOCKER_CODE_REGISTRY.md), [`CP05_UNIFIED_EXPORT_CONTRACT.md`](CP05_UNIFIED_EXPORT_CONTRACT.md), [`PROJECT_PORTABILITY.md`](PROJECT_PORTABILITY.md), [`QUALITY_GATES.md`](QUALITY_GATES.md), and [`APL_IMPORT_CONTRACT.md`](APL_IMPORT_CONTRACT.md).

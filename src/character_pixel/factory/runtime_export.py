@@ -20,12 +20,17 @@ from character_pixel.config import atomic_write_json, sha256_file
 from character_pixel.factory.phases import PHASE_REQUIRED_COMBAT_CLIPS
 from character_pixel.factory.playback_contract import (
     PLAYBACK_CONTRACT_SCHEMA_VERSION,
+    SUPPORTED_COORDINATE_SPACES,
+    SUPPORTED_FACINGS,
+    SUPPORTED_PLAYBACK_CONTRACT_VERSIONS,
+    SUPPORTED_TIMEBASE_UNITS,
     TIMEBASE_UNIT,
     apply_body_transform_to_frame,
     build_exact_timeline_schedule,
     build_executable_timing,
     check_phase_clip_ownership,
     compute_body_transform,
+    contracts_semantically_equal,
     evaluate_source_frame_coverage,
     extract_design_intent_timing,
     is_cross_phase_or_base_ref,
@@ -35,6 +40,7 @@ from character_pixel.factory.playback_contract import (
     resolve_frame_index_exact,
     resolve_phase_ownership,
     to_exact_fraction,
+    validate_body_transform,
     validate_executable_timing,
     verify_event_marker_crossings_exact,
 )
@@ -51,6 +57,7 @@ def _parse_intentional_scale(raw_value: Any) -> float:
     return val
 from character_pixel.factory.security import (
     FactoryError,
+    loads_strict_json,
     resolve_safe_path,
     validate_character_id,
     validate_safe_relpath,
@@ -77,6 +84,7 @@ from character_pixel.factory.vfx_components import (
 )
 
 RUNTIME_EXPORT_SCHEMA_VERSION = "1.0.0"
+SUPPORTED_RUNTIME_EXPORT_SCHEMA_VERSIONS: frozenset[str] = frozenset({RUNTIME_EXPORT_SCHEMA_VERSION})
 _NON_PNG_RASTER_EXTS: frozenset[str] = frozenset({".jpg", ".jpeg", ".webp"})
 _VERIFY_SPEEDS: tuple[float, ...] = (0.5, 1.0, 2.0)
 _AUTHORING_PATH_RE = re.compile(
@@ -86,6 +94,81 @@ _AUTHORING_PATH_RE = re.compile(
     r"^/|"
     r"(^|/)\.\.(/|$)"
 )
+
+
+def _load_runtime_json_file(path: Path, rel_label: str) -> dict[str, Any]:
+    """Read and strictly parse a runtime JSON object (rejecting duplicate keys and non-finite constants)."""
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise FactoryError("RUNTIME_CONTRACT_MISSING", f"Unable to read runtime JSON '{rel_label}': {exc}") from exc
+    data = loads_strict_json(raw, source_name=rel_label, error_code="RUNTIME_CONTRACT_MISSING")
+    if not isinstance(data, dict):
+        raise FactoryError("RUNTIME_CONTRACT_MISSING", f"Runtime JSON '{rel_label}' root must be an object")
+    return data
+
+
+def _validate_runtime_manifest_header_and_schema(rm: dict[str, Any], _add: Any) -> None:
+    """Enforce strict version allowlists and required runtime_manifest.json schema invariants."""
+    pk = rm.get("package_kind")
+    if pk != "minimal_runtime":
+        _add("RUNTIME_SCHEMA_UNSUPPORTED", "contract", f"runtime_manifest.package_kind={pk!r} unsupported (expected 'minimal_runtime')")
+
+    sv = rm.get("schema_version")
+    if not isinstance(sv, str) or sv not in SUPPORTED_RUNTIME_EXPORT_SCHEMA_VERSIONS:
+        _add(
+            "RUNTIME_SCHEMA_UNSUPPORTED",
+            "contract",
+            f"runtime_manifest.schema_version={sv!r} unsupported (allowed={sorted(SUPPORTED_RUNTIME_EXPORT_SCHEMA_VERSIONS)})",
+        )
+
+    pcv = rm.get("playback_contract_version")
+    if not isinstance(pcv, str) or pcv not in SUPPORTED_PLAYBACK_CONTRACT_VERSIONS:
+        _add(
+            "PLAYBACK_CONTRACT_UNSUPPORTED",
+            "contract",
+            f"runtime_manifest.playback_contract_version={pcv!r} unsupported (allowed={sorted(SUPPORTED_PLAYBACK_CONTRACT_VERSIONS)})",
+        )
+
+    tbu = rm.get("timebase_unit")
+    if not isinstance(tbu, str) or tbu not in SUPPORTED_TIMEBASE_UNITS:
+        _add(
+            "PLAYBACK_CONTRACT_UNSUPPORTED",
+            "contract",
+            f"runtime_manifest.timebase_unit={tbu!r} unsupported (allowed={sorted(SUPPORTED_TIMEBASE_UNITS)})",
+        )
+
+    if not isinstance(rm.get("character_id"), str) or not str(rm.get("character_id")).strip():
+        _add("RUNTIME_CONTRACT_MISSING", "contract", "runtime_manifest.character_id missing or invalid")
+    if rm.get("mode") not in ("preview", "production"):
+        _add("RUNTIME_SCHEMA_UNSUPPORTED", "contract", f"runtime_manifest.mode={rm.get('mode')!r} unsupported")
+    if rm.get("badge") not in ("PREVIEW_ONLY", "PRODUCTION_VERIFIED", "BLOCKED"):
+        _add("RUNTIME_SCHEMA_UNSUPPORTED", "contract", f"runtime_manifest.badge={rm.get('badge')!r} unsupported")
+    for bfield in ("preview_ok", "production_ok"):
+        if not isinstance(rm.get(bfield), bool):
+            _add("RUNTIME_CONTRACT_MISSING", "contract", f"runtime_manifest.{bfield} must be boolean")
+    if not isinstance(rm.get("blocker_codes"), list) or any(not isinstance(c, str) for c in rm.get("blocker_codes") or []):
+        _add("RUNTIME_CONTRACT_MISSING", "contract", "runtime_manifest.blocker_codes must be an array of strings")
+    if not isinstance(rm.get("page_slots"), list):
+        _add("RUNTIME_CONTRACT_MISSING", "contract", "runtime_manifest.page_slots must be an array")
+    if not isinstance(rm.get("decoded_rgba_hashes"), dict):
+        _add("RUNTIME_CONTRACT_MISSING", "contract", "runtime_manifest.decoded_rgba_hashes must be an object")
+    fc = rm.get("files_count")
+    if isinstance(fc, bool) or not isinstance(fc, int) or fc < 1:
+        _add("RUNTIME_CONTRACT_MISSING", "contract", f"runtime_manifest.files_count must be int >= 1, got {fc!r}")
+    gates = rm.get("gates")
+    if not isinstance(gates, dict):
+        _add("RUNTIME_CONTRACT_MISSING", "contract", "runtime_manifest.gates must be an object")
+    elif gates.get("game_integration_ready") is not False:
+        _add("RUNTIME_SCHEMA_UNSUPPORTED", "contract", "runtime_manifest.gates.game_integration_ready must be false")
+    if "facing" in rm and (not isinstance(rm["facing"], str) or rm["facing"].strip().lower() not in SUPPORTED_FACINGS):
+        _add("INVALID_TRANSFORM_CONTRACT", "contract", f"runtime_manifest.facing={rm['facing']!r} unsupported")
+    if not isinstance(rm.get("body_transforms"), dict):
+        _add("BODY_TRANSFORM_MISSING", "transform", "runtime_manifest.body_transforms missing or not an object")
+    if not isinstance(rm.get("executable_timings"), dict):
+        _add("RUNTIME_CONTRACT_MISSING", "timing", "runtime_manifest.executable_timings missing or not an object")
+    if not isinstance(rm.get("phase_ownership"), dict):
+        _add("RUNTIME_CONTRACT_MISSING", "phases", "runtime_manifest.phase_ownership missing or not an object")
 
 
 def _copy_normalized_atlas_dir(
@@ -961,7 +1044,10 @@ def export_minimal_runtime_package(
                         for _sk, _sv in _smap.items()
                         if isinstance(_sv.get("executable_timing"), dict)
                     }
-                    _first_exec_by_skill: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+                    _variants_by_skill: dict[str, list[str | None]] = {}
+                    for _sid_v, _pid_v in _variants:
+                        _variants_by_skill.setdefault(_sid_v, []).append(_pid_v)
+                    _exec_by_variant: dict[tuple[str, str | None], tuple[dict[str, Any], dict[str, Any]]] = {}
                     for _sid, _pid in _variants:
                         _sr = _smap[_sid]
                         _pr = clean_phases.get(_pid) if _pid else None
@@ -1018,6 +1104,7 @@ def export_minimal_runtime_package(
                                 actual_body_loop=_bloop,
                                 actual_body_hold=_bhold,
                                 actual_layer_timings=_l_timings,
+                                actual_event_markers=list(_sr.get("event_markers") or []),
                             )
                             if _t_issues:
                                 raise FactoryError(_t_issues[0]["code"], _t_issues[0]["message"])
@@ -1041,8 +1128,7 @@ def export_minimal_runtime_package(
                             is_defeat=((_sr.get("clip_refs") or {}).get("body_state") == "defeat"),
                         )
                         computed_body_transforms[f"skill:{_vlabel}"] = _bt_v
-                        if _sid not in _first_exec_by_skill:
-                            _first_exec_by_skill[_sid] = (_exec_t, _bt_v)
+                        _exec_by_variant[(_sid, _pid)] = (_exec_t, _bt_v)
                         if export_mode == "production" and _vfx_resolved_exp:
                             precompute_stable_logical_viewport(
                                 body_transform=_bt_v,
@@ -1051,10 +1137,26 @@ def export_minimal_runtime_package(
                                 skill_anchors=_sr.get("anchor_definitions") or _sr.get("anchors"),
                                 facing=_rt_facing,
                             )
-                    for _sid, (_et0, _bt0) in _first_exec_by_skill.items():
-                        if _sid not in _declared_exec_before:
-                            _smap[_sid]["executable_timing"] = _et0
-                        _smap[_sid]["body_transform"] = _bt0
+                    for _sid, _pids in _variants_by_skill.items():
+                        if _pids == [None]:
+                            _pair = _exec_by_variant.get((_sid, None))
+                            if _pair is not None:
+                                _et0, _bt0 = _pair
+                                _smap[_sid]["executable_timing"] = _et0
+                                _smap[_sid]["body_transform"] = _bt0
+                        else:
+                            # Phase-scoped skill: NEVER write an ambiguous unscoped phase-1 mirror into skill_set!
+                            _smap[_sid].pop("executable_timing", None)
+                            _smap[_sid].pop("body_transform", None)
+                            _ph_et: dict[str, Any] = {}
+                            _ph_bt: dict[str, Any] = {}
+                            for _p in _pids:
+                                if _p is not None and (_sid, _p) in _exec_by_variant:
+                                    _ph_et[_p], _ph_bt[_p] = _exec_by_variant[(_sid, _p)]
+                            if _ph_et:
+                                _smap[_sid]["phase_executable_timings"] = _ph_et
+                            if _ph_bt:
+                                _smap[_sid]["phase_body_transforms"] = _ph_bt
                     atomic_write_json(
                         staging_dir / "skills" / "skill_set.json",
                         clean_skill_set,
@@ -1101,6 +1203,7 @@ def export_minimal_runtime_package(
             "tier": proj.get("tier"),
             "role": proj.get("role"),
             "profile": proj.get("profile"),
+            "facing": str(proj.get("facing") or "right"),
             "canonical_rev": val["canon_rev"],
             "canonical_rev_hash": val["canon_hash"],
             "build_rev": val["selected_build_rev"] if val["core_build_present"] else None,
@@ -1129,6 +1232,18 @@ def export_minimal_runtime_package(
 
         all_rels, checksums_sha = _write_sha256sums(staging_dir)
         _verify_staged_checksums(staging_dir)
+        # Atomic Export Transaction: reopen staged package and run strict contract verifier BEFORE commit!
+        if export_mode == "production":
+            staged_ver = verify_runtime_only_playback(staging_dir)
+            if not staged_ver.get("ok") or not staged_ver.get("production_ok"):
+                st_codes = list(staged_ver.get("blocker_codes") or ["RUNTIME_CONTRACT_MISSING"])
+                st_blockers = list(staged_ver.get("blockers") or [])
+                st_summary = "; ".join(f"[{b['code']}] {b['message']}" for b in st_blockers[:5]) or "Staged runtime verification failed"
+                raise FactoryError(
+                    st_codes[0],
+                    f"Post-export runtime verification failed (staged rollback): {st_summary}",
+                    details={"blocker_codes": st_codes, "blockers": st_blockers},
+                )
         manifest_sha = sha256_file(staging_dir / "runtime_manifest.json")
 
         _commit_staged_dir(staging_dir, out, allow_overwrite=allow_overwrite)
@@ -1182,7 +1297,9 @@ def _load_atlas_frames_from_runtime(base_dir: Path, am_rel: str) -> tuple[list[I
     if not am_path.is_file():
         raise FactoryError("RUNTIME_REF_UNRESOLVED", f"Runtime atlas manifest missing: {am_rel}")
     try:
-        am = json.loads(am_path.read_text(encoding="utf-8"))
+        am = _load_runtime_json_file(am_path, am_rel)
+    except FactoryError:
+        raise
     except (OSError, json.JSONDecodeError, ValueError) as exc:
         raise FactoryError("RUNTIME_REF_UNRESOLVED", f"Malformed runtime atlas manifest '{am_rel}': {exc}") from exc
     pages: dict[int, Image.Image] = {}
@@ -1716,7 +1833,44 @@ def _evaluate_runtime_package(
                 "checks": {"checksums_ok": checksums_ok},
             }
 
-        rm = json.loads(rm_path.read_text(encoding="utf-8"))
+        try:
+            rm = _load_runtime_json_file(rm_path, "runtime_manifest.json")
+        except FactoryError as exc:
+            _add(exc.code, "integrity", exc.message)
+            return {
+                "ok": False,
+                "production_ok": False,
+                "package_kind": "minimal_runtime",
+                "schema_version": None,
+                "playback_contract_version": None,
+                "timebase_unit": None,
+                "character_id": None,
+                "mode": None,
+                "badge": "BLOCKED",
+                "blocker_codes": sorted({b["code"] for b in blockers}),
+                "blockers": blockers,
+                "raw_jpeg_count": 0,
+                "raw_jpeg_files": [],
+                "opaque_key_ratio_max": 0.0,
+                "skills_checked": 0,
+                "skills_expected": 0,
+                "skills_rendered": 0,
+                "phase_variants_expected": 0,
+                "phase_variants_rendered": 0,
+                "layers_expected": 0,
+                "layers_rendered": 0,
+                "timeline_samples_expected": 0,
+                "timeline_samples_rendered": 0,
+                "effects_checked": 0,
+                "phases_checked": 0,
+                "composites_checked": 0,
+                "events_checked": 0,
+                "missing_or_skipped": [],
+                "per_skill_results": [],
+                "checks": {"checksums_ok": checksums_ok},
+            }
+
+        _validate_runtime_manifest_header_and_schema(rm, _add)
         cid = str(rm.get("character_id") or "")
         key_color = "#00FF00"
 
@@ -1760,7 +1914,11 @@ def _evaluate_runtime_package(
         char_cell = [int(rm["cell"][0]), int(rm["cell"][1])] if rm.get("cell") else [64, 64]
         char_mpath = rdir / "character" / "manifest.json"
         if char_mpath.is_file():
-            bm = json.loads(char_mpath.read_text(encoding="utf-8"))
+            try:
+                bm = _load_runtime_json_file(char_mpath, "character/manifest.json")
+            except FactoryError as exc:
+                _add(exc.code, "character", exc.message)
+                bm = {}
             if isinstance(bm.get("cell"), list) and len(bm["cell"]) == 2:
                 char_cell = [int(bm["cell"][0]), int(bm["cell"][1])]
             pages: dict[int, Image.Image] = {}
@@ -1819,7 +1977,11 @@ def _evaluate_runtime_package(
         effects_checked = 0
         eff_mpath = rdir / "effects" / "component_registry.json"
         if eff_mpath.is_file():
-            reg = json.loads(eff_mpath.read_text(encoding="utf-8"))
+            try:
+                reg = _load_runtime_json_file(eff_mpath, "effects/component_registry.json")
+            except FactoryError as exc:
+                _add(exc.code, "effects", exc.message)
+                reg = {}
             for eid, comp in sorted((reg.get("components") or {}).items()):
                 if comp.get("debug_preview_only") or comp.get("kind") == "telegraph":
                     continue
@@ -1852,7 +2014,7 @@ def _evaluate_runtime_package(
         ag_path = rdir / "asset_graph.json"
         if ag_path.is_file():
             try:
-                ag = json.loads(ag_path.read_text(encoding="utf-8"))
+                ag = _load_runtime_json_file(ag_path, "asset_graph.json")
                 for node in ag.get("nodes") or []:
                     nid = str(node.get("id") or "")
                     if node.get("kind") == "skill" or nid.startswith("skill:"):
@@ -1865,8 +2027,8 @@ def _evaluate_runtime_package(
                         to = str(edge.get("to") or "")
                         if frm.startswith("skill:") and to.startswith("effect:"):
                             graph_uses_vfx.setdefault(frm.split(":", 1)[1], set()).add(to.split(":", 1)[1])
-            except (OSError, json.JSONDecodeError, ValueError):
-                pass
+            except FactoryError as exc:
+                _add(exc.code, "integrity", exc.message)
 
         # 7. Boss phases integrity & STRICT ownership check (B02: NO silent Phase 1 fallback or implicit order=0!)
         phases_map: dict[str, dict[str, Any]] = {}
@@ -1877,17 +2039,45 @@ def _evaluate_runtime_package(
         sset: dict[str, Any] = {}
         skills_map: dict[str, dict[str, Any]] = {}
         if sk_mpath.is_file():
-            sset = json.loads(sk_mpath.read_text(encoding="utf-8"))
-            skills_map = dict(sset.get("skills") or {})
+            try:
+                sset = _load_runtime_json_file(sk_mpath, "skills/skill_set.json")
+                skills_map = dict(sset.get("skills") or {})
+            except FactoryError as exc:
+                _add(exc.code, "skills", exc.message)
+
+        rm_body_transforms: dict[str, Any] | None = (
+            rm["body_transforms"] if isinstance(rm.get("body_transforms"), dict) else None
+        )
+        rm_exec_timings: dict[str, Any] | None = (
+            rm["executable_timings"] if isinstance(rm.get("executable_timings"), dict) else None
+        )
+        rm_phase_ownership: dict[str, Any] | None = (
+            rm["phase_ownership"] if isinstance(rm.get("phase_ownership"), dict) else None
+        )
+        rt_facing = str(rm.get("facing") or "right")
+        rt_pivot = list(rm.get("pivot") or []) if rm.get("pivot") else None
+        ref_idle_frames = body_states["idle"][0] if "idle" in body_states else None
+        expected_bt_keys: set[str] = set()
 
         ph_mpath = rdir / "phases" / "phase_manifest.json"
         if ph_mpath.is_file():
-            pm = json.loads(ph_mpath.read_text(encoding="utf-8"))
+            try:
+                pm = _load_runtime_json_file(ph_mpath, "phases/phase_manifest.json")
+            except FactoryError as exc:
+                _add(exc.code, "phases", exc.message)
+                pm = {}
             phases_map = dict(pm.get("phases") or {})
             phase_order = [pid for pid in (pm.get("phase_order") or []) if pid in phases_map]
             for pid in sorted(phases_map.keys()):
                 if pid not in phase_order:
                     phase_order.append(pid)
+            if rm_phase_ownership is not None:
+                missing_po = sorted(set(phases_map.keys()) - set(rm_phase_ownership.keys()))
+                extra_po = sorted(set(rm_phase_ownership.keys()) - set(phases_map.keys()))
+                for m_pid in missing_po:
+                    _add("PHASE_OWNERSHIP_VIOLATION", "phases", f"runtime_manifest.phase_ownership missing phase '{m_pid}'")
+                for e_pid in extra_po:
+                    _add("PHASE_OWNERSHIP_VIOLATION", "phases", f"runtime_manifest.phase_ownership contains unknown phase '{e_pid}'")
             for pid in phase_order:
                 prec = phases_map[pid]
                 phases_checked += 1
@@ -1948,11 +2138,80 @@ def _evaluate_runtime_package(
                 )
                 for o_iss in own_chk["issues"]:
                     _add(o_iss["code"], o_iss["section"], o_iss["message"])
+                if rm_phase_ownership is not None and pid in rm_phase_ownership:
+                    po_ent = rm_phase_ownership[pid]
+                    expected_po = {
+                        "ok": bool(own_chk["ok"]),
+                        "order": own_chk["order"],
+                        "is_base_phase": bool(own_chk["is_base_phase"]),
+                        "owner_phase_id": pid,
+                    }
+                    if not isinstance(po_ent, dict) or not contracts_semantically_equal(po_ent, expected_po):
+                        _add(
+                            "PHASE_OWNERSHIP_VIOLATION",
+                            "phases",
+                            f"runtime_manifest.phase_ownership['{pid}']={po_ent!r} conflicts with resolved {expected_po!r}",
+                        )
+                p_intent_valid = True
+                p_intent = 1.0
                 if prec.get("intentional_scale_factor") is not None:
                     try:
-                        _parse_intentional_scale(prec["intentional_scale_factor"])
+                        p_intent = _parse_intentional_scale(prec["intentional_scale_factor"])
                     except FactoryError as exc:
+                        p_intent_valid = False
                         _add(exc.code, "phases", f"Phase '{pid}': {exc.message}")
+
+                # Validate authoritative phase:<pid>:<state> body_transforms against physical oracle
+                if p_intent_valid:
+                    p_standing_scale: float | None = None
+                    for st_key in ("idle", "attack", "cast", "ultimate", "hit", "defeat"):
+                        ce = clips.get(st_key)
+                        if not isinstance(ce, dict) or not ce.get("atlas_manifest_path"):
+                            continue
+                        am_s = str(ce["atlas_manifest_path"]).strip()
+                        if am_s not in atlas_cache:
+                            continue
+                        scope_k = f"phase:{pid}:{st_key}"
+                        expected_bt_keys.add(scope_k)
+                        cfr, cam = atlas_cache[am_s]
+                        try:
+                            exp_p_bt = compute_body_transform(
+                                frames=cfr,
+                                source_pivot=cam.get("pivot"),
+                                reference_frames=ref_idle_frames,
+                                reference_cell=tuple(char_cell),
+                                facing=rt_facing,
+                                intentional_scale_factor=p_intent,
+                                uniform_scale_override=p_standing_scale if st_key == "defeat" else None,
+                                is_defeat=(st_key == "defeat"),
+                            )
+                        except FactoryError as exc:
+                            _add(exc.code, "transform", f"Phase '{pid}' clip '{st_key}': {exc.message}")
+                            continue
+                        if st_key == "idle":
+                            p_standing_scale = float(exp_p_bt["uniform_scale"]) / max(1e-6, p_intent)
+                        decl_p_bt = rm_body_transforms.get(scope_k) if rm_body_transforms is not None else None
+                        for bt_iss in validate_body_transform(
+                            decl_p_bt,
+                            expected=exp_p_bt,
+                            scope_label=f"runtime_manifest.body_transforms['{scope_k}']",
+                        ):
+                            _add(bt_iss["code"], bt_iss["section"], bt_iss["message"])
+                        if st_key == "idle" and "body_transform" in prec:
+                            mir_p_bt = prec.get("body_transform")
+                            if decl_p_bt is not None and not contracts_semantically_equal(mir_p_bt, decl_p_bt):
+                                _add(
+                                    "BODY_TRANSFORM_CONFLICT",
+                                    "transform",
+                                    f"Phase '{pid}' mirror body_transform conflicts with runtime_manifest.body_transforms['{scope_k}']",
+                                )
+                            elif decl_p_bt is None:
+                                for bt_iss in validate_body_transform(
+                                    mir_p_bt,
+                                    expected=exp_p_bt,
+                                    scope_label=f"phase_manifest.phases['{pid}'].body_transform",
+                                ):
+                                    _add(bt_iss["code"], bt_iss["section"], bt_iss["message"])
 
                 is_base_order = bool(own_chk["is_base_phase"])
                 is_base = is_base_order and not (norm_app or norm_tr or clips)
@@ -1971,6 +2230,9 @@ def _evaluate_runtime_package(
                             continue
                         else:
                             _add("PHASE_CLIPS_INCOMPLETE", "phases", f"Phase '{pid}' missing runtime combat clip '{st}'")
+        elif rm_phase_ownership:
+            for e_pid in sorted(rm_phase_ownership.keys()):
+                _add("PHASE_OWNERSHIP_VIOLATION", "phases", f"runtime_manifest.phase_ownership contains orphan phase '{e_pid}' without phase_manifest.json")
 
         # 8. Full-timeline multi-layer skill + phase-variant verification (B01/B03/B04/B05)
         skills_expected = 0
@@ -1995,19 +2257,28 @@ def _evaluate_runtime_package(
         anchor_overlays: list[dict[str, Any]] = []
         scale_comparison_strips: list[dict[str, Any]] = []
         scale_strip_entries: list[tuple[str, Image.Image, dict[str, Any]]] = []
-        rt_facing = str(rm.get("facing") or "right")
-        rt_pivot = list(rm.get("pivot") or []) if rm.get("pivot") else None
-        ref_idle_frames = body_states["idle"][0] if "idle" in body_states else None
-        if render_previews_dir is not None and render_anchor_overlays and ref_idle_frames:
-            core_bt = compute_body_transform(
-                frames=ref_idle_frames,
-                source_pivot=rt_pivot if (rt_pivot and len(rt_pivot) == 2) else None,
-                reference_frames=ref_idle_frames,
-                reference_cell=tuple(char_cell),
-                facing=rt_facing,
-            )
-            scale_strip_entries.append(("core:idle", ref_idle_frames[0], core_bt))
-        rm_exec_timings = rm.get("executable_timings") if isinstance(rm.get("executable_timings"), dict) else {}
+        if ref_idle_frames:
+            expected_bt_keys.add("character:idle")
+            try:
+                expected_idle_bt = compute_body_transform(
+                    frames=ref_idle_frames,
+                    source_pivot=rt_pivot if (rt_pivot and len(rt_pivot) == 2) else None,
+                    reference_frames=ref_idle_frames,
+                    reference_cell=tuple(char_cell),
+                    facing=rt_facing,
+                )
+                decl_idle_bt = rm_body_transforms.get("character:idle") if rm_body_transforms is not None else None
+                idle_bt_issues = validate_body_transform(
+                    decl_idle_bt,
+                    expected=expected_idle_bt,
+                    scope_label="runtime_manifest.body_transforms['character:idle']",
+                )
+                for bt_iss in idle_bt_issues:
+                    _add(bt_iss["code"], bt_iss["section"], bt_iss["message"])
+                if render_previews_dir is not None and render_anchor_overlays and not idle_bt_issues and isinstance(decl_idle_bt, dict):
+                    scale_strip_entries.append(("core:idle", ref_idle_frames[0], decl_idle_bt))
+            except FactoryError as exc:
+                _add(exc.code, "transform", f"character:idle: {exc.message}")
 
         # D1: Expected skills = union(skill_order, skills keys [incl. optional], asset_graph skill nodes, phase active/common ids)
         phase_declared_skills: set[str] = set()
@@ -2081,6 +2352,19 @@ def _evaluate_runtime_package(
                 seen_variants.add((sid, None))
                 variants.append((sid, None))
 
+        expected_variant_keys: set[str] = {f"{s}@{p}" if p else s for s, p in variants}
+        variants_by_skill: dict[str, list[str | None]] = {}
+        for _s_v, _p_v in variants:
+            variants_by_skill.setdefault(_s_v, []).append(_p_v)
+        if rm_exec_timings is not None:
+            for extra_vk in sorted(set(rm_exec_timings.keys()) - expected_variant_keys):
+                err_code_ex = "PHASE_VARIANT_CONTRACT_CONFLICT" if "@" in extra_vk else "TIMING_CONTRACT_CONFLICT"
+                _add(
+                    err_code_ex,
+                    "timing",
+                    f"Orphan/unknown runtime_manifest.executable_timings key '{extra_vk}' not in expected variants {sorted(expected_variant_keys)}",
+                )
+
         for sid, pid in variants:
             srec = skills_map[sid]
             prec = phases_map[pid] if pid is not None else None
@@ -2132,6 +2416,22 @@ def _evaluate_runtime_package(
                     "skills",
                     f"Skill '{variant_label}' has zero executable vfx_layers (not marked body_only_skill/vfx_applicable=false)",
                 )
+            if raw_layers and is_body_only:
+                _add(
+                    "SKILL_BINDING_MISSING",
+                    "skills",
+                    f"Skill '{variant_label}' marked body_only_skill/vfx_applicable=false but declares {len(raw_layers)} vfx_layers",
+                )
+            # Validate declared anchor coordinate spaces up front
+            for _anc_src_name, _anc_obj in (("anchors", srec.get("anchors")), ("anchor_definitions", srec.get("anchor_definitions"))):
+                if isinstance(_anc_obj, dict):
+                    _anc_cs = _anc_obj.get("coordinate_space")
+                    if _anc_cs is not None and str(_anc_cs).strip().lower() not in SUPPORTED_COORDINATE_SPACES:
+                        _add(
+                            "ANCHOR_CONTRACT_CONFLICT",
+                            "anchors",
+                            f"Skill '{variant_label}' {_anc_src_name}.coordinate_space={_anc_cs!r} unsupported",
+                        )
 
             layers_expected += 1 + len(raw_layers)
 
@@ -2169,6 +2469,7 @@ def _evaluate_runtime_package(
 
             # Resolve ALL executable VFX layer INSTANCES independently (never collapse by effect_id!)
             resolved_vfx: list[dict[str, Any]] = []
+            seen_vfx_instance_ids: set[str] = set()
             missing_vfx_layer = False
             for li, vl in enumerate(raw_layers):
                 eid = str(vl.get("effect_id") or "")
@@ -2185,6 +2486,15 @@ def _evaluate_runtime_package(
                 v_hold = bool(vl.get("hold", False))
                 off = vl.get("offset") or [0.0, 0.0]
                 inst_id = str(vl.get("instance_id") or f"vfx_inst_{li:02d}:{eid}")
+                if inst_id in seen_vfx_instance_ids:
+                    _add("TIMING_CONTRACT_CONFLICT", "skills", f"Skill '{variant_label}' has duplicate vfx_layer instance_id '{inst_id}'")
+                seen_vfx_instance_ids.add(inst_id)
+                if vl.get("coordinate_space") is not None and str(vl["coordinate_space"]).strip().lower() not in SUPPORTED_COORDINATE_SPACES:
+                    _add(
+                        "ANCHOR_CONTRACT_CONFLICT",
+                        "anchors",
+                        f"Skill '{variant_label}' layer '{inst_id}' coordinate_space={vl['coordinate_space']!r} unsupported",
+                    )
                 resolved_vfx.append(
                     {
                         "instance_index": li,
@@ -2231,10 +2541,8 @@ def _evaluate_runtime_package(
                 )
                 continue
 
-            # B04: Validate declared executable_timing if present (fail-closed, NO silent max() patching!)
-            declared_exec_t = rm_exec_timings.get(variant_label) if isinstance(rm_exec_timings.get(variant_label), dict) else (
-                srec.get("executable_timing") if (pid is None and isinstance(srec.get("executable_timing"), dict)) else None
-            )
+            # B04 & HF1: Authoritative executable_timing is REQUIRED (NEVER fail-open, NEVER fabricate!)
+            event_markers = list(srec.get("event_markers") or [])
             layer_timing_inputs = [
                 {
                     "instance_index": v["instance_index"],
@@ -2251,25 +2559,110 @@ def _evaluate_runtime_package(
                 for v in resolved_vfx
             ]
             timing_ok = True
-            if declared_exec_t is not None:
-                t_issues = validate_executable_timing(
-                    declared_exec_t,
-                    actual_body_clip_ref=b_ref,
-                    actual_body_frame_count=len(b_frames),
-                    actual_body_fps=b_fps,
-                    actual_body_loop=b_loop,
-                    actual_body_hold=b_hold,
-                    actual_layer_timings=layer_timing_inputs,
+            auth_exec_t = rm_exec_timings.get(variant_label) if rm_exec_timings is not None else None
+            if auth_exec_t is None:
+                timing_ok = False
+                _add(
+                    "RUNTIME_CONTRACT_MISSING",
+                    "timing",
+                    f"Skill '{variant_label}': missing authoritative runtime_manifest.executable_timings['{variant_label}']",
                 )
+            else:
+                try:
+                    t_issues = validate_executable_timing(
+                        auth_exec_t,
+                        actual_body_clip_ref=b_ref,
+                        actual_body_frame_count=len(b_frames),
+                        actual_body_fps=b_fps,
+                        actual_body_loop=b_loop,
+                        actual_body_hold=b_hold,
+                        actual_layer_timings=layer_timing_inputs,
+                        actual_event_markers=event_markers,
+                    )
+                except FactoryError as exc:
+                    t_issues = [{"code": exc.code, "section": "timing", "message": exc.message}]
                 for ti in t_issues:
                     timing_ok = False
                     _add(ti["code"], ti["section"], f"Skill '{variant_label}': {ti['message']}")
 
-            # B03 & B05: Non-destructive body_transform + stable logical viewport + strict named anchor resolution
-            event_markers = list(srec.get("event_markers") or [])
+            # Secondary mirror consistency check (skill_set.json)
+            if pid is None:
+                if "executable_timing" in srec:
+                    mir_et = srec.get("executable_timing")
+                    if not isinstance(mir_et, dict) or not mir_et:
+                        timing_ok = False
+                        _add(
+                            "TIMING_CONTRACT_CONFLICT",
+                            "timing",
+                            f"Skill '{variant_label}': secondary skill_set.executable_timing is empty/invalid",
+                        )
+                    else:
+                        if isinstance(auth_exec_t, dict) and not contracts_semantically_equal(mir_et, auth_exec_t):
+                            timing_ok = False
+                            _add(
+                                "TIMING_CONTRACT_CONFLICT",
+                                "timing",
+                                f"Skill '{variant_label}': secondary skill_set.executable_timing conflicts with runtime_manifest.executable_timings['{variant_label}']",
+                            )
+                        try:
+                            mir_t_issues = validate_executable_timing(
+                                mir_et,
+                                actual_body_clip_ref=b_ref,
+                                actual_body_frame_count=len(b_frames),
+                                actual_body_fps=b_fps,
+                                actual_body_loop=b_loop,
+                                actual_body_hold=b_hold,
+                                actual_layer_timings=layer_timing_inputs,
+                                actual_event_markers=event_markers,
+                            )
+                        except FactoryError as exc:
+                            mir_t_issues = [{"code": exc.code, "section": "timing", "message": exc.message}]
+                        for ti in mir_t_issues:
+                            timing_ok = False
+                            _add(ti["code"], ti["section"], f"Skill '{variant_label}' (skill_set mirror): {ti['message']}")
+            else:
+                if "phase_executable_timings" in srec:
+                    ph_et_map = srec.get("phase_executable_timings")
+                    if not isinstance(ph_et_map, dict):
+                        timing_ok = False
+                        _add("PHASE_VARIANT_CONTRACT_CONFLICT", "timing", f"Skill '{variant_label}': phase_executable_timings must be an object")
+                    else:
+                        for unk_p in sorted(set(ph_et_map.keys()) - {p for p in variants_by_skill.get(sid, []) if p is not None}):
+                            timing_ok = False
+                            _add("PHASE_VARIANT_CONTRACT_CONFLICT", "timing", f"Skill '{sid}': phase_executable_timings has unknown phase '{unk_p}'")
+                        if pid in ph_et_map:
+                            mir_ph_et = ph_et_map[pid]
+                            if not isinstance(mir_ph_et, dict) or (isinstance(auth_exec_t, dict) and not contracts_semantically_equal(mir_ph_et, auth_exec_t)):
+                                timing_ok = False
+                                _add(
+                                    "PHASE_VARIANT_CONTRACT_CONFLICT",
+                                    "timing",
+                                    f"Skill '{variant_label}': skill_set.phase_executable_timings['{pid}'] conflicts with runtime_manifest.executable_timings['{variant_label}']",
+                                )
+                                _add(
+                                    "TIMING_CONTRACT_CONFLICT",
+                                    "timing",
+                                    f"Skill '{variant_label}': phase_executable_timings['{pid}'] timing conflict",
+                                )
+                if "executable_timing" in srec:
+                    unscoped_et = srec.get("executable_timing")
+                    if len(variants_by_skill.get(sid, [])) > 1 or not (isinstance(auth_exec_t, dict) and contracts_semantically_equal(unscoped_et, auth_exec_t)):
+                        timing_ok = False
+                        _add(
+                            "PHASE_VARIANT_CONTRACT_CONFLICT",
+                            "timing",
+                            f"Skill '{variant_label}': phase-scoped skill carries ambiguous/conflicting unscoped skill_set.executable_timing",
+                        )
+
+            # B03, B05 & HF1: Validate declared body_transform against independent oracle; NEVER silently replace!
+            bt_scope_key = f"skill:{variant_label}"
+            expected_bt_keys.add(bt_scope_key)
             design_intent_t = extract_design_intent_timing(srec)
+            auth_bt = rm_body_transforms.get(bt_scope_key) if rm_body_transforms is not None else None
+            bt_ok = True
+            bt_structurally_unusable = False
             try:
-                body_bt = compute_body_transform(
+                expected_bt = compute_body_transform(
                     frames=b_frames,
                     source_pivot=rt_pivot if (b_src_kind == "character_base_state" and rt_pivot and len(rt_pivot) == 2) else None,
                     reference_frames=ref_idle_frames,
@@ -2278,6 +2671,111 @@ def _evaluate_runtime_package(
                     intentional_scale_factor=_parse_intentional_scale((prec or {}).get("intentional_scale_factor")),
                     is_defeat=(clip_refs.get("body_state") == "defeat"),
                 )
+            except FactoryError as exc:
+                _add(exc.code, "skills", f"Skill '{variant_label}': {exc.message}")
+                missing_or_skipped.append({"skill_id": sid, "phase_id": pid, "reason": exc.code, "message": exc.message})
+                per_skill_results.append(
+                    {
+                        "skill_id": sid,
+                        "phase_id": pid,
+                        "ok": False,
+                        "body_ref": b_ref,
+                        "body_source_kind": b_src_kind,
+                        "vfx_layers": [v["effect_id"] for v in resolved_vfx],
+                        "timeline_samples_expected": 0,
+                        "timeline_samples_rendered": 0,
+                        "events_checked": 0,
+                        "error_code": exc.code,
+                        "error": exc.message,
+                    }
+                )
+                continue
+
+            bt_issues = validate_body_transform(
+                auth_bt,
+                expected=expected_bt,
+                scope_label=f"runtime_manifest.body_transforms['{bt_scope_key}']",
+            )
+            for bti in bt_issues:
+                bt_ok = False
+                _add(bti["code"], bti["section"], f"Skill '{variant_label}': {bti['message']}")
+                if bti["code"] in ("BODY_TRANSFORM_MISSING", "INVALID_TRANSFORM_CONTRACT"):
+                    bt_structurally_unusable = True
+
+            # Secondary mirror check for body_transform
+            if pid is None:
+                if "body_transform" in srec:
+                    mir_bt = srec.get("body_transform")
+                    if isinstance(auth_bt, dict) and not contracts_semantically_equal(mir_bt, auth_bt):
+                        bt_ok = False
+                        _add(
+                            "BODY_TRANSFORM_CONFLICT",
+                            "transform",
+                            f"Skill '{variant_label}': secondary skill_set.body_transform conflicts with runtime_manifest.body_transforms['{bt_scope_key}']",
+                        )
+                    elif auth_bt is None:
+                        for bti in validate_body_transform(mir_bt, expected=expected_bt, scope_label=f"skill_set.skills['{sid}'].body_transform"):
+                            bt_ok = False
+                            _add(bti["code"], bti["section"], f"Skill '{variant_label}': {bti['message']}")
+            else:
+                if "phase_body_transforms" in srec:
+                    ph_bt_map = srec.get("phase_body_transforms")
+                    if not isinstance(ph_bt_map, dict):
+                        bt_ok = False
+                        _add("PHASE_VARIANT_CONTRACT_CONFLICT", "transform", f"Skill '{variant_label}': phase_body_transforms must be an object")
+                    else:
+                        for unk_p in sorted(set(ph_bt_map.keys()) - {p for p in variants_by_skill.get(sid, []) if p is not None}):
+                            bt_ok = False
+                            _add("PHASE_VARIANT_CONTRACT_CONFLICT", "transform", f"Skill '{sid}': phase_body_transforms has unknown phase '{unk_p}'")
+                        if pid in ph_bt_map:
+                            mir_ph_bt = ph_bt_map[pid]
+                            if not isinstance(mir_ph_bt, dict) or (isinstance(auth_bt, dict) and not contracts_semantically_equal(mir_ph_bt, auth_bt)):
+                                bt_ok = False
+                                _add(
+                                    "PHASE_VARIANT_CONTRACT_CONFLICT",
+                                    "transform",
+                                    f"Skill '{variant_label}': skill_set.phase_body_transforms['{pid}'] conflicts with runtime_manifest.body_transforms['{bt_scope_key}']",
+                                )
+                                _add(
+                                    "BODY_TRANSFORM_CONFLICT",
+                                    "transform",
+                                    f"Skill '{variant_label}': phase_body_transforms['{pid}'] transform conflict",
+                                )
+                if "body_transform" in srec:
+                    unscoped_bt = srec.get("body_transform")
+                    if len(variants_by_skill.get(sid, [])) > 1 or not (isinstance(auth_bt, dict) and contracts_semantically_equal(unscoped_bt, auth_bt)):
+                        bt_ok = False
+                        _add(
+                            "PHASE_VARIANT_CONTRACT_CONFLICT",
+                            "transform",
+                            f"Skill '{variant_label}': phase-scoped skill carries ambiguous/conflicting unscoped skill_set.body_transform",
+                        )
+
+            if bt_structurally_unusable or not isinstance(auth_bt, dict):
+                err_c = bt_issues[0]["code"] if bt_issues else "BODY_TRANSFORM_MISSING"
+                err_m = bt_issues[0]["message"] if bt_issues else f"Missing declared body_transform '{bt_scope_key}'"
+                missing_or_skipped.append({"skill_id": sid, "phase_id": pid, "reason": err_c, "message": err_m})
+                per_skill_results.append(
+                    {
+                        "skill_id": sid,
+                        "phase_id": pid,
+                        "ok": False,
+                        "body_ref": b_ref,
+                        "body_source_kind": b_src_kind,
+                        "vfx_layers": [v["effect_id"] for v in resolved_vfx],
+                        "timeline_samples_expected": 0,
+                        "timeline_samples_rendered": 0,
+                        "events_checked": 0,
+                        "error_code": err_c,
+                        "error": err_m,
+                    }
+                )
+                continue
+
+            # CONSUME declared contract ONLY (never substitute expected_bt or fabricated exec_timing!)
+            body_bt = auth_bt
+            exec_timing = auth_exec_t
+            try:
                 viewport = precompute_stable_logical_viewport(
                     body_transform=body_bt,
                     body_frames=b_frames,
@@ -2291,15 +2789,6 @@ def _evaluate_runtime_package(
                     body_loop=b_loop,
                     body_hold=b_hold,
                     vfx_layers=resolved_vfx,
-                    event_markers=event_markers,
-                )
-                exec_timing = build_executable_timing(
-                    body_clip_ref=b_ref,
-                    body_frame_count=len(b_frames),
-                    body_fps=b_fps,
-                    body_loop=b_loop,
-                    body_hold_last_frame=b_hold,
-                    layer_timings=layer_timing_inputs,
                     event_markers=event_markers,
                 )
             except FactoryError as exc:
@@ -2343,7 +2832,7 @@ def _evaluate_runtime_package(
             body_visited_seq: list[int] = []
             vfx_visited_by_idx: dict[int, list[int]] = {int(v["instance_index"]): [] for v in resolved_vfx}
             variant_samples_rendered = 0
-            variant_ok = bool(ev_chk["ok"] and timing_ok)
+            variant_ok = bool(ev_chk["ok"] and timing_ok and bt_ok)
             max_variant_key = 0.0
             clipped_total = 0
             root_xy_set: set[tuple[int, int]] = set()
@@ -2511,6 +3000,15 @@ def _evaluate_runtime_package(
                 }
             )
 
+        # Exact membership check for runtime_manifest.body_transforms (reject orphan/unknown keys)
+        if rm_body_transforms is not None:
+            for extra_bt_k in sorted(set(rm_body_transforms.keys()) - expected_bt_keys):
+                _add(
+                    "BODY_TRANSFORM_CONFLICT",
+                    "transform",
+                    f"Orphan/unknown runtime_manifest.body_transforms key '{extra_bt_k}' not in expected keys",
+                )
+
         # Render Boss phase transition sequence GIF & defeat hold GIFs when requested
         if render_previews_dir is not None and len(phase_order) >= 2:
             seq_frames: list[Image.Image] = []
@@ -2624,16 +3122,24 @@ def _evaluate_runtime_package(
         blocker_list = [{"code": c, "section": s, "message": m} for c, s, m in unique]
         blocker_codes = sorted({c for c, _, _ in unique})
         ok = len(blocker_list) == 0
+        eff_prod_ok = bool(
+            ok
+            and rm.get("mode") == "production"
+            and rm.get("production_ok") is True
+            and rm.get("badge") == "PRODUCTION_VERIFIED"
+        )
+        eff_badge = rm.get("badge") if ok else "BLOCKED"
 
         result: dict[str, Any] = {
             "ok": ok,
-            "production_ok": bool(ok and rm.get("mode") == "production" and rm.get("production_ok") is True),
+            "production_ok": eff_prod_ok,
             "package_kind": str(rm.get("package_kind") or "minimal_runtime"),
-            "playback_contract_version": PLAYBACK_CONTRACT_SCHEMA_VERSION,
-            "timebase_unit": TIMEBASE_UNIT,
+            "schema_version": rm.get("schema_version"),
+            "playback_contract_version": rm.get("playback_contract_version"),
+            "timebase_unit": rm.get("timebase_unit"),
             "character_id": cid,
             "mode": rm.get("mode"),
-            "badge": rm.get("badge"),
+            "badge": eff_badge,
             "raw_jpeg_count": len(raw_jpeg_files),
             "raw_jpeg_files": raw_jpeg_files,
             "opaque_key_ratio_max": round(opaque_key_max, 6),

@@ -1,4 +1,4 @@
-# Blocker & Error Code Registry (CP-05.2 / CP-05.2.1 / CP-05.2.2)
+# Blocker & Error Code Registry (CP-05.2 / CP-05.2.1 / CP-05.2.2 / CP-05.2.2-HF1)
 
 Canonical reference for strict production validation blockers, safe-export protection codes, and exact **CLI exit code** / **UI HTTP status** mappings across Character-Pixel.
 
@@ -33,10 +33,17 @@ Canonical reference for strict production validation blockers, safe-export prote
 
 ---
 
-## 3. CP-05.2 / CP-05.2.1 / CP-05.2.2 Art Normalization, Precision & Runtime Integrity Blockers (HTTP 422 / Exit 1)
+## 3. CP-05.2 / CP-05.2.1 / CP-05.2.2 / HF1 Art Normalization, Precision & Runtime Contract Blockers (HTTP 422 / Exit 1)
 
 | Blocker Code | Section | Meaning |
 | --- | --- | --- |
+| `RUNTIME_CONTRACT_MISSING` | `runtime` / `consumer` | Missing `runtime_manifest.json`, missing/empty `executable_timings`, unreadable package archive, or duplicate/malformed JSON keys. |
+| `RUNTIME_SCHEMA_UNSUPPORTED` | `runtime` / `consumer` | `schema_version` not equal to `"1.0.0"` or `package_kind` not equal to `"minimal_runtime"`. |
+| `PLAYBACK_CONTRACT_UNSUPPORTED` | `runtime` / `consumer` | `playback_contract_version` not equal to `"1.1.0"` or `timebase_unit` not equal to `"rational_ms"`. |
+| `BODY_TRANSFORM_MISSING` | `transform` / `consumer` | `runtime_manifest.body_transforms` is missing/empty or lacks required `skill:<variant_key>` / required fields (`native_size`, `logical_size`, `landmark_bbox`, `uniform_scale`, `logical_pivot`, `foot_baseline_y`, `facing`). |
+| `BODY_TRANSFORM_CONFLICT` | `transform` / `consumer` | Invalid `body_transform` value (bool-as-int, non-finite/non-positive scale, `logical_size` mismatch) or conflicting secondary mirror in `skills/skill_set.json` / `phases/phase_manifest.json`. |
+| `PHASE_VARIANT_CONTRACT_CONFLICT` | `phase` / `consumer` | Phase-scoped variant (`skill_id@phase_id`) references an unknown phase, mismatched `owner_phase_id`, or cross-phase clip belonging to another phase. |
+| `ANCHOR_CONTRACT_CONFLICT` | `anchor` / `consumer` | Conflicting explicit anchor definitions across layer/skill/body scopes, invalid `coordinate_space`/offset, or coordinate-required anchor (`hand_weapon`, `weapon_tip`, `projectile_origin`) missing explicit coordinates. |
 | `INVALID_PLAYBACK_TIMING` | `timeline` / `runtime` | Invalid playback timing (`fps <= 0`, `NaN`/`Inf`, negative offset/time, or sample count exceeding `MAX_TIMELINE_SAMPLES = 4096`). |
 | `BODY_FRAME_COVERAGE_INCOMPLETE` | `timeline` / `runtime` | One or more required body source frame indices were omitted or unexpected during exact rational timeline sampling (even if total sample count matched by duplicates). |
 | `VFX_FRAME_COVERAGE_INCOMPLETE` | `timeline` / `vfx` / `runtime` | One or more distinct VFX layer instances omitted required source frame indices or reported unexpected indices. |
@@ -91,6 +98,7 @@ Canonical reference for strict production validation blockers, safe-export prote
 
 ## 5. Related Contracts
 
+- [`CONTRACT_VERSION_POLICY.md`](CONTRACT_VERSION_POLICY.md) — Strict version allowlist, authority rules, secondary mirror consistency, and legacy preview-only policy
 - [`TIMELINE_CONTRACT.md`](TIMELINE_CONTRACT.md) — Exact rational `rational_ms` timebase, source-frame coverage, `executable_timing` vs `design_intent_timing`
 - [`VFX_ANCHOR_CONTRACT.md`](VFX_ANCHOR_CONTRACT.md) — Non-destructive `body_transform`, landmark calibration, named anchor coordinate spaces, and z-order
 - [`RUNTIME_PLAYBACK_GATE.md`](RUNTIME_PLAYBACK_GATE.md) — Full-timeline multi-layer runtime verification, coverage ledger, and zero Phase 1 fallback

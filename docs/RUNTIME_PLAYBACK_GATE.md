@@ -1,4 +1,4 @@
-# Runtime Playback Gate (CP-05.2.1 / CP-05.2.2)
+# Runtime Playback Gate (CP-05.2.1 / CP-05.2.2 / CP-05.2.2-HF1)
 
 Authoritative contract for **full-timeline exact rational multi-layer runtime playback verification**, **per-source and per-instance frame coverage**, **per-phase strict ownership (zero Phase 1 fallback)**, **non-destructive logical body scale & foot-baseline calibration**, **named VFX anchor resolution**, **dedicated skill body normalization**, and the **expected/rendered coverage ledger**.
 
@@ -97,6 +97,22 @@ Both `factory verify-runtime --json` and `POST /api/projects/<id>/export/verify-
 | `INVALID_EVENT_TIMESTAMP` | Event marker timestamp is negative, non-finite, or out of clip range. |
 | `VFX_ANCHOR_UNRESOLVED` | Named VFX anchor is unknown, uses an invalid coordinate space, or lacks required coordinates (no silent center fallback). |
 | `INVALID_TRANSFORM_CONTRACT` | Non-finite, zero, or negative scale, invalid pivot, or malformed `body_transform` / VFX transform contract. |
+| `RUNTIME_CONTRACT_MISSING` | Missing `runtime_manifest.json`, missing/empty `executable_timings`, or malformed/duplicate-key JSON. |
+| `RUNTIME_SCHEMA_UNSUPPORTED` | `schema_version != "1.0.0"` or `package_kind != "minimal_runtime"`. |
+| `PLAYBACK_CONTRACT_UNSUPPORTED` | `playback_contract_version != "1.1.0"` or `timebase_unit != "rational_ms"`. |
+| `BODY_TRANSFORM_MISSING` | Missing/empty `body_transforms` or missing `skill:<variant_key>` transform metadata. |
+| `BODY_TRANSFORM_CONFLICT` | Invalid transform values or conflicting secondary mirror in `skills/skill_set.json` / `phases/phase_manifest.json`. |
+| `PHASE_VARIANT_CONTRACT_CONFLICT` | Phase-scoped variant (`skill_id@phase_id`) disagrees with `phase_manifest.json` or atlas `owner_phase_id`. |
+| `ANCHOR_CONTRACT_CONFLICT` | Conflicting explicit anchor definitions or missing explicit coords/space for coordinate-required anchors. |
 | `RUNTIME_REF_UNRESOLVED` | A skill, VFX layer, or phase entry references an asset path that cannot be resolved inside the minimal runtime package. |
 
-See also: [`TIMELINE_CONTRACT.md`](TIMELINE_CONTRACT.md), [`VFX_ANCHOR_CONTRACT.md`](VFX_ANCHOR_CONTRACT.md), [`BLOCKER_CODE_REGISTRY.md`](BLOCKER_CODE_REGISTRY.md), [`EXPORT_SCHEMA.md`](EXPORT_SCHEMA.md), [`CLI.md`](CLI.md), [`CP05_SKILL_CONTRACT.md`](CP05_SKILL_CONTRACT.md), [`CP05_BOSS_PHASE_CONTRACT.md`](CP05_BOSS_PHASE_CONTRACT.md).
+---
+
+## 7. Independent Serialized Consumer Gate (HF1)
+
+`src/character_pixel/integrations/apl/runtime_consumer.py` (`python -m character_pixel.integrations.apl.runtime_consumer <zip_or_dir> --json`) validates the **same** serialized package strictly from JSON + PNG files with **zero** imports from `character_pixel.factory`:
+- Rejects duplicate JSON keys, `NaN`/`Inf`, bool-as-int, zero-denominator rationals, numeric-vs-rational conflicts, conflicting secondary mirrors, unsupported versions, missing/empty `executable_timings` or `body_transforms`, invalid/out-of-bounds atlas rects, and `phase_2+` fallbacks to `phase_1` or `character/manifest.json`.
+- Produces deterministic per-variant `logical_samples`, `events_fired` (`0.5x`, `1x`, `2x`, `4x`, `large_dt_jump`, `authoritative_damage: false`), `terminal_hold`, and `source_frame_coverage`.
+- Re-export helper for owner's local Windows/macOS 4-character projects: `scripts/hf1_reexport_and_verify.py` (writes `HANDOFF_MANIFEST.json` + `SHA256SUMS.txt` and checks PNG byte-identity against optional baseline).
+
+See also: [`CONTRACT_VERSION_POLICY.md`](CONTRACT_VERSION_POLICY.md), [`TIMELINE_CONTRACT.md`](TIMELINE_CONTRACT.md), [`VFX_ANCHOR_CONTRACT.md`](VFX_ANCHOR_CONTRACT.md), [`BLOCKER_CODE_REGISTRY.md`](BLOCKER_CODE_REGISTRY.md), [`EXPORT_SCHEMA.md`](EXPORT_SCHEMA.md), [`CLI.md`](CLI.md), [`CP05_SKILL_CONTRACT.md`](CP05_SKILL_CONTRACT.md), [`CP05_BOSS_PHASE_CONTRACT.md`](CP05_BOSS_PHASE_CONTRACT.md).
