@@ -17,6 +17,23 @@
   "properties": {
     "schema_version": { "type": "string", "pattern": "^1\\.[0-9]+(\\.[0-9]+)?$" },
     "character_id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+    "mode": { "type": "string", "enum": ["preview", "production"] },
+    "badge": { "type": "string", "enum": ["PREVIEW_ONLY", "PRODUCTION_VERIFIED", "BLOCKED"] },
+    "preview_ok": { "type": "boolean" },
+    "production_ok": { "type": "boolean" },
+    "blocker_codes": { "type": "array", "items": { "type": "string" } },
+    "blockers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["code", "section", "message"],
+        "properties": {
+          "code": { "type": "string" },
+          "section": { "type": "string" },
+          "message": { "type": "string" }
+        }
+      }
+    },
     "tier": { "type": ["string", "null"] },
     "role": { "type": ["string", "null"] },
     "profile": { "type": ["string", "null"] },

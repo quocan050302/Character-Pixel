@@ -31,6 +31,7 @@ from character_pixel.factory import (
     create_animation_plan,
     create_batch,
     dispatch_state_job,
+    export_minimal_runtime_package,
     export_portable_bundle,
     export_project,
     export_unified_package,
@@ -1062,10 +1063,34 @@ def _cmd_factory_export_unified(args: argparse.Namespace) -> int:
         Path(args.output_dir),
         build_rev=args.build_rev,
         allow_overwrite=args.allow_overwrite,
+        mode=args.mode,
     )
+    blockers = res.get("blocker_codes") or []
+    blocker_txt = f" blockers={','.join(blockers)}" if blockers else ""
     lines = [
-        f"Unified export {'PASS' if res['ok'] else 'WITH_ERRORS'} for '{res['character_id']}' -> {args.output_dir} "
-        f"({res['files_count']} files, game_integration_ready={res['gates']['game_integration_ready']})"
+        f"Unified export [{res['mode']}/{res['badge']}] {'PASS' if res['ok'] else 'BLOCKED'} for '{res['character_id']}' "
+        f"-> {args.output_dir} (production_ok={res['production_ok']}{blocker_txt}, "
+        f"game_integration_ready={res['gates']['game_integration_ready']})"
+    ]
+    _emit(res, args.json, lines)
+    return 0 if res["ok"] else 1
+
+
+def _cmd_factory_export_runtime(args: argparse.Namespace) -> int:
+    res = export_minimal_runtime_package(
+        Path(args.projects_root),
+        args.character_id,
+        Path(args.output_dir),
+        mode=args.mode,
+        allow_overwrite=args.allow_overwrite,
+        build_rev=args.build_rev,
+    )
+    blockers = res.get("blocker_codes") or []
+    blocker_txt = f" blockers={','.join(blockers)}" if blockers else ""
+    lines = [
+        f"Runtime export [{res['mode']}/{res['badge']}] {'PASS' if res['ok'] else 'BLOCKED'} for '{res['character_id']}' "
+        f"-> {args.output_dir} (production_ok={res['production_ok']}{blocker_txt}, "
+        f"game_integration_ready={res['gates']['game_integration_ready']})"
     ]
     _emit(res, args.json, lines)
     return 0 if res["ok"] else 1
@@ -1630,15 +1655,27 @@ def build_parser() -> argparse.ArgumentParser:
     pp_val.add_argument("--json", action="store_true")
     pp_val.set_defaults(func=_cmd_factory_phase_validate)
 
-    # factory export-unified (CP-05 R9)
+    # factory export-unified (CP-05 R9 / CP-05.1 R6 strict two-mode)
     pf_uni = fac_sub.add_parser("export-unified", help="Export standalone unified package (character+skills+vfx+phases)")
     pf_uni.add_argument("character_id")
     pf_uni.add_argument("-o", "--output-dir", required=True)
     pf_uni.add_argument("--projects-root", default="projects")
     pf_uni.add_argument("--build-rev")
+    pf_uni.add_argument("--mode", choices=("preview", "production"), default="preview")
     pf_uni.add_argument("--allow-overwrite", action="store_true")
     pf_uni.add_argument("--json", action="store_true")
     pf_uni.set_defaults(func=_cmd_factory_export_unified)
+
+    # factory export-runtime (CP-05.1 R9 minimal runtime package)
+    pf_run = fac_sub.add_parser("export-runtime", help="Export minimal runtime-only package (PNG atlases + JSON manifests + SHA256SUMS.txt)")
+    pf_run.add_argument("character_id")
+    pf_run.add_argument("-o", "--output-dir", required=True)
+    pf_run.add_argument("--projects-root", default="projects")
+    pf_run.add_argument("--build-rev")
+    pf_run.add_argument("--mode", choices=("preview", "production"), default="production")
+    pf_run.add_argument("--allow-overwrite", action="store_true")
+    pf_run.add_argument("--json", action="store_true")
+    pf_run.set_defaults(func=_cmd_factory_export_runtime)
 
     return parser
 

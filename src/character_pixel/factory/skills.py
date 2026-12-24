@@ -57,7 +57,7 @@ SPEED_MULTIPLIERS: tuple[float, ...] = (0.25, 1.0, 2.0)
 _ROLE_CATEGORY_TEMPLATES: dict[str, list[tuple[str, str, str]]] = {
     "tank_shield": [
         ("shield_bash", "melee", "attack"),
-        ("aegis_ward", "buff", "shield"),
+        ("aegis_ward", "buff", "cast"),
         ("bastion_slam", "area_burst", "ultimate"),
         ("vanguard_charge", "dash", "run"),
         ("fortress_oath", "support", "cast"),
@@ -82,14 +82,14 @@ _ROLE_CATEGORY_TEMPLATES: dict[str, list[tuple[str, str, str]]] = {
     "mage": [
         ("arcane_bolt", "magic", "cast"),
         ("rune_burst", "area_burst", "ultimate"),
-        ("mana_ward", "buff", "shield"),
+        ("mana_ward", "buff", "cast"),
         ("blink_shift", "dash", "run"),
         ("familiar_call", "summon", "cast"),
         ("archon_ascension", "transformation", "awaken"),
     ],
     "floating_support": [
         ("mending_pulse", "support", "cast"),
-        ("sanctuary_halo", "buff", "shield"),
+        ("sanctuary_halo", "buff", "cast"),
         ("radiant_nova", "area_burst", "ultimate"),
         ("spirit_glide", "dash", "run"),
         ("wisp_beacon", "summon", "cast"),
@@ -99,7 +99,7 @@ _ROLE_CATEGORY_TEMPLATES: dict[str, list[tuple[str, str, str]]] = {
         ("sovereign_cleave", "melee", "attack"),
         ("void_lance", "ranged", "cast"),
         ("cataclysm_ring", "area_burst", "ultimate"),
-        ("royal_aegis", "buff", "shield"),
+        ("royal_aegis", "buff", "cast"),
         ("phantom_retinue", "summon", "cast"),
         ("crowned_apotheosis", "transformation", "awaken"),
     ],
@@ -414,6 +414,13 @@ def _normalize_skill_spec(
 
     phase_ids = [validate_character_id(str(p)) for p in (raw.get("phase_ids") or [])]
     prereqs = [validate_character_id(str(p)) for p in (raw.get("prerequisite_skill_ids") or [])]
+    aliases: list[str] = []
+    for raw_alias in raw.get("aliases") or []:
+        alias_id = validate_character_id(str(raw_alias))
+        if alias_id == sid:
+            raise FactoryError("DUPLICATE_ALIAS_ID", f"Skill '{sid}' cannot list itself as an alias")
+        if alias_id not in aliases:
+            aliases.append(alias_id)
     if sid in prereqs:
         raise FactoryError("SKILL_CYCLE", f"Skill '{sid}' cannot depend on itself")
 
@@ -438,6 +445,7 @@ def _normalize_skill_spec(
         "description": str(raw.get("description", "")),
         "canonical_rev": raw.get("canonical_rev", canonical_rev),
         "canonical_rev_hash": raw.get("canonical_rev_hash", canonical_hash),
+        "aliases": aliases,
         "phase_ids": phase_ids,
         "prerequisite_skill_ids": prereqs,
         "timing": {
@@ -809,13 +817,165 @@ def _detect_skill_dag(skills_map: dict[str, dict[str, Any]]) -> tuple[list[str],
     return order, errors
 
 
+def reconcile_skill_registry(
+    projects_root: Path,
+    character_id: str,
+    *,
+    skill_set: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Reconcile canonical skill IDs and alias mappings so aliases are never double-counted."""
+    sset = skill_set if skill_set is not None else load_skill_set(projects_root, character_id)
+    skills_map = sset.get("skills", {})
+    canonical_ids = sorted(skills_map.keys())
+    alias_map: dict[str, str] = {}
+    alias_owners: dict[str, list[str]] = {}
+    duplicate_alias_ids: set[str] = set()
+    errors: list[dict[str, Any]] = []
+
+    # Check top-level alias_map if present in skill_set.json
+    top_aliases = sset.get("aliases") or {}
+    if isinstance(top_aliases, dict):
+        for raw_alias, target in sorted(top_aliases.items()):
+            aid = str(raw_alias)
+            tgt = str(target)
+            if not is_valid_snake_case(aid):
+                errors.append({"skill_id": tgt, "code": "INVALID_ALIAS_ID", "message": f"Invalid alias_id {aid!r}"})
+                continue
+            if tgt not in skills_map:
+                errors.append({"skill_id": tgt, "code": "DANGLING_ALIAS_TARGET", "message": f"Alias '{aid}' targets unknown skill '{tgt}'"})
+                continue
+            alias_owners.setdefault(aid, []).append(tgt)
+            if aid in skills_map and aid != tgt:
+                duplicate_alias_ids.add(aid)
+                errors.append(
+                    {
+                        "skill_id": aid,
+                        "code": "DUPLICATE_ALIAS_ID",
+                        "message": f"Alias '{aid}' of '{tgt}' is also registered as a distinct skill entry",
+                    }
+                )
+            elif aid == tgt:
+                duplicate_alias_ids.add(aid)
+                errors.append(
+                    {
+                        "skill_id": tgt,
+                        "code": "DUPLICATE_ALIAS_ID",
+                        "message": f"Skill '{tgt}' cannot alias itself",
+                    }
+                )
+            else:
+                alias_map[aid] = tgt
+
+    # Check per-skill aliases arrays
+    for sid in canonical_ids:
+        rec = skills_map.get(sid) or {}
+        for raw_alias in rec.get("aliases") or []:
+            aid = str(raw_alias)
+            if not is_valid_snake_case(aid):
+                errors.append({"skill_id": sid, "code": "INVALID_ALIAS_ID", "message": f"Invalid alias_id {aid!r}"})
+                continue
+            owners = alias_owners.setdefault(aid, [])
+            if sid not in owners:
+                owners.append(sid)
+            if aid == sid:
+                duplicate_alias_ids.add(aid)
+                errors.append(
+                    {"skill_id": sid, "code": "DUPLICATE_ALIAS_ID", "message": f"Skill '{sid}' cannot alias itself"}
+                )
+                continue
+            if aid in skills_map:
+                duplicate_alias_ids.add(aid)
+                errors.append(
+                    {
+                        "skill_id": aid,
+                        "code": "DUPLICATE_ALIAS_ID",
+                        "message": f"Alias '{aid}' of '{sid}' is double-counted as a distinct skill entry",
+                    }
+                )
+                continue
+            if aid in alias_map and alias_map[aid] != sid:
+                duplicate_alias_ids.add(aid)
+                errors.append(
+                    {
+                        "skill_id": sid,
+                        "code": "DUPLICATE_ALIAS_ID",
+                        "message": f"Alias '{aid}' maps to multiple canonical skills: {sorted(set(owners))}",
+                    }
+                )
+                continue
+            alias_map[aid] = sid
+
+    # Flag any alias claimed by >1 canonical skill
+    for aid, owners in sorted(alias_owners.items()):
+        uniq_owners = sorted(set(owners))
+        if len(uniq_owners) > 1:
+            duplicate_alias_ids.add(aid)
+
+    # Check skill_order duplicates or alias entries
+    seen_order: set[str] = set()
+    for item in sset.get("skill_order") or []:
+        if item in seen_order:
+            duplicate_alias_ids.add(item)
+            errors.append(
+                {
+                    "skill_id": item,
+                    "code": "DUPLICATE_ALIAS_ID",
+                    "message": f"Duplicate entry '{item}' in skill_order",
+                }
+            )
+        seen_order.add(item)
+        if item in alias_map:
+            duplicate_alias_ids.add(item)
+            errors.append(
+                {
+                    "skill_id": item,
+                    "code": "DUPLICATE_ALIAS_ID",
+                    "message": f"Alias '{item}' (canonical '{alias_map[item]}') must not appear in skill_order as a distinct skill",
+                }
+            )
+
+    # Also detect alias_of field on skill entries counted as distinct keys
+    for sid in canonical_ids:
+        rec = skills_map.get(sid) or {}
+        alias_of = rec.get("alias_of")
+        if alias_of is not None:
+            duplicate_alias_ids.add(sid)
+            errors.append(
+                {
+                    "skill_id": sid,
+                    "code": "DUPLICATE_ALIAS_ID",
+                    "message": f"Skill entry '{sid}' declares alias_of='{alias_of}' and must not be counted as a distinct skill",
+                }
+            )
+
+    required_ids = [
+        sid
+        for sid in canonical_ids
+        if not bool((skills_map.get(sid) or {}).get("optional", False))
+        and (skills_map.get(sid) or {}).get("alias_of") is None
+        and sid not in duplicate_alias_ids
+    ]
+
+    return {
+        "ok": not errors,
+        "character_id": character_id,
+        "canonical_skills": canonical_ids,
+        "canonical_count": len(canonical_ids),
+        "required_skill_ids": required_ids,
+        "required_skill_count": len(required_ids),
+        "alias_map": dict(sorted(alias_map.items())),
+        "duplicate_alias_ids": sorted(duplicate_alias_ids),
+        "errors": errors,
+    }
+
+
 def validate_skill_set(
     projects_root: Path,
     character_id: str,
     *,
     strict_refs: bool = False,
 ) -> dict[str, Any]:
-    """Validate skill_set.json: categories, timing, event crossings, telegraph, DAG cycles, refs, staleness."""
+    """Validate skill_set.json: categories, timing, event crossings, telegraph, DAG cycles, aliases, refs, staleness."""
     proj = load_project(projects_root, character_id)
     pdir = project_dir_for(projects_root, character_id)
     sset = load_skill_set(projects_root, character_id)
@@ -826,6 +986,9 @@ def validate_skill_set(
     warnings: list[dict[str, Any]] = []
     crossing_checks: dict[str, dict[str, Any]] = {}
     stale_skills: list[str] = []
+
+    reg = reconcile_skill_registry(projects_root, character_id, skill_set=sset)
+    errors.extend(reg["errors"])
 
     reg_exists = (pdir / "component_registry.json").is_file()
     known_effects: set[str] = set()
@@ -912,6 +1075,10 @@ def validate_skill_set(
         "character_id": character_id,
         "tier": sset.get("tier"),
         "skill_count": len(skills_map),
+        "canonical_count": reg["canonical_count"],
+        "required_skill_count": reg["required_skill_count"],
+        "alias_map": reg["alias_map"],
+        "duplicate_alias_ids": reg["duplicate_alias_ids"],
         "dag_order": dag_order,
         "stale_skills": stale_skills,
         "crossing_checks": crossing_checks,

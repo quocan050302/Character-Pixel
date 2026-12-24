@@ -13,6 +13,7 @@ from character_pixel.factory.security import (
     next_revision_id,
     resolve_safe_path,
     validate_character_id,
+    validate_image_file,
     validate_revision_id,
     validate_safe_relpath,
 )
@@ -20,6 +21,89 @@ from character_pixel.factory.skills import load_skill_set
 from character_pixel.factory.vfx_components import load_component_registry
 
 BOSS_PHASE_SCHEMA_VERSION = "1.0.0"
+_RASTER_EXTS: frozenset[str] = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+
+
+def resolve_phase_art_status(
+    pdir: Path,
+    phase_rec: dict[str, Any],
+    *,
+    build_manifest: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Derive truthful phase art_status from actual verified appearance/transition files."""
+    appearance = phase_rec.get("phase_appearance_ref")
+    trans_anim = phase_rec.get("transition_animation_ref")
+    refs: list[tuple[str, str]] = []
+    if isinstance(appearance, str) and appearance.strip():
+        refs.append(("phase_appearance_ref", appearance.strip()))
+    if isinstance(trans_anim, str) and trans_anim.strip():
+        refs.append(("transition_animation_ref", trans_anim.strip()))
+
+    verified: list[str] = []
+    missing: list[str] = []
+    invalid: list[str] = []
+    placeholder_flagged = bool(
+        phase_rec.get("debug_preview_only")
+        or phase_rec.get("is_placeholder")
+        or phase_rec.get("is_fixture")
+        or str(phase_rec.get("source_kind", "")).lower()
+        in ("debug_metadata", "placeholder", "synthetic_debug", "fixture", "synthetic", "mock", "fake")
+    )
+
+    known_build_states: set[str] = set()
+    if isinstance(build_manifest, dict):
+        known_build_states = set((build_manifest.get("states") or {}).keys())
+
+    for ref_key, ref_val in refs:
+        if "/" in ref_val or "." in Path(ref_val).name:
+            try:
+                resolved = resolve_safe_path(pdir, ref_val)
+            except FactoryError as exc:
+                invalid.append(f"{ref_key}:{exc.code}:{ref_val}")
+                continue
+            if not resolved.is_file():
+                missing.append(f"{ref_key}:{ref_val}")
+                continue
+            if resolved.suffix.lower() in _RASTER_EXTS:
+                try:
+                    validate_image_file(resolved)
+                except FactoryError as exc:
+                    invalid.append(f"{ref_key}:{exc.code}:{ref_val}")
+                    continue
+            else:
+                try:
+                    if resolved.stat().st_size == 0:
+                        invalid.append(f"{ref_key}:EMPTY_FILE:{ref_val}")
+                        continue
+                    resolved.read_bytes()
+                except OSError:
+                    invalid.append(f"{ref_key}:UNREADABLE_FILE:{ref_val}")
+                    continue
+            verified.append(f"{ref_key}:{ref_val}")
+        else:
+            # Non-path reference: check build state manifest
+            if ref_val in known_build_states:
+                verified.append(f"{ref_key}:state:{ref_val}")
+            else:
+                missing.append(f"{ref_key}:{ref_val}")
+
+    if refs:
+        if missing or invalid or placeholder_flagged:
+            art_status = "MISSING_ART"
+        else:
+            art_status = "VERIFIED"
+    else:
+        explicit = str(phase_rec.get("art_status", "DESIGNED"))
+        art_status = "MISSING_ART" if explicit == "MISSING_ART" else explicit
+
+    return {
+        "art_status": art_status,
+        "has_refs": bool(refs),
+        "verified_refs": verified,
+        "missing_refs": missing,
+        "invalid_refs": invalid,
+        "placeholder_flagged": placeholder_flagged,
+    }
 
 
 def _manifest_path(pdir: Path) -> Path:
@@ -89,6 +173,7 @@ def _normalize_phase_spec(
     default_order: int,
     canonical_rev: str | None,
     canonical_hash: str | None,
+    pdir: Path | None = None,
 ) -> dict[str, Any]:
     pid = validate_character_id(phase_id)
     ver = validate_revision_id(version)
@@ -124,7 +209,7 @@ def _normalize_phase_spec(
         "value": th_in.get("value"),
     }
 
-    return {
+    base_spec: dict[str, Any] = {
         "schema_version": BOSS_PHASE_SCHEMA_VERSION,
         "phase_id": pid,
         "version": ver,
@@ -143,6 +228,10 @@ def _normalize_phase_spec(
         "status": str(raw.get("status", "DESIGNED")),
         "spec_path": f"phases/{pid}/{ver}/phase.json",
     }
+    if pdir is not None and (appearance or trans_anim):
+        derived = resolve_phase_art_status(pdir, base_spec)
+        base_spec["art_status"] = derived["art_status"]
+    return base_spec
 
 
 def add_phase(
@@ -174,6 +263,7 @@ def add_phase(
         default_order=len(phases),
         canonical_rev=canon_rev,
         canonical_hash=canon_hash,
+        pdir=pdir,
     )
     sp = resolve_safe_path(pdir, norm["spec_path"])
     sp.parent.mkdir(parents=True, exist_ok=True)
@@ -220,6 +310,7 @@ def update_phase(
         default_order=int(prev.get("order", 0)),
         canonical_rev=canon_rev,
         canonical_hash=canon_hash,
+        pdir=pdir,
     )
     sp = resolve_safe_path(pdir, norm["spec_path"])
     sp.parent.mkdir(parents=True, exist_ok=True)
@@ -285,6 +376,17 @@ def validate_phase_manifest(
     errors: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
     stale_phases: list[str] = []
+    phase_art_status: dict[str, str] = {}
+
+    build_manifest: dict[str, Any] | None = None
+    cur_build = proj.get("current_build_rev")
+    if cur_build:
+        bm_path = pdir / "builds" / str(cur_build) / "manifest.json"
+        if bm_path.is_file():
+            try:
+                build_manifest = json.loads(bm_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError, ValueError):
+                build_manifest = None
 
     skill_exists = (pdir / "skill_set.json").is_file()
     known_skills: set[str] = set()
@@ -327,18 +429,17 @@ def validate_phase_manifest(
                 {"phase_id": pid, "code": "MISSING_VFX_REF", "message": f"transition_vfx_ref '{tvfx}' not found in component_registry.json"}
             )
 
-        # Path-like refs must stay safe
-        for ref_key in ("transition_animation_ref", "phase_appearance_ref"):
-            val = rec.get(ref_key)
-            if isinstance(val, str) and "/" in val:
-                try:
-                    resolved = resolve_safe_path(pdir, val)
-                    if not resolved.is_file():
-                        (errors if strict_refs else warnings).append(
-                            {"phase_id": pid, "code": "MISSING_REF_FILE", "message": f"{ref_key} file missing: {val}"}
-                        )
-                except FactoryError as exc:
-                    errors.append({"phase_id": pid, "code": exc.code, "message": exc.message})
+        # Path-like refs must stay safe & derive truthful art_status
+        art_info = resolve_phase_art_status(pdir, rec, build_manifest=build_manifest)
+        phase_art_status[pid] = art_info["art_status"]
+        for inv in art_info["invalid_refs"]:
+            parts = inv.split(":", 2)
+            errors.append({"phase_id": pid, "code": parts[1] if len(parts) > 1 else "INVALID_REF_FILE", "message": f"Invalid {inv}"})
+        for miss in art_info["missing_refs"]:
+            ref_key, ref_val = miss.split(":", 1)
+            (errors if strict_refs else warnings).append(
+                {"phase_id": pid, "code": "MISSING_REF_FILE", "message": f"{ref_key} file missing: {ref_val}"}
+            )
 
         # Staleness check
         ph_hash = rec.get("canonical_rev_hash")
@@ -381,6 +482,7 @@ def validate_phase_manifest(
         "phase_count": len(phases),
         "dag_order": dag_order,
         "stale_phases": stale_phases,
+        "phase_art_status": phase_art_status,
         "errors": errors,
         "warnings": warnings,
     }
