@@ -114,6 +114,28 @@ Run the offline workflow:
 .\.venv\Scripts\pytest.exe
 ```
 
+## Cross-OS Real-Art Re-Export & Verification Helper (`scripts/hf1_reexport_and_verify.py`)
+
+Run on Windows or macOS holding the private character projects (`shrine_guard`, `gate_warden`, `obsidian_regent`, `lantern_archer`). Supports both `.zip` (`<cid>_runtime.zip`, `runtime/<cid>_runtime.zip`) and directory (`<cid>_runtime/`, `<cid>/`) baseline layouts for raw PNG + decoded RGBA SHA-256 verification, and executes a **true portable roundtrip** (import into a clean Unicode/spaces temp root, re-export runtime from the restored project, verify + consume + compare PNG/RGBA/semantic parity):
+
+```powershell
+# Windows PowerShell
+.\.venv\Scripts\python.exe scripts/hf1_reexport_and_verify.py `
+  --projects-root projects `
+  --out-dir outputs/CHARACTER-PIXEL-05.2.2-HF1-REAL-ART-FINAL `
+  --baseline-dir outputs/CHARACTER-PIXEL-05.2.2/runtime
+```
+
+```bash
+# macOS
+./.venv/bin/python scripts/hf1_reexport_and_verify.py \
+  --projects-root projects \
+  --out-dir outputs/CHARACTER-PIXEL-05.2.2-HF1-REAL-ART-FINAL \
+  --baseline-dir outputs/CHARACTER-PIXEL-05.2.2/runtime
+```
+
+Flags: `--projects-root` (required), `--out-dir`, `--baseline-dir` (optional, ZIP or dir), `--characters <id...>`, `--mode {production,preview}`.
+
 ## Requirements
 
 - Python `>=3.11,<3.14`

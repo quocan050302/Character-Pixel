@@ -99,7 +99,7 @@ Both `factory verify-runtime --json` and `POST /api/projects/<id>/export/verify-
 | `INVALID_TRANSFORM_CONTRACT` | Non-finite, zero, or negative scale, invalid pivot, or malformed `body_transform` / VFX transform contract. |
 | `RUNTIME_CONTRACT_MISSING` | Missing `runtime_manifest.json`, missing/empty `executable_timings`, or malformed/duplicate-key JSON. |
 | `RUNTIME_SCHEMA_UNSUPPORTED` | `schema_version != "1.0.0"` or `package_kind != "minimal_runtime"`. |
-| `PLAYBACK_CONTRACT_UNSUPPORTED` | `playback_contract_version != "1.1.0"` or `timebase_unit != "rational_ms"`. |
+| `PLAYBACK_CONTRACT_UNSUPPORTED` | `playback_contract_version != "1.2.0"` or `timebase_unit != "rational_ms"`. |
 | `BODY_TRANSFORM_MISSING` | Missing/empty `body_transforms` or missing `skill:<variant_key>` transform metadata. |
 | `BODY_TRANSFORM_CONFLICT` | Invalid transform values or conflicting secondary mirror in `skills/skill_set.json` / `phases/phase_manifest.json`. |
 | `PHASE_VARIANT_CONTRACT_CONFLICT` | Phase-scoped variant (`skill_id@phase_id`) disagrees with `phase_manifest.json` or atlas `owner_phase_id`. |

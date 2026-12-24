@@ -991,7 +991,7 @@ def test_t29_worker_protocol_cli_overlays_and_schemas(tmp_path: Path) -> None:
         pass
 
     assert "VFX_ANCHOR_UNRESOLVED" in CP0522_BLOCKER_CODES
-    assert PLAYBACK_CONTRACT_SCHEMA_VERSION == "1.1.0"
+    assert PLAYBACK_CONTRACT_SCHEMA_VERSION == "1.2.0"
 
 
 # ---------------------------------------------------------------------------

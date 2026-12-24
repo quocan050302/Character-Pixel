@@ -60,6 +60,8 @@
         "native_size",
         "logical_size",
         "landmark_bbox",
+        "median_center_x",
+        "median_foot_y",
         "reference_landmark_height",
         "measured_landmark_height",
         "uniform_scale",
@@ -75,6 +77,8 @@
         "native_size": { "$ref": "#/$defs/positivePairInt" },
         "logical_size": { "$ref": "#/$defs/positivePairInt" },
         "landmark_bbox": { "$ref": "#/$defs/bboxInt4" },
+        "median_center_x": { "type": "number", "minimum": 0 },
+        "median_foot_y": { "type": "number", "minimum": 0 },
         "reference_landmark_height": { "type": "number", "exclusiveMinimum": 0 },
         "measured_landmark_height": { "type": "number", "exclusiveMinimum": 0 },
         "uniform_scale": { "type": "number", "exclusiveMinimum": 0 },
@@ -169,7 +173,7 @@
         "events"
       ],
       "properties": {
-        "schema_version": { "type": "string", "enum": ["1.1.0"] },
+        "schema_version": { "type": "string", "enum": ["1.2.0"] },
         "authoritative": { "type": "boolean", "const": true },
         "body_clip_ref": { "type": "string", "minLength": 1 },
         "body_frame_count": { "type": "integer", "minimum": 1 },
@@ -256,7 +260,7 @@
     "checksums_path": { "type": "string" },
     "skill_body_atlas_count": { "type": "integer", "minimum": 0 },
     "phase_skill_resolution": { "type": "object" },
-    "playback_contract_version": { "type": "string", "enum": ["1.1.0"] },
+    "playback_contract_version": { "type": "string", "enum": ["1.2.0"] },
     "timebase_unit": { "type": "string", "enum": ["rational_ms"] },
     "body_transforms": {
       "type": "object",

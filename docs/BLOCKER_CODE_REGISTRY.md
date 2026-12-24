@@ -39,7 +39,7 @@ Canonical reference for strict production validation blockers, safe-export prote
 | --- | --- | --- |
 | `RUNTIME_CONTRACT_MISSING` | `runtime` / `consumer` | Missing `runtime_manifest.json`, missing/empty `executable_timings`, unreadable package archive, or duplicate/malformed JSON keys. |
 | `RUNTIME_SCHEMA_UNSUPPORTED` | `runtime` / `consumer` | `schema_version` not equal to `"1.0.0"` or `package_kind` not equal to `"minimal_runtime"`. |
-| `PLAYBACK_CONTRACT_UNSUPPORTED` | `runtime` / `consumer` | `playback_contract_version` not equal to `"1.1.0"` or `timebase_unit` not equal to `"rational_ms"`. |
+| `PLAYBACK_CONTRACT_UNSUPPORTED` | `runtime` / `consumer` | `playback_contract_version` not equal to `"1.2.0"` or `timebase_unit` not equal to `"rational_ms"`. |
 | `BODY_TRANSFORM_MISSING` | `transform` / `consumer` | `runtime_manifest.body_transforms` is missing/empty or lacks required `skill:<variant_key>` / required fields (`native_size`, `logical_size`, `landmark_bbox`, `uniform_scale`, `logical_pivot`, `foot_baseline_y`, `facing`). |
 | `BODY_TRANSFORM_CONFLICT` | `transform` / `consumer` | Invalid `body_transform` value (bool-as-int, non-finite/non-positive scale, `logical_size` mismatch) or conflicting secondary mirror in `skills/skill_set.json` / `phases/phase_manifest.json`. |
 | `PHASE_VARIANT_CONTRACT_CONFLICT` | `phase` / `consumer` | Phase-scoped variant (`skill_id@phase_id`) references an unknown phase, mismatched `owner_phase_id`, or cross-phase clip belonging to another phase. |

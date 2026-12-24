@@ -455,3 +455,103 @@ def test_n01_to_n07_cli_api_and_consumer_parity(parity_env: dict[str, Any], case
     c_cli = json.loads(c_proc.stdout)
     assert c_cli["ok"] is False and c_cli["production_ok"] is False
     assert c_expected.issubset(set(c_cli["blocker_codes"]))
+
+
+def test_hf1_reexport_script_baseline_zip_dir_and_true_roundtrip(
+    parity_env: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R3 regression: baseline ZIP + dir layouts, corrupt ZIP rejection, and true restored re-export."""
+    import importlib.util
+
+    script_path = Path(__file__).resolve().parents[2] / "scripts" / "hf1_reexport_and_verify.py"
+    spec = importlib.util.spec_from_file_location("hf1_reexport_and_verify", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    cid = parity_env["cid"]
+    projects_root = parity_env["projects_root"]
+    pos_zip = parity_env["pos_zip"]
+    rt_dir = parity_env["rt_dir"]
+
+    # 1. Baseline ZIP layout (<baseline>/<cid>_runtime.zip)
+    base_zip_dir = tmp_path / "base_zip_layout"
+    base_zip_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(pos_zip, base_zip_dir / f"{cid}_runtime.zip")
+    out_zip = tmp_path / "out_zip_baseline"
+    manifest_zip = mod.run_hf1_reexport(
+        projects_root=projects_root,
+        out_dir=out_zip,
+        characters=[cid],
+        baseline_dir=base_zip_dir,
+        mode="production",
+    )
+    assert manifest_zip["all_ok"] is True, manifest_zip
+    ch_zip = manifest_zip["characters"][cid]
+    assert ch_zip["png_byte_identity"]["baseline_source_type"] == "zip"
+    assert ch_zip["png_byte_identity"]["ok"] is True
+    assert ch_zip["png_byte_identity"]["matched"] == ch_zip["png_byte_identity"]["total"] > 0
+    assert ch_zip["png_byte_identity"]["rgba_matched"] == ch_zip["png_byte_identity"]["total"]
+    pb = ch_zip["portable_bundle"]
+    assert pb["restored_reexport_ok"] is True
+    assert pb["restored_verify_dir_ok"] is True
+    assert pb["restored_verify_zip_ok"] is True
+    assert pb["restored_consumer_dir_ok"] is True
+    assert pb["restored_consumer_zip_ok"] is True
+    assert pb["restored_png_match"] is True
+    assert pb["restored_rgba_match"] is True
+    assert pb["restored_semantic_match"] is True
+
+    # 2. Baseline dir layout (<baseline>/<cid>_runtime/)
+    base_dir_layout = tmp_path / "base_dir_layout"
+    shutil.copytree(rt_dir, base_dir_layout / f"{cid}_runtime")
+    chk_dir = mod._compare_pngs_against_baseline(
+        char_id=cid,
+        runtime_dir=out_zip / f"{cid}_runtime",
+        baseline_dir=base_dir_layout,
+    )
+    assert chk_dir["baseline_source_type"] == "dir"
+    assert chk_dir["ok"] is True
+
+    # 3. Corrupt baseline ZIP rejected fail-closed
+    bad_base = tmp_path / "base_corrupt_zip"
+    bad_base.mkdir(parents=True, exist_ok=True)
+    (bad_base / f"{cid}_runtime.zip").write_bytes(b"not a valid zip archive")
+    chk_bad = mod._compare_pngs_against_baseline(
+        char_id=cid,
+        runtime_dir=out_zip / f"{cid}_runtime",
+        baseline_dir=bad_base,
+    )
+    assert chk_bad["ok"] is False
+
+    # 4. Failure propagation: import succeeds, restored re-export fails -> all_ok=False & exit code 1
+    orig_export = mod.export_minimal_runtime_package
+    calls = {"n": 0}
+
+    def _fail_on_restored(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            return {"ok": False, "production_ok": False, "badge": "BLOCKED", "blocker_codes": ["RUNTIME_CONTRACT_MISSING"]}
+        return orig_export(*args, **kwargs)
+
+    monkeypatch.setattr(mod, "export_minimal_runtime_package", _fail_on_restored)
+    out_fail = tmp_path / "out_fail_prop"
+    rc_fail = mod.main(
+        [
+            "--projects-root",
+            str(projects_root),
+            "--out-dir",
+            str(out_fail),
+            "--characters",
+            cid,
+            "--mode",
+            "production",
+        ]
+    )
+    assert rc_fail == 1
+    fail_manifest = json.loads((out_fail / "HANDOFF_MANIFEST.json").read_text(encoding="utf-8"))
+    assert fail_manifest["all_ok"] is False
+    assert fail_manifest["characters"][cid]["portable_bundle"]["restored_reexport_ok"] is False
+    assert fail_manifest["characters"][cid]["ok"] is False

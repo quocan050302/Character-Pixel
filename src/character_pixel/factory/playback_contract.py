@@ -22,7 +22,7 @@ from PIL import Image, ImageDraw, ImageOps
 from character_pixel.config import is_valid_snake_case
 from character_pixel.factory.security import FactoryError
 
-PLAYBACK_CONTRACT_SCHEMA_VERSION = "1.1.0"
+PLAYBACK_CONTRACT_SCHEMA_VERSION = "1.2.0"
 SUPPORTED_PLAYBACK_CONTRACT_VERSIONS: frozenset[str] = frozenset({PLAYBACK_CONTRACT_SCHEMA_VERSION})
 TIMEBASE_UNIT = "rational_ms"
 SUPPORTED_TIMEBASE_UNITS: frozenset[str] = frozenset({TIMEBASE_UNIT})
@@ -1156,8 +1156,11 @@ def compute_body_transform(
         cal_status = "calibrated"
 
     u_scale = _validate_positive_finite(u_scale, "uniform_scale")
-    lw = max(1, int(round(nw * u_scale)))
-    lh = max(1, int(round(nh * u_scale)))
+    u_scale_canon = round(u_scale, 6)
+    mcx = round(float(lm["median_center_x"]), 3)
+    mfy = round(float(lm["median_foot_y"]), 3)
+    lw = max(1, int(round(nw * u_scale_canon)))
+    lh = max(1, int(round(nh * u_scale_canon)))
 
     # Source pivot defaults to bottom-center of physical body if absent
     if source_pivot is not None:
@@ -1165,13 +1168,13 @@ def compute_body_transform(
     else:
         spx, spy = float(lm["median_center_x"]), float(lm["median_foot_y"])
 
-    # Logical pivot is anchored to the physical planted foot baseline center (integer px)
-    lpx = int(round(float(lm["median_center_x"]) * u_scale))
-    lpy = int(round(float(lm["median_foot_y"]) * u_scale))
+    # Logical pivot is anchored to the canonical rounded physical median center & foot baseline
+    lpx = int(round(mcx * u_scale_canon))
+    lpy = int(round(mfy * u_scale_canon))
     foot_baseline_y = int(round(reference_foot_baseline_y)) if reference_foot_baseline_y is not None else lpy
 
     # Check resulting transformed landmark height vs target reference height * intent_factor
-    scaled_h = meas_h * u_scale
+    scaled_h = meas_h * u_scale_canon
     target_h = ref_h * intent_factor
     rel_err = abs(scaled_h - target_h) / max(1e-6, target_h)
     if not is_defeat and cal_status == "calibrated" and rel_err > 0.05:
@@ -1184,9 +1187,11 @@ def compute_body_transform(
         "native_size": [nw, nh],
         "logical_size": [lw, lh],
         "landmark_bbox": [int(v) for v in lm["landmark_bbox"]],
+        "median_center_x": mcx,
+        "median_foot_y": mfy,
         "reference_landmark_height": round(ref_h, 3),
         "measured_landmark_height": round(meas_h, 3),
-        "uniform_scale": round(u_scale, 6),
+        "uniform_scale": u_scale_canon,
         "intentional_scale_factor": round(intent_factor, 6),
         "source_pivot": [round(spx, 3), round(spy, 3)],
         "logical_pivot": [lpx, lpy],
@@ -1249,6 +1254,8 @@ _REQUIRED_BODY_TRANSFORM_FIELDS: tuple[str, ...] = (
     "native_size",
     "logical_size",
     "landmark_bbox",
+    "median_center_x",
+    "median_foot_y",
     "reference_landmark_height",
     "measured_landmark_height",
     "uniform_scale",
@@ -1348,6 +1355,48 @@ def validate_body_transform(
         ref_h = None
         issues.append({"code": exc.code, "section": "transform", "message": exc.message})
     try:
+        mcx_f = float(
+            _validate_strict_number(
+                declared["median_center_x"],
+                f"{scope_label}.median_center_x",
+                allow_zero=True,
+                allow_negative=False,
+                error_code="INVALID_TRANSFORM_CONTRACT",
+            )
+        )
+        if ns is not None and mcx_f > float(ns[0]):
+            issues.append(
+                {
+                    "code": "INVALID_TRANSFORM_CONTRACT",
+                    "section": "transform",
+                    "message": f"{scope_label}.median_center_x={mcx_f} exceeds native_size[0]={ns[0]}",
+                }
+            )
+    except FactoryError as exc:
+        mcx_f = None
+        issues.append({"code": exc.code, "section": "transform", "message": exc.message})
+    try:
+        mfy_f = float(
+            _validate_strict_number(
+                declared["median_foot_y"],
+                f"{scope_label}.median_foot_y",
+                allow_zero=True,
+                allow_negative=False,
+                error_code="INVALID_TRANSFORM_CONTRACT",
+            )
+        )
+        if ns is not None and mfy_f > float(ns[1]):
+            issues.append(
+                {
+                    "code": "INVALID_TRANSFORM_CONTRACT",
+                    "section": "transform",
+                    "message": f"{scope_label}.median_foot_y={mfy_f} exceeds native_size[1]={ns[1]}",
+                }
+            )
+    except FactoryError as exc:
+        mfy_f = None
+        issues.append({"code": exc.code, "section": "transform", "message": exc.message})
+    try:
         meas_h = _validate_positive_finite(declared["measured_landmark_height"], f"{scope_label}.measured_landmark_height")
     except FactoryError as exc:
         meas_h = None
@@ -1383,6 +1432,22 @@ def validate_body_transform(
                 }
             )
 
+    # Internal consistency: logical_pivot must match round([median_center_x, median_foot_y] * uniform_scale)
+    if lp is not None and mcx_f is not None and mfy_f is not None and u_scale is not None:
+        exp_lpx = int(round(mcx_f * u_scale))
+        exp_lpy = int(round(mfy_f * u_scale))
+        if lp != (exp_lpx, exp_lpy):
+            issues.append(
+                {
+                    "code": "BODY_TRANSFORM_CONFLICT",
+                    "section": "transform",
+                    "message": (
+                        f"{scope_label}.logical_pivot={list(lp)} inconsistent with "
+                        f"[median_center_x={mcx_f}, median_foot_y={mfy_f}] * uniform_scale={u_scale} ({[exp_lpx, exp_lpy]})"
+                    ),
+                }
+            )
+
     if issues or expected is None:
         return issues
 
@@ -1393,6 +1458,10 @@ def validate_body_transform(
         issues.append({"code": "BODY_TRANSFORM_CONFLICT", "section": "transform", "message": f"{scope_label}.logical_size={list(ls or ())} != expected {expected['logical_size']}"})
     if bbox_vals is not None and list(bbox_vals) != list(expected["landmark_bbox"]):
         issues.append({"code": "BODY_TRANSFORM_CONFLICT", "section": "transform", "message": f"{scope_label}.landmark_bbox={list(bbox_vals)} != expected {expected['landmark_bbox']}"})
+    if mcx_f is not None and abs(mcx_f - float(expected["median_center_x"])) > 1e-2:
+        issues.append({"code": "BODY_TRANSFORM_CONFLICT", "section": "transform", "message": f"{scope_label}.median_center_x={mcx_f} != expected {expected['median_center_x']}"})
+    if mfy_f is not None and abs(mfy_f - float(expected["median_foot_y"])) > 1e-2:
+        issues.append({"code": "BODY_TRANSFORM_CONFLICT", "section": "transform", "message": f"{scope_label}.median_foot_y={mfy_f} != expected {expected['median_foot_y']}"})
     if u_scale is not None and abs(u_scale - float(expected["uniform_scale"])) > 1e-5:
         issues.append({"code": "BODY_TRANSFORM_CONFLICT", "section": "transform", "message": f"{scope_label}.uniform_scale={u_scale} != expected {expected['uniform_scale']}"})
     if intent_f is not None and abs(intent_f - float(expected["intentional_scale_factor"])) > 1e-5:

@@ -12,7 +12,7 @@ Floating-point millisecond rounding (`round(..., 3)`) and epsilon-nudged indexin
 
 CP-05.2.2 replaces floating-point sampling with Python `fractions.Fraction` exact arithmetic:
 
-- **Schema version & constants:** `PLAYBACK_CONTRACT_SCHEMA_VERSION = "1.1.0"`, `TIMEBASE_UNIT = "rational_ms"`, `MAX_TIMELINE_SAMPLES = 4096`.
+- **Schema version & constants:** `PLAYBACK_CONTRACT_SCHEMA_VERSION = "1.2.0"`, `TIMEBASE_UNIT = "rational_ms"`, `MAX_TIMELINE_SAMPLES = 4096`.
 - **Time representation:** Exact rational milliseconds (`Fraction(numerator, denominator)`), derived from integer/rational `fps`, `start_offset_ms`, `frame_count`, and event timestamps without binary float drift.
 - **Half-open frame intervals:** Source frame `k` (`0 <= k < frame_count`) at rate `fps > 0` is active strictly on the half-open interval:
 

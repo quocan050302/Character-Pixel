@@ -117,7 +117,7 @@ See also: [`CONTRACT_VERSION_POLICY.md`](CONTRACT_VERSION_POLICY.md), [`APL_BRID
 ### 6.2 Rational Timebase, Coordinates, Pivot, Facing & Atlas Slots
 
 - **Rational timebase:** Parse `*_rational` strings (`"num/den"`) into integer pairs `(num, den)` with `den > 0`. Reject `"nan"`, `"inf"`, `den == 0`, and any numeric-vs-rational mismatch beyond tolerance. Compute elapsed playback in exact milliseconds (or scaled integer ticks using `lcm` of denominators) without epsilon-nudged float `floor`.
-- **Coordinates & pivot:** Root `[0, 0]` is the character's planted foot baseline (`logical_pivot` in `body_transforms["skill:<variant_key>"]`). Top-left of the scaled logical body sprite is `[-logical_pivot[1], -logical_pivot[2]]` (Luau 1-based indexing) with size `logical_size = [lw, lh]`. Apply `uniform_scale` **once** (never re-scale VFX by body scale).
+- **Coordinates & pivot (`1.2.0`):** Root `[0, 0]` is the character's planted foot baseline (`logical_pivot` in `body_transforms["skill:<variant_key>"]`). Top-left of the scaled logical body sprite is `[-logical_pivot[1], -logical_pivot[2]]` (Luau 1-based indexing) with size `logical_size = [lw, lh]`. Apply `uniform_scale` **once** (never re-scale VFX by body scale). Validate `logical_pivot == [round(median_center_x * uniform_scale), round(median_foot_y * uniform_scale)]` using the explicit native-space `median_center_x` / `median_foot_y` landmarks — do **not** infer `logical_pivot` from `landmark_bbox` edge medians.
 - **Facing:** Native facing is declared per `body_transform.facing` (`right`, `left`, `front`, `back`). When mirroring horizontally (`left <-> right`), mirror both the sprite rect and local horizontal offsets (`eff_lpx = lw - lpx`, `eff_loc_dx = -loc_dx`).
 - **Multipage atlas slots:** Look up each frame's `page` in `runtime_manifest.page_slots` (sorted deterministically by `(slot, path)`) to map each PNG atlas page to its uploaded Roblox `rbxassetid://...`. Never assume all frames fit on page `0`.
 - **Phase variant lookup (`skill_id@phase_id`):** Resolve phase-scoped boss/character skills via `executable_timings[skill_id .. "@" .. phase_id]` and `body_transforms["skill:" .. skill_id .. "@" .. phase_id]`. Non-phase skills use `skill_id` / `"skill:" .. skill_id`. **Never** fall back from `phase_2+` to `phase_1` or `character/manifest.json`.
@@ -128,12 +128,12 @@ See also: [`CONTRACT_VERSION_POLICY.md`](CONTRACT_VERSION_POLICY.md), [`APL_BRID
 ```json
 {
   "schema_version": "1.0.0",
-  "playback_contract_version": "1.1.0",
+  "playback_contract_version": "1.2.0",
   "timebase_unit": "rational_ms",
   "package_kind": "minimal_runtime",
   "executable_timings": {
     "slash@phase_2": {
-      "schema_version": "1.1.0",
+      "schema_version": "1.2.0",
       "authoritative": true,
       "timebase_unit": "rational_ms",
       "body_clip_ref": "phases/phase_2/combat_clips/attack/atlas.json",
@@ -201,5 +201,5 @@ end
 
 1. **Verify package & checksums:** Run `python -m character_pixel.integrations.apl.runtime_consumer <runtime_zip_or_dir> --json` and confirm exit `0`, `ok: true`, `blocker_codes: []`, and `SHA256SUMS.txt` parity before uploading any PNGs.
 2. **Upload PNG atlas pages & bind slots:** Upload each unique RGBA PNG listed in `runtime_manifest.page_slots` to Roblox and record its `slot -> rbxassetid://...` table without resizing or re-compressing pixel geometry.
-3. **Wire strict read-only contract loader:** Parse `schema_version == "1.0.0"`, `playback_contract_version == "1.1.0"`, and `timebase_unit == "rational_ms"`; fail closed on missing `executable_timings[variant_key]`, missing `body_transforms["skill:" .. variant_key]`, or any non-base phase fallback. Keep all combat damage server-authoritative.
+3. **Wire strict read-only contract loader:** Parse `schema_version == "1.0.0"`, `playback_contract_version == "1.2.0"`, and `timebase_unit == "rational_ms"`; validate `logical_pivot == [round(median_center_x * uniform_scale), round(median_foot_y * uniform_scale)]`; fail closed on missing `executable_timings[variant_key]`, missing `body_transforms["skill:" .. variant_key]`, or any non-base phase fallback. Keep all combat damage server-authoritative.
 4. **Capture Studio verification evidence:** Test `0.5x`, `1x`, `2x`, `4x`, large `dt` jumps, replay reset, multipage swaps, phase transitions, and defeat hold in Roblox Studio with real screenshots before flipping any downstream approval flag.

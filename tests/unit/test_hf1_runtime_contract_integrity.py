@@ -509,7 +509,7 @@ def test_positive_controls_dir_zip_and_png_byte_identity(
             assert v["ok"] is True, f"{name} verifier {mode}: {v.get('blocker_codes')}"
             assert v["production_ok"] is True
             assert v["badge"] == "PRODUCTION_VERIFIED"
-            assert v["playback_contract_version"] == "1.1.0"
+            assert v["playback_contract_version"] == "1.2.0"
             assert v["raw_jpeg_count"] == 0
 
             c = consume_runtime_package(target)
@@ -1039,3 +1039,179 @@ def test_red_team_adversarial_consumer_and_verifier_parity(
         label=case_id,
         consumer_expected_codes=consumer_expected,
     )
+
+
+def test_asymmetric_silhouette_pivot_contract_v120(tmp_path: Path) -> None:
+    """R1/R2 regression: median per-frame center diverges >2px from bbox-edge midpoint.
+
+    With playback_contract_version=1.2.0 exporting explicit median_center_x /
+    median_foot_y native-space calibration landmarks, legitimate asymmetric
+    silhouettes PASS both verifier and independent consumer exactly, while
+    tampered pivots, tampered landmarks (even on both mirrors), missing
+    landmarks, and legacy 1.1.0 contracts all FAIL closed.
+    """
+    boxes = [
+        (2, 6, 56, 44),   # c=29
+        (2, 6, 56, 44),   # c=29
+        (2, 6, 14, 44),   # c=8
+        (2, 6, 14, 44),   # c=8
+        (18, 6, 26, 44),  # c=22
+        (18, 6, 26, 44),  # c=22
+        (18, 6, 26, 44),  # c=22
+        (18, 6, 26, 44),  # c=22
+    ]
+
+    def _save_boxes_sheet(path: Path, rows: int, cols: int, cell: int, box_list: list[tuple[int, int, int, int]], fg: tuple[int, int, int], fmt: str = "PNG") -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        arr = np.full((rows * cell, cols * cell, 4), (0, 255, 0, 255), dtype=np.uint8)
+        for idx in range(rows * cols):
+            r, c = divmod(idx, cols)
+            ox, oy = c * cell, r * cell
+            x0, y0, x1, y1 = box_list[idx % len(box_list)]
+            arr[oy + y0 : oy + y1, ox + x0 : ox + x1] = (fg[0], fg[1], fg[2], 255)
+        im = Image.fromarray(arr, mode="RGBA")
+        if fmt == "JPEG":
+            im = im.convert("RGB")
+        im.save(path, format=fmt)
+
+    # Data-only audit evidence check for the 5 real Obsidian Regent readings
+    audited_5 = [
+        ("phase:phase_1:cast", 130, 126, 4),
+        ("phase:phase_2:defeat", 158, 161, 3),
+        ("phase:phase_2:hit", 122, 119, 3),
+        ("skill:eclipse_burst@phase_1", 130, 126, 4),
+        ("skill:sigil_barrage@phase_1", 130, 126, 4),
+    ]
+    for _key, prod_x, old_bbox_x, expected_diff in audited_5:
+        assert abs(prod_x - old_bbox_x) == expected_diff and expected_diff > 2
+
+    root = tmp_path / "projects"
+    scratch = tmp_path / "scratch"
+    cid = "asym_boss_v120"
+    pdir = _make_9state_project(root, scratch, cid, tier="boss", role="boss", cell=(64, 64), pivot=(32, 60))
+    _add_vfx(root, scratch, cid, "eclipse_fx", rows=2, cols=3, fps=12.0, shape="ring")
+    propose_skill_set(root, cid, tier="boss", role="boss", count=1)
+    sid = list(load_skill_set(root, cid)["skills"].keys())[0]
+    update_skill(
+        root,
+        cid,
+        sid,
+        {
+            "phase_ids": ["phase_1", "phase_2"],
+            "art_status": "VERIFIED",
+            "clip_refs": {"body_state": "cast"},
+            "vfx_layers": [{"effect_id": "eclipse_fx", "layer_order": "front", "start_offset_ms": 0, "anchor": "body_center"}],
+        },
+    )
+
+    for pid, order, active, common, next_pid, isf, fg in (
+        ("phase_1", 0, [sid], [], "phase_2", None, (80, 100, 200)),
+        ("phase_2", 1, [], [sid], None, 1.15, (180, 60, 210)),
+    ):
+        app_rel = f"phases/{pid}/appearance.jpg"
+        _save_boxes_sheet(pdir / app_rel, 1, 1, 64, [(16, 6, 48, 44)], fg, fmt="JPEG")
+        combat_clips: dict[str, dict[str, Any]] = {}
+        for st, gr, gc in (("idle", 2, 3), ("attack", 2, 3), ("cast", 2, 4), ("ultimate", 2, 5), ("hit", 1, 3), ("defeat", 2, 3)):
+            rel = f"phases/{pid}/{st}.jpg"
+            _save_boxes_sheet(
+                pdir / rel,
+                gr,
+                gc,
+                64,
+                boxes if st == "cast" else [(16, 6, 48, 44)],
+                fg,
+                fmt="JPEG",
+            )
+            combat_clips[st] = {"sheet_path": rel, "grid": [gr, gc], "fps": 12, "loop": st == "idle", "hold": st == "defeat"}
+        spec: dict[str, Any] = {
+            "phase_id": pid,
+            "order": order,
+            "display_name": pid.title(),
+            "active_skill_ids": active,
+            "common_skill_ids": common,
+            "phase_appearance_ref": app_rel,
+            "appearance_grid": [1, 1],
+            "combat_clips": combat_clips,
+            "transition_vfx_ref": "eclipse_fx",
+            "next_phase_id": next_pid,
+        }
+        if pid == "phase_2":
+            tr_rel = f"phases/{pid}/transition.jpg"
+            _save_boxes_sheet(pdir / tr_rel, 2, 3, 64, [(16, 6, 48, 44)], fg, fmt="JPEG")
+            spec["transition_animation_ref"] = tr_rel
+            spec["transition_grid"] = [2, 3]
+            spec["intentional_scale_factor"] = isf
+        add_phase(root, cid, spec)
+        normalize_phase_sheet(root, cid, pid, sheet_kind="all")
+
+    rt_dir = tmp_path / "asym_rt"
+    exp = export_minimal_runtime_package(root, cid, rt_dir, mode="production")
+    assert exp["ok"] is True and exp["production_ok"] is True, exp
+    rt_zip = _zip_dir(rt_dir, tmp_path / "asym_rt.zip")
+
+    rm0 = _read_json(rt_dir / "runtime_manifest.json")
+    assert rm0["playback_contract_version"] == "1.2.0"
+    vk = f"{sid}@phase_1"
+    bt_key = f"skill:{vk}"
+    bt0 = rm0["body_transforms"][bt_key]
+    bbox = bt0["landmark_bbox"]
+    old_bbox_mid_lpx = int(round(((bbox[0] + bbox[2]) * 0.5) * float(bt0["uniform_scale"])))
+    # Confirm this fixture truly triggers >2px divergence against the old bbox-midpoint formula
+    assert abs(int(bt0["logical_pivot"][0]) - old_bbox_mid_lpx) >= 3, (bt0, old_bbox_mid_lpx)
+    assert "median_center_x" in bt0 and "median_foot_y" in bt0
+    # Confirm phase_2 intentional scale 1.15x passes with exact landmark pivot formula
+    bt_p2 = rm0["body_transforms"][f"skill:{sid}@phase_2"]
+    assert abs(float(bt_p2["intentional_scale_factor"]) - 1.15) < 1e-6
+
+    # Positive: both verifier & independent consumer PASS (dir + ZIP)
+    for label, target in (("dir", rt_dir), ("zip", rt_zip)):
+        v = verify_runtime_only_playback(target)
+        c = consume_runtime_package(target)
+        assert v["ok"] is True and v["production_ok"] is True, f"verifier {label}: {v['blocker_codes']}"
+        assert c["ok"] is True and c["production_ok"] is True, f"consumer {label}: {c['blockers']}"
+
+    # Negative 1: corrupted logical_pivot -> BOTH reject BODY_TRANSFORM_CONFLICT
+    p_bad_lp = _clone_pkg(rt_dir, tmp_path / "neg_bad_lp")
+    rm1 = _read_json(p_bad_lp / "runtime_manifest.json")
+    rm1["body_transforms"][bt_key]["logical_pivot"][0] += 1
+    _write_json(p_bad_lp / "runtime_manifest.json", rm1)
+    _rewrite_sha256sums(p_bad_lp)
+    _assert_both_fail_closed(p_bad_lp, tmp_path, {"BODY_TRANSFORM_CONFLICT"}, label="neg_bad_lp")
+
+    # Negative 2: tampered median_center_x + matching recalculated logical_pivot in BOTH mirrors -> verifier rejects vs PNG alpha
+    p_bad_lm = _clone_pkg(rt_dir, tmp_path / "neg_bad_lm_both")
+    rm2 = _read_json(p_bad_lm / "runtime_manifest.json")
+    ss2 = _read_json(p_bad_lm / "skills" / "skill_set.json")
+    fake_mcx = round(float(rm2["body_transforms"][bt_key]["median_center_x"]) + 5.0, 3)
+    fake_lpx = int(round(fake_mcx * float(rm2["body_transforms"][bt_key]["uniform_scale"])))
+    rm2["body_transforms"][bt_key]["median_center_x"] = fake_mcx
+    rm2["body_transforms"][bt_key]["logical_pivot"][0] = fake_lpx
+    ss2["skills"][sid]["phase_body_transforms"]["phase_1"]["median_center_x"] = fake_mcx
+    ss2["skills"][sid]["phase_body_transforms"]["phase_1"]["logical_pivot"][0] = fake_lpx
+    _write_json(p_bad_lm / "runtime_manifest.json", rm2)
+    _write_json(p_bad_lm / "skills" / "skill_set.json", ss2)
+    _rewrite_sha256sums(p_bad_lm)
+    _assert_both_fail_closed(p_bad_lm, tmp_path, {"BODY_TRANSFORM_CONFLICT"}, label="neg_bad_lm_both", check_consumer=False)
+
+    # Negative 3: missing median_center_x / median_foot_y -> BOTH reject
+    p_miss_lm = _clone_pkg(rt_dir, tmp_path / "neg_miss_lm")
+    rm3 = _read_json(p_miss_lm / "runtime_manifest.json")
+    rm3["body_transforms"][bt_key].pop("median_center_x", None)
+    rm3["body_transforms"][bt_key].pop("median_foot_y", None)
+    _write_json(p_miss_lm / "runtime_manifest.json", rm3)
+    _rewrite_sha256sums(p_miss_lm)
+    _assert_both_fail_closed(
+        p_miss_lm,
+        tmp_path,
+        {"INVALID_TRANSFORM_CONTRACT"},
+        label="neg_miss_lm",
+        consumer_expected_codes={"BODY_TRANSFORM_MISSING"},
+    )
+
+    # Negative 4: legacy playback_contract_version="1.1.0" -> BOTH reject PLAYBACK_CONTRACT_UNSUPPORTED
+    p_legacy = _clone_pkg(rt_dir, tmp_path / "neg_legacy_110")
+    rm4 = _read_json(p_legacy / "runtime_manifest.json")
+    rm4["playback_contract_version"] = "1.1.0"
+    _write_json(p_legacy / "runtime_manifest.json", rm4)
+    _rewrite_sha256sums(p_legacy)
+    _assert_both_fail_closed(p_legacy, tmp_path, {"PLAYBACK_CONTRACT_UNSUPPORTED"}, label="neg_legacy_110")

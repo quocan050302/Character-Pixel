@@ -10,7 +10,7 @@ Authoritative policy governing **strict contract version allowlists**, **single-
 | --- | --- | --- | --- |
 | `runtime_manifest.schema_version` | `"1.0.0"` | `RUNTIME_SCHEMA_UNSUPPORTED` | Exact allowlist match; unknown major/minor versions fail closed. |
 | `runtime_manifest.package_kind` | `"minimal_runtime"` | `RUNTIME_SCHEMA_UNSUPPORTED` | Non-runtime bundles (e.g., authoring/portable zips) are rejected by runtime consumers. |
-| `runtime_manifest.playback_contract_version` | `"1.1.0"` | `PLAYBACK_CONTRACT_UNSUPPORTED` | Exact allowlist match; missing or unversioned contracts fail closed. |
+| `runtime_manifest.playback_contract_version` | `"1.2.0"` | `PLAYBACK_CONTRACT_UNSUPPORTED` | Exact allowlist match; requires explicit `median_center_x` / `median_foot_y` calibration landmarks. Legacy `"1.1.0"` packages fail closed. |
 | `runtime_manifest.timebase_unit` | `"rational_ms"` | `PLAYBACK_CONTRACT_UNSUPPORTED` | Exact `fractions.Fraction` milliseconds; float-only timebases are rejected. |
 
 No consumer may silently coerce, upgrade, downgrade, or fall back across unsupported versions.
@@ -49,11 +49,13 @@ No consumer may silently coerce, upgrade, downgrade, or fall back across unsuppo
 
 ## 4. Legacy Preview-Only Policy
 
-- Packages exported before CP-05.2.2-HF1 (missing `playback_contract_version: "1.1.0"`, `timebase_unit: "rational_ms"`, `executable_timings`, or `body_transforms`) are **legacy preview-only** artifacts.
+- Packages exported before playback contract `"1.2.0"` (including legacy `"1.1.0"` packages missing explicit `median_center_x` / `median_foot_y` calibration landmarks, or earlier packages missing `timebase_unit: "rational_ms"`, `executable_timings`, or `body_transforms`) are **legacy preview-only** artifacts.
 - They may be inspected visually in preview tooling, but fail closed (`production_ok: false`) in strict production exporters, `verify-runtime`, and `consume_runtime_package`.
-- Portable authoring bundles use schema `"2.0.0"` (backward-compatible read of `"1.0.0"` in `factory bundle`), distinct from minimal runtime packages (`"1.0.0"` + playback contract `"1.1.0"`).
+- Portable authoring bundles use schema `"2.0.0"` (backward-compatible read of `"1.0.0"` in `factory bundle`), distinct from minimal runtime packages (`"1.0.0"` + playback contract `"1.2.0"`).
 
 ---
+
+- **`logical_pivot` calibration invariant (v1.2.0):** `body_transform` explicitly serializes native-space `median_center_x` (`round(median((L_i + R_i) / 2), 3)`) and `median_foot_y` (`round(median(B_i), 3)`), alongside canonical `uniform_scale = round(u_scale, 6)`. Producer, verifier (re-measured from physical PNG alpha frames), and independent consumer enforce exact integer rounding equality `logical_pivot == [int(round(median_center_x * uniform_scale)), int(round(median_foot_y * uniform_scale))]` (never approximated from `landmark_bbox` midpoints, which diverge mathematically on asymmetric silhouettes).
 
 ## 5. Related Contracts
 

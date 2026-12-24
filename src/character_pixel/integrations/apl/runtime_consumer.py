@@ -28,7 +28,7 @@ from PIL import Image, UnidentifiedImageError
 
 EXPECTED_SCHEMA_VERSION = "1.0.0"
 EXPECTED_PACKAGE_KIND = "minimal_runtime"
-EXPECTED_PLAYBACK_CONTRACT_VERSION = "1.1.0"
+EXPECTED_PLAYBACK_CONTRACT_VERSION = "1.2.0"
 EXPECTED_TIMEBASE_UNIT = "rational_ms"
 
 MAX_TIMELINE_SAMPLES = 4096
@@ -498,8 +498,18 @@ def _load_character_states(root: Path) -> dict[str, dict[str, Any]]:
 def _validate_body_transform(bt: Any, *, key: str) -> dict[str, Any]:
     if not isinstance(bt, dict):
         raise _ConsumerError("BODY_TRANSFORM_CONFLICT", "transform", f"body_transforms[{key!r}] must be an object")
-    for req in ("native_size", "logical_size", "landmark_bbox", "uniform_scale", "logical_pivot", "foot_baseline_y", "facing"):
-        if req not in bt:
+    for req in (
+        "native_size",
+        "logical_size",
+        "landmark_bbox",
+        "median_center_x",
+        "median_foot_y",
+        "uniform_scale",
+        "logical_pivot",
+        "foot_baseline_y",
+        "facing",
+    ):
+        if req not in bt or bt[req] is None:
             raise _ConsumerError("BODY_TRANSFORM_MISSING", "transform", f"body_transforms[{key!r}] missing required field {req!r}")
     ns = bt["native_size"]
     ls = bt["logical_size"]
@@ -543,13 +553,27 @@ def _validate_body_transform(bt: Any, *, key: str) -> dict[str, Any]:
             raise _ConsumerError("BODY_TRANSFORM_CONFLICT", "transform", f"body_transforms[{key!r}].source_pivot invalid: {sp!r}")
         if float(sp[0]) > float(ns[0]) or float(sp[1]) > float(ns[1]):
             raise _ConsumerError("BODY_TRANSFORM_CONFLICT", "transform", f"body_transforms[{key!r}].source_pivot {sp} outside native_size {ns}")
-    exp_lpx = int(round(((bbox[0] + bbox[2]) * 0.5) * float(u_scale)))
-    exp_lpy = int(round(bbox[3] * float(u_scale)))
-    if abs(lp[0] - exp_lpx) > 2 or abs(lp[1] - exp_lpy) > 2:
+    mcx = bt["median_center_x"]
+    mfy = bt["median_foot_y"]
+    if not _is_num(mcx) or float(mcx) < 0.0 or float(mcx) > float(ns[0]):
         raise _ConsumerError(
             "BODY_TRANSFORM_CONFLICT",
             "transform",
-            f"body_transforms[{key!r}].logical_pivot {lp} conflicts with landmark_bbox {bbox} * uniform_scale {u_scale} ({[exp_lpx, exp_lpy]})",
+            f"body_transforms[{key!r}].median_center_x invalid or out of native bounds [0, {ns[0]}]: {mcx!r}",
+        )
+    if not _is_num(mfy) or float(mfy) < 0.0 or float(mfy) > float(ns[1]):
+        raise _ConsumerError(
+            "BODY_TRANSFORM_CONFLICT",
+            "transform",
+            f"body_transforms[{key!r}].median_foot_y invalid or out of native bounds [0, {ns[1]}]: {mfy!r}",
+        )
+    exp_lpx = int(round(float(mcx) * float(u_scale)))
+    exp_lpy = int(round(float(mfy) * float(u_scale)))
+    if lp[0] != exp_lpx or lp[1] != exp_lpy:
+        raise _ConsumerError(
+            "BODY_TRANSFORM_CONFLICT",
+            "transform",
+            f"body_transforms[{key!r}].logical_pivot {lp} conflicts with [median_center_x={mcx}, median_foot_y={mfy}] * uniform_scale {u_scale} ({[exp_lpx, exp_lpy]})",
         )
     if lp[0] < 0 or lp[0] > ls[0] or lp[1] < 0 or lp[1] > ls[1]:
         raise _ConsumerError(
@@ -577,6 +601,14 @@ def _check_transform_mirror_equal(primary: dict[str, Any], mirror: Any, *, label
                 "transform",
                 f"Secondary mirror {label}.uniform_scale={mirror['uniform_scale']!r} conflicts with authoritative {primary['uniform_scale']!r}",
             )
+    for num_field in ("median_center_x", "median_foot_y"):
+        if num_field in mirror:
+            if not _is_num(mirror[num_field]) or abs(float(mirror[num_field]) - float(primary[num_field])) > 1e-6:
+                raise _ConsumerError(
+                    "BODY_TRANSFORM_CONFLICT",
+                    "transform",
+                    f"Secondary mirror {label}.{num_field}={mirror[num_field]!r} conflicts with authoritative {primary[num_field]!r}",
+                )
 
 
 def _check_timing_mirror_equal(primary: dict[str, Any], mirror: Any, *, label: str) -> None:
