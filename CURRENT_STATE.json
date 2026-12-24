@@ -1,9 +1,23 @@
 {
   "project": "Character-Pixel",
   "branch": "master",
-  "tested_payload_commit": "1c70d3a",
-  "note": "tested_payload_commit records the merged and verified payload commit before this handoff docs update (224 tests: 222 passed, 2 skipped, 0 failed); it does not self-hash the commit containing this file.",
-  "milestone": "CP05_2_2_PRECISION_OWNERSHIP_SCALE_ANCHOR_TIMING",
+  "tested_payload_commit": "e2cb038e2e6c78fe7b29529214287371a709d7d0",
+  "baseline_commit": "c1c6734ba71bcf5e675604f2bc81b7fd0a3cb395",
+  "note": "tested_payload_commit records the merged and verified CP-05.2.2-HF1 payload commit before this handoff docs update (263 passed, 0 failed, 0 skipped on local macOS Py 3.13 + all 4 CI matrix jobs Win/Mac Py 3.11/3.12; 5/5 Cross-OS CI Run 51589738493 attempt 3 green with CROSS_OS_PASS jobs=4 warnings=0); it does not self-hash the commit containing this file.",
+  "milestone": "CP05_2_2_HF1_RUNTIME_CONTRACT_INTEGRITY",
+  "contract": {
+    "runtime_schema_version": "1.0.0",
+    "playback_contract_version": "1.1.0",
+    "timebase_unit": "rational_ms"
+  },
+  "ci_evidence": {
+    "run_id": 51589738493,
+    "run_attempt": 3,
+    "tested_code_sha": "e2cb038e2e6c78fe7b29529214287371a709d7d0",
+    "jobs_passed": "5/5",
+    "comparator_output": "CROSS_OS_PASS jobs=4 warnings=0",
+    "url": "https://github.com/quocan050302/Character-Pixel/actions/runs/51589738493"
+  },
   "sample_asset": {
     "id": "gate_warden",
     "tier": "elite",
@@ -24,8 +38,28 @@
     "r3_new_frames_count": 42
   },
   "gates": {
+    "ROOT_CAUSE_CLOSED": true,
+    "FALSE_PASS_NEGATIVE_TESTS_REJECTED": "7/7",
+    "RUNTIME_CONTRACT_STRICT_PASS": false,
+    "ARTWORK_UNCHANGED": false,
+    "ACTUAL_RUNTIME_PASS": "0/4",
+    "INDEPENDENT_CONSUMER_PASS": "0/4",
+    "ACTUAL_PORTABLE_ROUNDTRIP_PASS": "0/4",
+    "FULL_PYTEST_PASS": true,
+    "CROSS_OS_CI_PASS": true,
+    "REAL_CROSS_OS_PORTABILITY_VALIDATED": false,
+    "PHYSICAL_MAC_RESTORE_VALIDATED": false,
+    "LIVE_UNATTENDED_CROSS_OS_AI_VALIDATED": false,
+    "PRIVATE_PROJECT_REMOTE_SYNC_VALIDATED": false,
+    "FACTORY_TECHNICAL_CLOSED": false,
+    "READY_FOR_OWNER_REVIEW": false,
+    "READY_FOR_APL_ADAPTER": false,
+    "OWNER_VISUAL_ACCEPTANCE": false,
+    "OWNER_ACCEPTED": false,
     "PRODUCTION_GAME_INTEGRATION_APPROVED": false,
+    "GAME_INTEGRATION_READY": false,
     "GAME_INTEGRATION_APPROVED": false,
+    "FINAL_STATUS": "PARTIAL_READY_WITH_BLOCKERS",
     "owner_visual_acceptance": "PENDING",
     "windows_studio_ci": "WINDOWS_STUDIO_NOT_RUN",
     "offline_cli_requires_ai_skill": false
