@@ -112,3 +112,15 @@ CI does **not** run Roblox Studio (`WINDOWS_STUDIO_NOT_RUN`). For manual desktop
 ```
 
 See [`FACTORY_WORKFLOW.md`](FACTORY_WORKFLOW.md) and [`BATCH_RESUME.md`](BATCH_RESUME.md).
+
+## CP-04 Worker & Portable Bundle Verification (Windows PowerShell)
+
+```powershell
+.\.venv\Scripts\python.exe -m character_pixel factory worker doctor --projects-root outputs\factory_smoke\projects --json
+.\.venv\Scripts\python.exe -m character_pixel factory worker status --projects-root outputs\factory_smoke\projects --json
+.\.venv\Scripts\python.exe -m character_pixel factory bundle export ci_smoke_hero --projects-root outputs\factory_smoke\projects --output "outputs\portable test\ci_smoke_hero.zip" --json
+.\.venv\Scripts\python.exe -m character_pixel factory bundle verify "outputs\portable test\ci_smoke_hero.zip" --json
+.\.venv\Scripts\python.exe -m character_pixel factory bundle import "outputs\portable test\ci_smoke_hero.zip" --projects-root "outputs\imported projects" --json
+```
+
+See [`CP04_AUTOMATION_CONTRACT.md`](CP04_AUTOMATION_CONTRACT.md) and [`PROJECT_PORTABILITY.md`](PROJECT_PORTABILITY.md).

@@ -404,3 +404,139 @@ def test_factory_ui_project_lifecycle_jobs_batch_and_restart_persistence(isolate
         assert projs[0]["character_id"] == "storm_knight"
         assert projs[0]["batch_status"] == "PAUSED"
         assert projs[0]["latest_build"] == "rev_001"
+
+
+def test_cp04_capabilities_roles_worker_reconcile_and_portable_bundle(isolated_ui_sandbox: Path) -> None:
+    """Verify CP-04 capability banner, role presets, worker reconcile, and fail-closed portable bundles."""
+    import zipfile
+
+    bundle_dir = isolated_ui_sandbox / "outputs" / "demo"
+    projects_root = isolated_ui_sandbox / "projects"
+
+    with _running_server(bundle_dir, projects_root) as base_url:
+        # 1. Capabilities in /api/health and HTML controls
+        st, _, body = _http_request(f"{base_url}/")
+        assert st == 200
+        html = body.decode("utf-8")
+        for token in ("capabilityBanner", "ncRoleCue", "layerModeGroup", "workerSummary", "expBundleExportBtn"):
+            assert token in html, f"Missing UI element {token}"
+
+        st, _, body = _http_request(f"{base_url}/api/health")
+        assert st == 200
+        caps = json.loads(body.decode("utf-8"))["capabilities"]
+        assert caps["OFFLINE_BUILD_AVAILABLE"] is True
+        assert caps["AGENT_AUTOMATED_AVAILABLE"] is True
+        assert caps["DIRECT_AI_EXECUTION_AVAILABLE"] is False
+
+        # 2. Role presets endpoint
+        st, _, body = _http_request(f"{base_url}/api/roles")
+        assert st == 200
+        roles = json.loads(body.decode("utf-8"))["roles"]
+        for rname in ("tank_shield", "melee", "ranged_archer", "mage", "floating_support", "boss"):
+            assert rname in roles
+        assert roles["floating_support"]["anchor_mode"] == "hover_body"
+
+        # 3. Create project with CP-04 role preset `ranged_archer`
+        png_url = _make_data_url("PNG", (64, 64), (80, 40, 120))
+        st, _, body = _http_request(
+            f"{base_url}/api/projects",
+            method="POST",
+            json_body={
+                "character_id": "test_archer",
+                "display_name": "Test Archer",
+                "tier": "standard",
+                "role": "ranged_archer",
+                "profile": "apl_legacy_9state",
+                "states": ["idle", "attack"],
+                "reference_image": png_url,
+            },
+        )
+        assert st == 201, body.decode("utf-8", errors="replace")
+
+        # 4. Generate job, simulate expired lease, check /api/worker/status & /api/worker/reconcile
+        st, _, body = _http_request(
+            f"{base_url}/api/projects/test_archer/jobs/generate",
+            method="POST",
+            json_body={"states": ["idle"]},
+        )
+        assert st == 200
+        job_id = json.loads(body.decode("utf-8"))["created_jobs"][0]["job_id"]
+        job_path = projects_root / "test_archer" / "jobs" / f"{job_id}.json"
+        jdata = json.loads(job_path.read_text(encoding="utf-8"))
+        jdata["status"] = "CLAIMED"
+        jdata["worker_id"] = "worker-test"
+        jdata["lease_expires_at"] = "2020-01-01T00:00:00Z"
+        job_path.write_text(json.dumps(jdata), encoding="utf-8")
+
+        st, _, body = _http_request(f"{base_url}/api/worker/status?project=test_archer")
+        assert st == 200
+        ws = json.loads(body.decode("utf-8"))
+        assert ws["counts"]["expired_leases"] == 1
+
+        # Dry-run reconcile must NOT mutate status
+        st, _, body = _http_request(
+            f"{base_url}/api/worker/reconcile",
+            method="POST",
+            json_body={"project": "test_archer", "dry_run": True},
+        )
+        assert st == 200
+        assert json.loads(body.decode("utf-8"))["reconciled_count"] == 1
+        assert json.loads(job_path.read_text(encoding="utf-8"))["status"] == "CLAIMED"
+
+        # Real reconcile marks expired lease as UNKNOWN_PROVIDER_RESULT
+        st, _, body = _http_request(
+            f"{base_url}/api/worker/reconcile",
+            method="POST",
+            json_body={"project": "test_archer", "dry_run": False},
+        )
+        assert st == 200
+        assert json.loads(job_path.read_text(encoding="utf-8"))["status"] == "UNKNOWN_PROVIDER_RESULT"
+
+        # 5. Portable bundle export -> overwrite=false 409 -> overwrite=true 200
+        st, _, body = _http_request(
+            f"{base_url}/api/projects/test_archer/bundle/export",
+            method="POST",
+            json_body={},
+        )
+        assert st == 200
+        exp = json.loads(body.decode("utf-8"))
+        assert exp["ok"] is True and exp["bundle_file"].endswith(".zip")
+
+        st, _, _ = _http_request(
+            f"{base_url}/api/projects/bundle/import",
+            method="POST",
+            json_body={"bundle_path": exp["bundle_file"], "overwrite": False},
+        )
+        assert st == 409
+
+        st, _, body = _http_request(
+            f"{base_url}/api/projects/bundle/import",
+            method="POST",
+            json_body={"bundle_path": exp["bundle_file"], "overwrite": True},
+        )
+        assert st == 200
+        assert json.loads(body.decode("utf-8"))["character_id"] == "test_archer"
+
+        # 6. Malicious zip with path traversal MUST be rejected (403)
+        bad_buf = io.BytesIO()
+        with zipfile.ZipFile(bad_buf, "w") as zf:
+            zf.writestr("../evil.txt", "boom")
+        bad_b64 = base64.b64encode(bad_buf.getvalue()).decode("ascii")
+        st, _, _ = _http_request(
+            f"{base_url}/api/projects/bundle/import",
+            method="POST",
+            json_body={"bundle_zip": bad_b64},
+        )
+        assert st == 403
+
+        # 7. Malicious zip with NTFS ADS colon MUST be rejected (403)
+        ads_buf = io.BytesIO()
+        with zipfile.ZipFile(ads_buf, "w") as zf:
+            zf.writestr("project.json:hidden", "boom")
+        ads_b64 = base64.b64encode(ads_buf.getvalue()).decode("ascii")
+        st, _, _ = _http_request(
+            f"{base_url}/api/projects/bundle/import",
+            method="POST",
+            json_body={"bundle_zip": ads_b64},
+        )
+        assert st == 403

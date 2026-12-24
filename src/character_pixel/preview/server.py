@@ -20,6 +20,7 @@ import re
 import threading
 import urllib.parse
 import webbrowser
+import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from http import HTTPStatus
@@ -53,7 +54,71 @@ WINDOWS_RESERVED_NAMES = frozenset(
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 ALLOWED_TIERS = ("standard", "elite", "boss")
 ALLOWED_FACINGS = ("right", "left")
-ALLOWED_ROLES = ("fighter", "tank", "caster", "assassin", "support", "ranged", "boss", "custom")
+CP04_ROLE_PRESETS: dict[str, dict[str, Any]] = {
+    "tank_shield": {
+        "role_id": "tank_shield",
+        "label": "Tank / Shield",
+        "anchor_mode": "ground",
+        "vfx_notes": "Keep shield silhouette and brace impacts crisp; heavy metallic glints separated from body.",
+        "choreography_cues": "Heavy grounded stance, deliberate shield raise, compact recoil, planted defeat fall.",
+        "key_color_advisory": "Avoid green/cyan shield gems when using #00FF00 chroma key.",
+    },
+    "melee": {
+        "role_id": "melee",
+        "label": "Melee Fighter",
+        "anchor_mode": "ground",
+        "vfx_notes": "Weapon slash arcs belong on vfx_only layer when separable; keep torso readable.",
+        "choreography_cues": "Balanced anticipation, crisp lunge/strike silhouette, clear recovery follow-through.",
+        "key_color_advisory": "Check blade aura hue against chroma key before dispatch.",
+    },
+    "ranged_archer": {
+        "role_id": "ranged_archer",
+        "label": "Ranged Archer",
+        "anchor_mode": "ground",
+        "vfx_notes": "Bowstring energy, arrows, and lantern/muzzle glows separated cleanly from bow limbs.",
+        "choreography_cues": "Draw -> hold -> loose silhouette clarity; preserve bow and quiver proportions.",
+        "key_color_advisory": "Warn if green/cyan lantern or fletching colors conflict with #00FF00 key.",
+    },
+    "mage": {
+        "role_id": "mage",
+        "label": "Mage / Caster",
+        "anchor_mode": "ground",
+        "vfx_notes": "Spell circles, orbs, and cast beams strongly prefer separate vfx_only layer.",
+        "choreography_cues": "Staff/focus elevation cues, flowing cloak secondary motion, clear cast release.",
+        "key_color_advisory": "Use #FF00FF magenta key if robes or spell effects contain green/cyan.",
+    },
+    "floating_support": {
+        "role_id": "floating_support",
+        "label": "Floating Support",
+        "anchor_mode": "hover_body",
+        "vfx_notes": "Hover bob tracked from body center rather than ground feet; healing rings on vfx_only.",
+        "choreography_cues": "Smooth vertical bob, halo/wing oscillation, gentle tilt on cast/hit.",
+        "key_color_advisory": "Watch for green healing auras conflicting with #00FF00 key.",
+    },
+    "boss": {
+        "role_id": "boss",
+        "label": "Boss",
+        "anchor_mode": "ground",
+        "vfx_notes": "Telegraph flares, shockwaves, and phase-shift auras separated for runtime readability.",
+        "choreography_cues": "Commanding oversized silhouette, extended anticipation frames, dramatic defeat hold.",
+        "key_color_advisory": "Verify emissive rune/energy colors do not collide with chroma key.",
+    },
+}
+ALLOWED_ROLES = (
+    *CP04_ROLE_PRESETS.keys(),
+    "fighter",
+    "tank",
+    "caster",
+    "assassin",
+    "support",
+    "ranged",
+    "custom",
+)
+MAX_BUNDLE_ZIP_BYTES = 50 * 1024 * 1024  # 50 MiB limit for portable zip imports
+MAX_BUNDLE_ENTRY_BYTES = 20 * 1024 * 1024  # 20 MiB per entry
+MAX_BUNDLE_ENTRIES = 2000
+BUNDLE_SCHEMA_VERSION = "1.0.0"
+WORKER_PROTOCOL_VERSION = "1.0.0"
 ALLOWED_UPLOAD_MIMES = {
     "image/png": "png",
     "image/jpeg": "jpg",
@@ -663,6 +728,92 @@ def _normalize_events(raw_events: Any) -> list[dict[str, Any]]:
     return result
 
 
+def _get_worker_capabilities() -> dict[str, Any]:
+    """Return honest capability flags, delegating to factory.worker when available."""
+    try:
+        from character_pixel.factory import worker as worker_mod  # type: ignore[attr-defined]
+
+        for fn_name in ("get_capabilities", "worker_doctor", "doctor"):
+            fn = getattr(worker_mod, fn_name, None)
+            if callable(fn):
+                res = fn()
+                caps = res.get("capabilities", res) if isinstance(res, dict) else None
+                if isinstance(caps, dict) and "OFFLINE_BUILD_AVAILABLE" in caps:
+                    return {
+                        "protocol_version": str(res.get("protocol_version", WORKER_PROTOCOL_VERSION)) if isinstance(res, dict) else WORKER_PROTOCOL_VERSION,
+                        "OFFLINE_BUILD_AVAILABLE": bool(caps.get("OFFLINE_BUILD_AVAILABLE", True)),
+                        "AGENT_AUTOMATED_AVAILABLE": bool(caps.get("AGENT_AUTOMATED_AVAILABLE", True)),
+                        "DIRECT_AI_EXECUTION_AVAILABLE": bool(caps.get("DIRECT_AI_EXECUTION_AVAILABLE", False)),
+                        "source": "factory.worker",
+                    }
+    except Exception:
+        pass
+    return {
+        "protocol_version": WORKER_PROTOCOL_VERSION,
+        "OFFLINE_BUILD_AVAILABLE": True,
+        "AGENT_AUTOMATED_AVAILABLE": True,
+        "DIRECT_AI_EXECUTION_AVAILABLE": False,
+        "source": "ui_fallback",
+    }
+
+
+def _get_role_presets() -> dict[str, dict[str, Any]]:
+    """Return CP-04 role presets, delegating to factory.roles when available."""
+    try:
+        from character_pixel.factory import roles as roles_mod  # type: ignore[attr-defined]
+
+        list_fn = getattr(roles_mod, "list_role_presets", None)
+        if callable(list_fn):
+            listed = list_fn()
+            if isinstance(listed, list) and listed:
+                out: dict[str, dict[str, Any]] = {}
+                for item in listed:
+                    if isinstance(item, dict) and item.get("role_id"):
+                        out[str(item["role_id"])] = dict(item)
+                    elif hasattr(item, "role_id"):
+                        d = {fk: fv for fk, fv in vars(item).items() if not fk.startswith("_")}
+                        out[str(d["role_id"])] = d
+                if out:
+                    return out
+        presets = getattr(roles_mod, "ROLE_PRESETS", None)
+        if isinstance(presets, dict) and presets:
+            out = {}
+            for k, v in presets.items():
+                if isinstance(v, dict):
+                    out[str(k)] = dict(v)
+                elif hasattr(v, "__dict__"):
+                    out[str(k)] = {fk: fv for fk, fv in vars(v).items() if not fk.startswith("_")}
+            if out:
+                return out
+    except Exception:
+        pass
+    return {k: dict(v) for k, v in CP04_ROLE_PRESETS.items()}
+
+
+def _validate_zip_entry_name(name: str) -> str:
+    """Fail-closed validation for portable bundle zip entries."""
+    if not name or "\x00" in name:
+        raise PathSecurityError("Empty or null-byte entry in bundle.")
+    if "\\" in name or re.match(r"^[A-Za-z]:", name) or name.startswith("/"):
+        raise PathSecurityError(f"Forbidden absolute or backslash path in bundle: {name}")
+    # Reject NTFS Alternate Data Streams (any colon in entry name)
+    if ":" in name:
+        raise PathSecurityError(f"NTFS alternate data stream syntax forbidden in bundle: {name}")
+    parts = [p for p in name.split("/") if p not in ("", ".")]
+    if not parts or any(p == ".." for p in parts):
+        raise PathSecurityError(f"Path traversal forbidden in bundle: {name}")
+    for part in parts:
+        stem = part.split(".")[0].lower()
+        if stem in WINDOWS_RESERVED_NAMES:
+            raise PathSecurityError(f"Windows reserved name forbidden in bundle: {name}")
+    return "/".join(parts)
+
+
+def _is_zip_symlink(info: zipfile.ZipInfo) -> bool:
+    mode = (info.external_attr >> 16) & 0o170000
+    return mode == 0o120000
+
+
 def _normalize_states(manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
     raw_states = manifest.get("states") or {}
     out: dict[str, dict[str, Any]] = {}
@@ -670,6 +821,7 @@ def _normalize_states(manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
         if not isinstance(st, dict):
             continue
         frames = st.get("frames") or []
+        raw_layers = st.get("layers") if isinstance(st.get("layers"), dict) else None
         out[name] = {
             "name": name,
             "frames": frames,
@@ -679,6 +831,9 @@ def _normalize_states(manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "events": _normalize_events(st.get("events")),
             "is_alias": bool(st.get("is_alias", False)),
             "alias_of": st.get("alias_of"),
+            "layers": raw_layers,
+            "vfx_separation_status": st.get("vfx_separation_status")
+            or ("SEPARATED" if raw_layers and raw_layers.get("body_only") and raw_layers.get("vfx_only") else "SINGLE_COMPOSITE"),
         }
     return out
 
@@ -1951,6 +2106,323 @@ class PreviewState:
                 updated.append(str(proj.get("character_id") or p_dir.name))
         return {"ok": True, "action": action, "updated": updated}
 
+    def get_worker_status(self, character_id: str | None = None) -> dict[str, Any]:
+        caps = _get_worker_capabilities()
+        now_dt = datetime.now(timezone.utc)
+        counts: dict[str, int] = {
+            "pending": 0,
+            "waiting_for_agent": 0,
+            "claimed": 0,
+            "generating": 0,
+            "expired_leases": 0,
+            "unknown_provider_result": 0,
+            "review_ready": 0,
+            "repair_needed": 0,
+            "blocked": 0,
+            "failed": 0,
+            "total_jobs": 0,
+        }
+        leases: list[dict[str, Any]] = []
+        with self._lock:
+            dirs: list[Path] = []
+            if character_id:
+                p_dir = self._project_dir(character_id)
+                if (p_dir / "project.json").is_file():
+                    dirs = [p_dir]
+            elif self.projects_root.is_dir():
+                dirs = [c for c in sorted(self.projects_root.iterdir()) if c.is_dir() and (c / "project.json").is_file()]
+
+            for p_dir in dirs:
+                cid = p_dir.name
+                for job in self._load_jobs(p_dir):
+                    counts["total_jobs"] += 1
+                    st = str(job.get("status", "")).upper()
+                    if st == "PENDING":
+                        counts["pending"] += 1
+                    elif st in ("WAITING_FOR_AGENT", "WAITING_FOR_WORKER"):
+                        counts["waiting_for_agent"] += 1
+                    elif st == "CLAIMED":
+                        counts["claimed"] += 1
+                    elif st in ("GENERATING", "RUNNING"):
+                        counts["generating"] += 1
+                    elif st == "UNKNOWN_PROVIDER_RESULT":
+                        counts["unknown_provider_result"] += 1
+                    elif st in ("GENERATED", "TECHNICAL_PASS", "REVIEW_PENDING", "REVIEW_READY", "APPROVED"):
+                        counts["review_ready"] += 1
+                    elif st in ("NEEDS_REPAIR", "REPAIR_NEEDED", "STALE"):
+                        counts["repair_needed"] += 1
+                    elif st == "BLOCKED":
+                        counts["blocked"] += 1
+                    elif st in ("FAILED", "CANCELLED"):
+                        counts["failed"] += 1
+
+                    lease_exp = job.get("lease_expires_at")
+                    expired = False
+                    if lease_exp and st in ("CLAIMED", "GENERATING", "RUNNING"):
+                        try:
+                            exp_dt = datetime.fromisoformat(str(lease_exp).replace("Z", "+00:00"))
+                            expired = exp_dt <= now_dt
+                        except ValueError:
+                            expired = False
+                        if expired:
+                            counts["expired_leases"] += 1
+                    if st in ("CLAIMED", "GENERATING", "RUNNING", "UNKNOWN_PROVIDER_RESULT"):
+                        leases.append(
+                            {
+                                "character_id": cid,
+                                "job_id": job.get("job_id"),
+                                "state": job.get("state"),
+                                "status": st,
+                                "worker_id": job.get("worker_id") or job.get("claimed_by"),
+                                "lease_expires_at": lease_exp,
+                                "expired": expired,
+                            }
+                        )
+        return {
+            "ok": True,
+            "protocol_version": caps.get("protocol_version", WORKER_PROTOCOL_VERSION),
+            "capabilities": caps,
+            "counts": counts,
+            "leases": leases,
+        }
+
+    def reconcile_worker(self, body: dict[str, Any]) -> dict[str, Any]:
+        character_id = body.get("character_id") or body.get("project")
+        dry_run = bool(body.get("dry_run", False))
+        now = _utc_now_iso()
+        now_dt = datetime.now(timezone.utc)
+        reconciled: list[dict[str, Any]] = []
+        with self._lock:
+            dirs: list[Path] = []
+            if character_id:
+                p_dir = self._project_dir(str(character_id))
+                if not (p_dir / "project.json").is_file():
+                    raise FileNotFoundError(f"Project '{character_id}' not found.")
+                dirs = [p_dir]
+            elif self.projects_root.is_dir():
+                dirs = [c for c in sorted(self.projects_root.iterdir()) if c.is_dir() and (c / "project.json").is_file()]
+
+            for p_dir in dirs:
+                for job in self._load_jobs(p_dir):
+                    st = str(job.get("status", "")).upper()
+                    lease_exp = job.get("lease_expires_at")
+                    if st not in ("CLAIMED", "GENERATING", "RUNNING") or not lease_exp:
+                        continue
+                    try:
+                        exp_dt = datetime.fromisoformat(str(lease_exp).replace("Z", "+00:00"))
+                    except ValueError:
+                        continue
+                    if exp_dt <= now_dt:
+                        entry = {
+                            "character_id": p_dir.name,
+                            "job_id": job.get("job_id"),
+                            "previous_status": st,
+                            "new_status": "UNKNOWN_PROVIDER_RESULT",
+                        }
+                        reconciled.append(entry)
+                        if not dry_run:
+                            job["status"] = "UNKNOWN_PROVIDER_RESULT"
+                            job["error"] = "Lease expired before completion; reconciled fail-closed."
+                            job["updated_at"] = now
+                            self._update_job_record(p_dir, job)
+        return {
+            "ok": True,
+            "dry_run": dry_run,
+            "reconciled_count": len(reconciled),
+            "reconciled": reconciled,
+        }
+
+    def export_portable_bundle(self, character_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        cid = _validate_safe_id(character_id, "character_id")
+        with self._lock:
+            p_dir = self._project_dir(cid)
+            if not (p_dir / "project.json").is_file():
+                raise FileNotFoundError(f"Project '{cid}' not found.")
+
+            bundles_dir = (self.projects_root / "_bundles").resolve()
+            bundles_dir.mkdir(parents=True, exist_ok=True)
+            out_zip = (bundles_dir / f"{cid}.portable.zip").resolve()
+            if not _is_within(out_zip, bundles_dir):
+                raise PathSecurityError("Bundle output path escaped bundles root.")
+
+            # Try delegating to factory.portable when present
+            try:
+                from character_pixel.factory import portable as portable_mod  # type: ignore[attr-defined]
+
+                exp_fn = getattr(portable_mod, "export_portable_bundle", None)
+                if callable(exp_fn):
+                    res = exp_fn(self.projects_root, cid, out_zip, allow_overwrite=True)
+                    return {
+                        "ok": True,
+                        "character_id": cid,
+                        "schema_version": BUNDLE_SCHEMA_VERSION,
+                        "bundle_file": f"_bundles/{out_zip.name}",
+                        "sha256": _sha256_file(out_zip),
+                        "size_bytes": out_zip.stat().st_size,
+                        "source": "factory.portable",
+                        "detail": res if isinstance(res, dict) else {"status": "ok"},
+                    }
+            except Exception:
+                pass
+
+            # Standalone deterministic pure-stdlib portable zip fallback
+            files: list[tuple[str, bytes]] = []
+            for fpath in sorted(p_dir.rglob("*")):
+                if fpath.is_symlink() or not fpath.is_file():
+                    continue
+                rel = fpath.relative_to(p_dir).as_posix()
+                if rel.endswith(".tmp") or ".env" in rel.split("/") or "__pycache__" in rel.split("/"):
+                    continue
+                files.append((rel, fpath.read_bytes()))
+
+            sums_lines = [f"{_sha256_bytes(data)}  {rel}" for rel, data in sorted(files, key=lambda x: x[0])]
+            manifest_doc = {
+                "schema_version": BUNDLE_SCHEMA_VERSION,
+                "character_id": cid,
+                "file_count": len(files),
+                "format": "character-pixel-portable-bundle",
+            }
+            manifest_bytes = (json.dumps(manifest_doc, indent=2, sort_keys=True) + "\n").encode("utf-8")
+            sums_bytes = ("\n".join(sums_lines) + ("\n" if sums_lines else "")).encode("utf-8")
+
+            tmp_zip = bundles_dir / f".{cid}.portable.{os.getpid()}.{threading.get_ident()}.tmp"
+            try:
+                with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                    for rel, data in sorted(files, key=lambda x: x[0]):
+                        zi = zipfile.ZipInfo(rel, date_time=(1980, 1, 1, 0, 0, 0))
+                        zi.external_attr = 0o644 << 16
+                        zf.writestr(zi, data)
+                    for meta_name, meta_bytes in (("bundle_manifest.json", manifest_bytes), ("SHA256SUMS.txt", sums_bytes)):
+                        zi = zipfile.ZipInfo(meta_name, date_time=(1980, 1, 1, 0, 0, 0))
+                        zi.external_attr = 0o644 << 16
+                        zf.writestr(zi, meta_bytes)
+                os.replace(tmp_zip, out_zip)
+            finally:
+                if tmp_zip.exists():
+                    try:
+                        tmp_zip.unlink()
+                    except OSError:
+                        pass
+
+            return {
+                "ok": True,
+                "character_id": cid,
+                "schema_version": BUNDLE_SCHEMA_VERSION,
+                "bundle_file": f"_bundles/{out_zip.name}",
+                "sha256": _sha256_file(out_zip),
+                "size_bytes": out_zip.stat().st_size,
+                "file_count": len(files),
+                "source": "ui_fallback",
+            }
+
+    def import_portable_bundle(self, body: dict[str, Any]) -> dict[str, Any]:
+        overwrite = bool(body.get("overwrite", False))
+        zip_bytes: bytes | None = None
+        if body.get("bundle_zip"):
+            raw_b64 = str(body["bundle_zip"]).strip()
+            if raw_b64.startswith("data:"):
+                _, _, raw_b64 = raw_b64.partition(",")
+            if len(raw_b64) > (MAX_BUNDLE_ZIP_BYTES * 4 // 3) + 1024:
+                raise ValueError("Portable bundle exceeds maximum allowed size.")
+            try:
+                zip_bytes = base64.b64decode(raw_b64, validate=True)
+            except Exception as exc:
+                raise ValueError(f"Invalid base64 bundle payload: {exc}") from exc
+        elif body.get("bundle_path"):
+            raw_path = str(body["bundle_path"]).strip()
+            allowed_zip_roots = [self.projects_root, self.project_root / "outputs"]
+            resolved_zip = _resolve_confined(
+                raw_path,
+                allowed_zip_roots,
+                allowed_extensions=frozenset({".zip"}),
+            )
+            if resolved_zip.stat().st_size > MAX_BUNDLE_ZIP_BYTES:
+                raise ValueError("Portable bundle exceeds maximum allowed size.")
+            zip_bytes = resolved_zip.read_bytes()
+        else:
+            raise ValueError("Provide either 'bundle_zip' (base64) or 'bundle_path' (relative path).")
+
+        if len(zip_bytes) > MAX_BUNDLE_ZIP_BYTES:
+            raise ValueError("Portable bundle exceeds maximum allowed size.")
+
+        # Parse & validate all entries fail-closed BEFORE writing anything
+        try:
+            zf = zipfile.ZipFile(io.BytesIO(zip_bytes), "r")
+        except zipfile.BadZipFile as exc:
+            raise ValueError(f"Invalid zip bundle: {exc}") from exc
+
+        with zf:
+            infos = zf.infolist()
+            if len(infos) > MAX_BUNDLE_ENTRIES:
+                raise ValueError(f"Bundle contains too many entries ({len(infos)} > {MAX_BUNDLE_ENTRIES}).")
+
+            entries: dict[str, bytes] = {}
+            seen_lower: set[str] = set()
+            for info in infos:
+                if _is_zip_symlink(info):
+                    raise PathSecurityError(f"Symlink entry forbidden in bundle: {info.filename}")
+                if info.is_dir():
+                    continue
+                if info.file_size > MAX_BUNDLE_ENTRY_BYTES:
+                    raise ValueError(f"Bundle entry too large: {info.filename}")
+                clean_name = _validate_zip_entry_name(info.filename)
+                low = clean_name.lower()
+                if low in seen_lower:
+                    raise ValueError(f"Case collision detected in bundle: {clean_name}")
+                seen_lower.add(low)
+                data = zf.read(info)
+                if len(data) > MAX_BUNDLE_ENTRY_BYTES:
+                    raise ValueError(f"Bundle entry too large after decompression: {clean_name}")
+                entries[clean_name] = data
+
+        if "project.json" not in entries or "SHA256SUMS.txt" not in entries:
+            raise ValueError("Bundle missing required project.json or SHA256SUMS.txt.")
+
+        # Verify checksums
+        sums_text = entries["SHA256SUMS.txt"].decode("utf-8")
+        expected_hashes: dict[str, str] = {}
+        for line in sums_text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            parts = line.split("  ", 1)
+            if len(parts) != 2:
+                raise ValueError(f"Malformed SHA256SUMS.txt line: {line}")
+            digest, rel = parts[0].strip().lower(), _validate_zip_entry_name(parts[1].strip())
+            expected_hashes[rel] = digest
+
+        for rel, digest in expected_hashes.items():
+            if rel not in entries:
+                raise ValueError(f"Checksummed file missing from bundle: {rel}")
+            actual = _sha256_bytes(entries[rel])
+            if actual != digest:
+                raise ValueError(f"Checksum mismatch for {rel}.")
+
+        proj_meta = json.loads(entries["project.json"].decode("utf-8"))
+        cid = _validate_safe_id(str(proj_meta.get("character_id", "")), "character_id")
+
+        with self._lock:
+            self._check_case_collision(cid)
+            target_dir = self._project_dir(cid)
+            if target_dir.exists() and not overwrite:
+                raise FileExistsError(f"Project '{cid}' already exists (set overwrite=true to replace).")
+
+            target_dir.mkdir(parents=True, exist_ok=True)
+            for rel, data in sorted(entries.items()):
+                if rel in ("bundle_manifest.json", "SHA256SUMS.txt"):
+                    continue
+                dest = (target_dir / rel).resolve()
+                if not _is_within(dest, target_dir):
+                    raise PathSecurityError(f"Extracted entry escaped project directory: {rel}")
+                _atomic_write_bytes(dest, data)
+
+        return {
+            "ok": True,
+            "character_id": cid,
+            "verified_files": len(expected_hashes),
+            "overwrite": overwrite,
+        }
+
 
 def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
     class PreviewHandler(BaseHTTPRequestHandler):
@@ -2040,6 +2512,7 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
                     {
                         "status": "ok",
                         "factory_ui": True,
+                        "capabilities": _get_worker_capabilities(),
                         "bundles": [
                             {
                                 "id": b.bundle_id,
@@ -2053,6 +2526,20 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
                         "active_bundle": bundles[0].bundle_id if bundles else None,
                     },
                 )
+                return
+
+            if route == "/api/roles":
+                self._send_json(HTTPStatus.OK, {"roles": _get_role_presets()})
+                return
+
+            if route == "/api/worker/status":
+                proj = (params.get("project") or params.get("character_id") or [None])[0]
+                try:
+                    self._send_json(HTTPStatus.OK, state.get_worker_status(proj))
+                except PathSecurityError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
 
             if route == "/api/profiles":
@@ -2238,6 +2725,39 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.OK, res)
                 return
 
+            if route == "/api/worker/reconcile":
+                try:
+                    res = state.reconcile_worker(body)
+                except FileNotFoundError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                    return
+                except PathSecurityError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                    return
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if route == "/api/projects/bundle/import":
+                try:
+                    res = state.import_portable_bundle(body)
+                except FileExistsError as exc:
+                    self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
+                    return
+                except FileNotFoundError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                    return
+                except PathSecurityError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                    return
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, res)
+                return
+
             m_proj = PROJECT_ROUTE_RE.match(route)
             if m_proj and m_proj.group(2):
                 cid = urllib.parse.unquote(m_proj.group(1))
@@ -2260,6 +2780,9 @@ def _make_handler(state: PreviewState) -> type[BaseHTTPRequestHandler]:
                         return
                     if sub == "build":
                         self._send_json(HTTPStatus.OK, state.build_project(cid, body))
+                        return
+                    if sub == "bundle/export":
+                        self._send_json(HTTPStatus.OK, state.export_portable_bundle(cid, body))
                         return
                 except FileNotFoundError as exc:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})

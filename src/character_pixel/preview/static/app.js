@@ -38,6 +38,9 @@
     showGrid: true,
     showPivot: true,
     showCanonical: true,
+    layerMode: "composite",
+    roles: {},
+    capabilities: null,
     rafId: null,
     lastTs: 0,
     accumSec: 0,
@@ -547,8 +550,103 @@
     }
   }
 
+  function updateRoleCue() {
+    const el = $("ncRoleCue");
+    if (!el) return;
+    const roleId = $("ncRole").value;
+    const r = state.roles[roleId];
+    if (!r) {
+      el.textContent = `Role '${roleId}' selected.`;
+      return;
+    }
+    const mode = r.anchor_mode || "ground";
+    const cues = r.choreography_cues || "";
+    const vfx = r.vfx_notes || "";
+    const adv = r.key_color_advisory || "";
+    el.textContent = `anchor_mode=${mode}${cues ? " | " + cues : ""}${vfx ? " | VFX: " + vfx : ""}${adv ? " | Advisory: " + adv : ""}`;
+  }
+
+  function renderCapabilities(caps) {
+    if (!caps) return;
+    state.capabilities = caps;
+    const setCap = (id, key, val) => {
+      const el = $(id);
+      if (!el) return;
+      const b = Boolean(val);
+      el.textContent = `${key}: ${b}`;
+      el.className = `pill ${key === "DIRECT_AI_EXECUTION_AVAILABLE" ? (b ? "pill-ok" : "pill-warn") : (b ? "pill-ok" : "pill-err")}`;
+    };
+    setCap("capOffline", "OFFLINE_BUILD_AVAILABLE", caps.OFFLINE_BUILD_AVAILABLE);
+    setCap("capAgent", "AGENT_AUTOMATED_AVAILABLE", caps.AGENT_AUTOMATED_AVAILABLE);
+    setCap("capDirect", "DIRECT_AI_EXECUTION_AVAILABLE", caps.DIRECT_AI_EXECUTION_AVAILABLE);
+  }
+
+  async function loadRoles() {
+    try {
+      const res = await apiGet("/api/roles");
+      state.roles = res.roles || {};
+      const sel = $("ncRole");
+      const keys = Object.keys(state.roles);
+      if (keys.length) {
+        const prev = sel.value;
+        sel.innerHTML = "";
+        keys.forEach((k) => {
+          const r = state.roles[k];
+          const opt = document.createElement("option");
+          opt.value = k;
+          opt.textContent = `${k} (${r.anchor_mode || "ground"})`;
+          sel.appendChild(opt);
+        });
+        if (prev && state.roles[prev]) sel.value = prev;
+      }
+      updateRoleCue();
+    } catch {
+      updateRoleCue();
+    }
+  }
+
+  async function loadWorkerStatus() {
+    const sumEl = $("workerSummary");
+    const outEl = $("workerLeasesOutput");
+    if (!sumEl || !outEl) return;
+    try {
+      const data = await apiGet("/api/worker/status");
+      if (data.capabilities) renderCapabilities(data.capabilities);
+      const c = data.counts || {};
+      sumEl.innerHTML = [
+        `proto=${escapeHtml(data.protocol_version || "1.0.0")}`,
+        `total=${escapeHtml(c.total_jobs || 0)}`,
+        `waiting=${escapeHtml(c.waiting_for_agent || 0)}`,
+        `claimed=${escapeHtml(c.claimed || 0)}`,
+        `generating=${escapeHtml(c.generating || 0)}`,
+        `expired=${escapeHtml(c.expired_leases || 0)}`,
+        `unknown=${escapeHtml(c.unknown_provider_result || 0)}`,
+        `repair=${escapeHtml(c.repair_needed || 0)}`,
+        `blocked=${escapeHtml(c.blocked || 0)}`,
+      ].map((t) => `<span class="worker-chip">${t}</span>`).join("");
+      const leases = data.leases || [];
+      outEl.textContent = leases.length
+        ? JSON.stringify(leases, null, 2)
+        : "No active or expired worker leases.";
+    } catch (err) {
+      sumEl.textContent = `Worker status error: ${err.message}`;
+    }
+  }
+
+  async function runWorkerReconcile(dryRun) {
+    try {
+      const res = await apiPost("/api/worker/reconcile", { dry_run: Boolean(dryRun) });
+      $("workerLeasesOutput").textContent = JSON.stringify(res, null, 2);
+      await loadWorkerStatus();
+      await loadBatch();
+    } catch (err) {
+      $("workerLeasesOutput").textContent = `Reconcile error: ${err.message}`;
+    }
+  }
+
   // ---- (7) Batch Queue ----
   async function loadBatch() {
+    loadWorkerStatus();
     try {
       const data = await apiGet("/api/batch");
       $("statTotal").textContent = String(data.total_projects || 0);
@@ -715,15 +813,26 @@
     }
 
     const st = getActiveStateObj();
+    const layerBadge = $("layerStatusBadge");
+    if (layerBadge) {
+      const sep = (st && st.vfx_separation_status) || "SINGLE_COMPOSITE";
+      layerBadge.textContent = state.layerMode === "composite" ? sep.toLowerCase() : `${state.layerMode} (${sep.toLowerCase()})`;
+    }
     if (st && st.frames.length) {
-      const tup = st.frames[Math.min(state.frameIndex, st.frames.length - 1)];
-      const [sx, sy, sw, sh, pageIdx] = tup.map(Number);
-      const img = state.pageImages.get(pageIdx);
-      if (img && img.complete && img.naturalWidth > 0) {
-        const dx = Math.round((cw - sw) / 2) * z;
-        const dy = Math.round(py - sh) * z;
-        const drawY = sw === cw && sh === ch ? 0 : Math.max(0, dy);
-        ctx.drawImage(img, sx, sy, sw, sh, sw === cw && sh === ch ? 0 : dx, drawY, sw * z, sh * z);
+      let framesForMode = st.frames;
+      if (state.layerMode !== "composite" && st.layers && Array.isArray(st.layers[state.layerMode]) && st.layers[state.layerMode].length) {
+        framesForMode = st.layers[state.layerMode];
+      }
+      const tup = framesForMode[Math.min(state.frameIndex, framesForMode.length - 1)];
+      if (Array.isArray(tup) && tup.length >= 5) {
+        const [sx, sy, sw, sh, pageIdx] = tup.map(Number);
+        const img = state.pageImages.get(pageIdx);
+        if (img && img.complete && img.naturalWidth > 0) {
+          const dx = Math.round((cw - sw) / 2) * z;
+          const dy = Math.round(py - sh) * z;
+          const drawY = sw === cw && sh === ch ? 0 : Math.max(0, dy);
+          ctx.drawImage(img, sx, sy, sw, sh, sw === cw && sh === ch ? 0 : dx, drawY, sw * z, sh * z);
+        }
       }
     }
 
@@ -961,6 +1070,7 @@
   async function loadHealthAndBundles() {
     try {
       const health = await apiGet("/api/health");
+      if (health.capabilities) renderCapabilities(health.capabilities);
       state.bundles = health.bundles || [];
       const sel = $("bundleSelect");
       sel.innerHTML = "";
@@ -1010,6 +1120,7 @@
 
     // New Character
     $("ncProfile").addEventListener("change", renderNewCharStates);
+    $("ncRole").addEventListener("change", updateRoleCue);
     $("ncKeyPicker").addEventListener("input", (e) => { $("ncKeyHex").value = e.target.value.toUpperCase(); });
     $("ncKeyHex").addEventListener("input", (e) => {
       if (/^#[0-9a-fA-F]{6}$/.test(e.target.value)) $("ncKeyPicker").value = e.target.value;
@@ -1186,10 +1297,61 @@
       }
     });
 
-    // Batch Queue
+    // Batch Queue & Worker controls
     $("batchPauseAllBtn").addEventListener("click", () => runBatchAction("pause"));
     $("batchResumeAllBtn").addEventListener("click", () => runBatchAction("resume"));
     $("batchCancelAllBtn").addEventListener("click", () => runBatchAction("cancel"));
+    if ($("workerReconcileBtn")) $("workerReconcileBtn").addEventListener("click", () => runWorkerReconcile(false));
+    if ($("workerReconcileDryBtn")) $("workerReconcileDryBtn").addEventListener("click", () => runWorkerReconcile(true));
+
+    // Layer mode toggle (body_only / vfx_only / composite)
+    document.querySelectorAll("[data-layer]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.layerMode = btn.dataset.layer || "composite";
+        document.querySelectorAll("[data-layer]").forEach((b) => b.classList.toggle("active", b === btn));
+        renderFrame();
+      });
+    });
+
+    // Portable Bundle Export / Import
+    if ($("expBundleExportBtn")) {
+      $("expBundleExportBtn").addEventListener("click", async () => {
+        if (!state.activeProjectId) {
+          $("expBundleExportOut").textContent = "Select a project first to export its portable bundle.";
+          return;
+        }
+        try {
+          const res = await apiPost(`/api/projects/${encodeURIComponent(state.activeProjectId)}/bundle/export`, {});
+          $("expBundleExportOut").textContent = JSON.stringify(res, null, 2);
+          if (res.bundle_file && $("expBundlePath")) $("expBundlePath").value = res.bundle_file;
+        } catch (err) {
+          $("expBundleExportOut").textContent = `ERROR: ${err.message}`;
+        }
+      });
+    }
+    if ($("expBundleImportBtn")) {
+      $("expBundleImportBtn").addEventListener("click", async () => {
+        const fileInput = $("expBundleFile");
+        const pathVal = ($("expBundlePath") && $("expBundlePath").value.trim()) || "";
+        const overwrite = Boolean($("expBundleOverwrite") && $("expBundleOverwrite").checked);
+        try {
+          const payload = { overwrite };
+          if (fileInput && fileInput.files && fileInput.files[0]) {
+            payload.bundle_zip = await readFileAsDataUrl(fileInput.files[0]);
+          } else if (pathVal) {
+            payload.bundle_path = pathVal;
+          } else {
+            $("expBundleImportOut").textContent = "Choose a .zip file or enter a relative bundle path.";
+            return;
+          }
+          const res = await apiPost("/api/projects/bundle/import", payload);
+          $("expBundleImportOut").textContent = JSON.stringify(res, null, 2);
+          await loadProjects();
+        } catch (err) {
+          $("expBundleImportOut").textContent = `ERROR: ${err.message}`;
+        }
+      });
+    }
 
     // Animation Review controls
     document.querySelectorAll("[data-bg]").forEach((btn) => {
@@ -1302,6 +1464,7 @@
   }
 
   initEvents();
+  loadRoles();
   loadProfiles();
   loadProjects();
   loadHealthAndBundles();

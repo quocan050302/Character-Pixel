@@ -135,6 +135,22 @@ jobs:
           & $py -m character_pixel factory resume --projects-root "$facWork\projects" --batch-dir "$facWork\batch" --json | Tee-Object -FilePath "$evDir\factory_resume.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+          Write-Host "=== [11/11] portable bundle export -> clean-dir import (with spaces) -> verify ==="
+          $portWork = Join-Path $tmpRoot "ci portable test dir"
+          if (Test-Path $portWork) { Remove-Item -Recurse -Force $portWork }
+          New-Item -ItemType Directory -Force -Path "$portWork\imported projects" | Out-Null
+          $bundleZip = Join-Path $portWork "ci_smoke_hero portable.zip"
+          & $py -m character_pixel factory worker doctor --projects-root "$facWork\projects" --json | Tee-Object -FilePath "$evDir\factory_worker_doctor.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $py -m character_pixel factory bundle export ci_smoke_hero --projects-root "$facWork\projects" --output "$bundleZip" --json | Tee-Object -FilePath "$evDir\factory_bundle_export.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $py -m character_pixel factory bundle verify "$bundleZip" --json | Tee-Object -FilePath "$evDir\factory_bundle_verify.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $py -m character_pixel factory bundle import "$bundleZip" --projects-root "$portWork\imported projects" --json | Tee-Object -FilePath "$evDir\factory_bundle_import.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $py -m character_pixel factory status ci_smoke_hero --projects-root "$portWork\imported projects" --json | Tee-Object -FilePath "$evDir\factory_bundle_status.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Run doctor, pytest, demo, validate, exporters, and headless UI smoke (macOS bash)
         if: runner.os != 'Windows'
         shell: bash
@@ -196,6 +212,17 @@ jobs:
           "$PY" -m character_pixel factory status ci_smoke_hero --projects-root "$FAC_WORK/projects" --json | tee "$EV_DIR/factory_status.json"
           "$PY" -m character_pixel factory batch --projects-root "$FAC_WORK/projects" --batch-dir "$FAC_WORK/batch" --characters ci_smoke_hero --mode agent_assisted --json | tee "$EV_DIR/factory_batch.json"
           "$PY" -m character_pixel factory resume --projects-root "$FAC_WORK/projects" --batch-dir "$FAC_WORK/batch" --json | tee "$EV_DIR/factory_resume.json"
+
+          echo "=== [11/11] portable bundle export -> clean-dir import (with spaces) -> verify ==="
+          PORT_WORK="${RUNNER_TEMP:-/tmp}/ci portable test dir"
+          rm -rf "$PORT_WORK"
+          mkdir -p "$PORT_WORK/imported projects"
+          BUNDLE_ZIP="$PORT_WORK/ci_smoke_hero portable.zip"
+          "$PY" -m character_pixel factory worker doctor --projects-root "$FAC_WORK/projects" --json | tee "$EV_DIR/factory_worker_doctor.json"
+          "$PY" -m character_pixel factory bundle export ci_smoke_hero --projects-root "$FAC_WORK/projects" --output "$BUNDLE_ZIP" --json | tee "$EV_DIR/factory_bundle_export.json"
+          "$PY" -m character_pixel factory bundle verify "$BUNDLE_ZIP" --json | tee "$EV_DIR/factory_bundle_verify.json"
+          "$PY" -m character_pixel factory bundle import "$BUNDLE_ZIP" --projects-root "$PORT_WORK/imported projects" --json | tee "$EV_DIR/factory_bundle_import.json"
+          "$PY" -m character_pixel factory status ci_smoke_hero --projects-root "$PORT_WORK/imported projects" --json | tee "$EV_DIR/factory_bundle_status.json"
 
       - name: Upload CI evidence artifact
         if: always()

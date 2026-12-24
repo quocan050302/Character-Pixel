@@ -56,9 +56,21 @@ def main() -> int:
             with urllib.request.urlopen(f"{base}/", timeout=10) as r:
                 html = r.read().decode("utf-8")
                 assert r.status == 200 and "view-library" in html and "view-batch" in html
+                assert "capabilityBanner" in html and "layerModeGroup" in html and "workerSummary" in html
             with urllib.request.urlopen(f"{base}/api/health", timeout=10) as r:
                 health = json.loads(r.read().decode("utf-8"))
                 assert health["status"] == "ok" and health["factory_ui"] is True
+                caps = health["capabilities"]
+                assert caps["OFFLINE_BUILD_AVAILABLE"] is True
+                assert caps["AGENT_AUTOMATED_AVAILABLE"] is True
+                assert caps["DIRECT_AI_EXECUTION_AVAILABLE"] is False
+            with urllib.request.urlopen(f"{base}/api/roles", timeout=10) as r:
+                roles_resp = json.loads(r.read().decode("utf-8"))
+                for rk in ("tank_shield", "melee", "ranged_archer", "mage", "floating_support", "boss"):
+                    assert rk in roles_resp["roles"], f"Missing role preset {rk}"
+            with urllib.request.urlopen(f"{base}/api/worker/status", timeout=10) as r:
+                ws = json.loads(r.read().decode("utf-8"))
+                assert ws["ok"] is True and ws["capabilities"]["DIRECT_AI_EXECUTION_AVAILABLE"] is False
             with urllib.request.urlopen(f"{base}/api/manifest", timeout=10) as r:
                 man = json.loads(r.read().decode("utf-8"))
                 assert len(man["states"]) == 9
@@ -100,6 +112,20 @@ def main() -> int:
                 batch = json.loads(r.read().decode("utf-8"))
                 assert batch["total_projects"] == 1 and batch["waiting_for_agent"] == 1
 
+            # Portable bundle export + fail-closed import (overwrite=false -> 409)
+            bexp_code, bexp = _post_json(f"{base}/api/projects/smoke_hero/bundle/export", {})
+            assert bexp_code == 200 and bexp["ok"] is True and bexp["bundle_file"].endswith(".zip")
+            bimp_code, _ = _post_json(
+                f"{base}/api/projects/bundle/import",
+                {"bundle_path": bexp["bundle_file"], "overwrite": False},
+            )
+            assert bimp_code == 409, f"Expected 409 on unapproved overwrite, got {bimp_code}"
+            bimp_ok_code, bimp_ok = _post_json(
+                f"{base}/api/projects/bundle/import",
+                {"bundle_path": bexp["bundle_file"], "overwrite": True},
+            )
+            assert bimp_ok_code == 200 and bimp_ok["character_id"] == "smoke_hero"
+
             # Security checks: traversal 403 + cross-origin POST 403
             blocked = False
             try:
@@ -122,6 +148,10 @@ def main() -> int:
                         "states": len(man["states"]),
                         "frames": 63,
                         "factory_ui_views": 7,
+                        "capabilities_banner_ok": True,
+                        "roles_ok": True,
+                        "worker_status_ok": True,
+                        "bundle_export_import_ok": True,
                         "project_create_ok": True,
                         "waiting_for_agent_ok": True,
                         "batch_ok": True,
